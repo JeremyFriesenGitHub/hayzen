@@ -6,6 +6,7 @@ import {
   CalendarClock,
   GraduationCap,
   Inbox,
+  LogIn,
   MessageSquare,
   PanelLeftClose,
   RefreshCw,
@@ -17,6 +18,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { Button, buttonVariants } from "~/components/ui/button";
+import { Kbd, KbdGroup } from "~/components/ui/kbd";
 import { CONNECTION_WORD, lastSyncAt, overallState, PROVIDER_LABEL, PROVIDER_ORDER, connectionOf, stateDot } from "~/lib/connections";
 import { cx, relativeTime } from "~/lib/format";
 import { errorMessage } from "~/rpc/client";
@@ -26,17 +29,20 @@ import { MOD_KEY } from "./bits";
 type NavPath = "/" | "/today" | "/calendar" | "/courses" | "/degree" | "/inbox";
 
 export const NAV: ReadonlyArray<{ readonly to: NavPath; readonly label: string; readonly icon: ReactNode }> = [
-  { to: "/", label: "Assistant", icon: <MessageSquare size={15} /> },
-  { to: "/today", label: "Today", icon: <Sun size={15} /> },
-  { to: "/calendar", label: "Schedule & Exams", icon: <CalendarClock size={15} /> },
-  { to: "/courses", label: "Courses & Grades", icon: <BookOpen size={15} /> },
-  { to: "/degree", label: "Degree & Transcript", icon: <GraduationCap size={15} /> },
-  { to: "/inbox", label: "Inbox", icon: <Inbox size={15} /> },
+  { to: "/", label: "Assistant", icon: <MessageSquare /> },
+  { to: "/today", label: "Today", icon: <Sun /> },
+  { to: "/calendar", label: "Schedule & Exams", icon: <CalendarClock /> },
+  { to: "/courses", label: "Courses & Grades", icon: <BookOpen /> },
+  { to: "/degree", label: "Degree & Transcript", icon: <GraduationCap /> },
+  { to: "/inbox", label: "Inbox", icon: <Inbox /> },
 ];
 
+// Row styling from t3code apps/web/src/components/ui/sidebar.tsx sidebarMenuButtonVariants (MIT).
 const ROW =
-  "group relative flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[0.8125rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg";
-const ROW_ACTIVE = "!bg-sidebar-row !text-fg font-medium shadow-[0_0_0_1px_var(--line)]";
+  "group relative flex h-8 w-full cursor-pointer items-center gap-(--sidebar-control-gap) overflow-hidden rounded-(--control-radius) px-(--sidebar-row-content-inset) py-1.5 text-left text-sm font-medium text-sidebar-muted-foreground/80 outline-hidden ring-ring transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset active:bg-sidebar-row-active [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-(--sidebar-icon-color) hover:[&>svg]:text-sidebar-foreground";
+const ROW_ACTIVE =
+  "bg-sidebar-row-selected font-medium text-sidebar-foreground [&>svg]:text-sidebar-foreground";
+const GROUP_LABEL = "px-(--sidebar-row-content-inset) text-xs font-medium text-sidebar-muted-foreground/70";
 
 function closeOnNarrow(setSidebarOpen: (o: boolean) => void) {
   if (typeof window !== "undefined" && window.innerWidth < 768) setSidebarOpen(false);
@@ -47,7 +53,7 @@ function InboxBadge() {
   const count = semester?.changes.filter((c) => c.status === "pending").length ?? 0;
   if (count === 0) return null;
   return (
-    <span className="nums ml-auto inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand px-1.5 text-[0.65rem] font-semibold text-brand-fg" aria-label={`${count} pending`}>
+    <span className="ml-auto inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold tabular-nums text-primary-foreground" aria-label={`${count} pending`}>
       {count}
     </span>
   );
@@ -74,12 +80,12 @@ function ThreadList() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between px-2.5 pb-1 pt-4">
-        <span className="eyebrow">Threads</span>
-        {threads.length > 0 && <span className="nums text-[0.65rem] text-fg-subtle">{threads.length}</span>}
+      <div className="flex items-center justify-between pb-1 pt-4 pr-(--sidebar-row-content-inset)">
+        <span className={GROUP_LABEL}>Threads</span>
+        {threads.length > 0 && <span className="text-2xs tabular-nums text-sidebar-muted-foreground/70">{threads.length}</span>}
       </div>
       <ul className="-mx-1 min-h-0 flex-1 space-y-px overflow-y-auto px-1 pb-2">
-        {threads.length === 0 && <li className="px-2.5 py-1.5 text-[0.75rem] text-fg-subtle">Conversations with Hayzen appear here.</li>}
+        {threads.length === 0 && <li className="px-(--sidebar-row-content-inset) py-1.5 text-xs text-sidebar-muted-foreground/70">Conversations with Hayzen appear here.</li>}
         {threads.map((t) => {
           const active = t.id === activeThread;
           return (
@@ -88,33 +94,33 @@ function ThreadList() {
                 to="/"
                 search={{ thread: t.id }}
                 onClick={() => closeOnNarrow(setSidebarOpen)}
-                className={cx(ROW, "h-auto py-1.5 pr-8", active && ROW_ACTIVE)}
+                className={cx(ROW, "pr-8 font-normal", active && ROW_ACTIVE)}
                 title={t.title}
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{t.title || "Untitled thread"}</span>
                 </span>
-                <span className="nums flex-none text-[0.65rem] text-fg-subtle group-hover/thread:opacity-0">{relativeTime(t.updatedAt, now).replace(" ago", "")}</span>
+                <span className="flex-none text-2xs tabular-nums text-sidebar-muted-foreground/60 group-hover/thread:opacity-0">{relativeTime(t.updatedAt, now).replace(" ago", "")}</span>
               </Link>
               <button
                 type="button"
                 aria-label={`Delete thread "${t.title}"`}
                 title="Delete thread"
                 onClick={() => void remove(t.id)}
-                className="btn btn-ghost btn-icon absolute right-1 top-1/2 size-6 -translate-y-1/2 opacity-0 transition-opacity hover:!text-bad focus:opacity-100 group-hover/thread:opacity-100"
+                className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-destructive-foreground focus:opacity-100 group-hover/thread:opacity-100"
               >
-                <Trash2 size={13} />
+                <Trash2 className="size-3.5" />
               </button>
             </li>
           );
         })}
       </ul>
-      {error && <p className="mx-2 mb-2 rounded-md bg-bad-soft px-2 py-1 text-[0.7rem] text-bad">{error}</p>}
+      {error && <p className="mx-2 mb-2 rounded-md bg-error-surface px-2 py-1 text-xs text-destructive-foreground">{error}</p>}
     </div>
   );
 }
 
-/** Bottom bar: active university, platform health, one-click Sync all, Settings. */
+/** Bottom card: active university, platform health, and the one action that makes sense right now. */
 function UniversityBar() {
   const { semester, settings, syncAll, syncing, lastSync, syncProgress, mode, status, retry } = useHayzen();
   const { setConnectOpen, setSidebarOpen } = useUi();
@@ -124,48 +130,51 @@ function UniversityBar() {
   const state = syncing ? "syncing" : overallState(connections);
   const last = lastSyncAt(connections);
   const progress = state === "syncing" && syncProgress && syncProgress.total > 0 ? `${syncProgress.done}/${syncProgress.total}` : null;
+  // Nothing can sync until the student signs in, so offer the sign-in rather than a Sync button that can only fail.
+  const needsSignIn = !syncing && (state === "disconnected" || state === "needs_reauth" || state === "waiting_for_signin");
 
   let line: string;
   if (state === "syncing") line = progress ? `Syncing ${progress}` : "Syncing…";
-  else if (lastSync && !lastSync.ok && now.getTime() - lastSync.at < 120_000) line = "Sync failed";
-  else if (last) line = `Synced ${relativeTime(last, now)}`;
+  else if (lastSync && !lastSync.ok && now.getTime() - lastSync.at < 120_000) line = "Last sync failed";
+  else if (state === "needs_reauth") line = "Sign-in expired";
+  else if (last && state !== "disconnected") line = `Synced ${relativeTime(last, now)}`;
   else line = CONNECTION_WORD[state];
 
   return (
-    <div className="space-y-2 border-t border-line p-2">
+    <div className="flex flex-col gap-2 px-(--sidebar-content-inset) pt-1 pb-(--sidebar-content-inset)">
       {mode === "offline" && (
-        <div className="rounded-md border border-dashed border-line-strong px-2.5 py-1.5 text-[0.7rem] leading-snug text-fg-muted">
-          <span className="flex items-center gap-1.5 font-medium text-fg">
-            <WifiOff size={12} /> Offline preview
+        <div className="rounded-lg border border-dashed border-sidebar-border px-2.5 py-1.5 text-xs leading-snug text-sidebar-muted-foreground">
+          <span className="flex items-center gap-1.5 font-medium text-sidebar-foreground">
+            <WifiOff className="size-3" /> Offline preview
           </span>
           No Hayzen server running. Demo data only; nothing is saved.
         </div>
       )}
       {mode === "live" && status.kind !== "open" && (
-        <div className="rounded-md bg-warn-soft px-2.5 py-1.5 text-[0.7rem] leading-snug text-warn" role="status">
+        <div className="rounded-lg bg-warning-surface px-2.5 py-1.5 text-xs leading-snug text-warning-foreground" role="status">
           <span className="flex items-center gap-1.5 font-medium">
-            <span className="pulse-dot size-1.5 rounded-full bg-warn" />
+            <span className="size-1.5 animate-pulse rounded-full bg-warning" />
             {status.kind === "reconnecting" || status.kind === "connecting" ? "Reconnecting…" : "Can't reach Hayzen"}
           </span>
           Showing your last loaded copy.{" "}
-          <button type="button" className="font-semibold underline underline-offset-2" onClick={retry}>
+          <button type="button" className="cursor-pointer font-semibold underline underline-offset-2" onClick={retry}>
             Retry
           </button>
         </div>
       )}
-      <div className="rounded-lg border border-line bg-surface p-1.5">
+      <div className="rounded-lg bg-sidebar-control-surface p-1 ring-1 ring-sidebar-border">
         <button
           type="button"
           onClick={() => setConnectOpen(true)}
-          className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-hover"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-sidebar-row-hover"
           title="Manage university connection"
         >
-          <span className="grid size-6 flex-none place-items-center rounded-md bg-brand-soft text-[0.62rem] font-bold text-brand-ink">
+          <span className="grid size-6 flex-none place-items-center rounded-md bg-primary/12 text-2xs font-bold text-primary">
             {uni.shortName.slice(0, 2).toUpperCase()}
           </span>
           <span className="min-w-0 flex-1 leading-tight">
-            <span className="block truncate text-[0.78rem] font-medium text-fg">{uni.shortName}</span>
-            <span className="nums block truncate text-[0.68rem] text-fg-subtle">{line}</span>
+            <span className="block truncate text-sm font-medium text-sidebar-foreground">{uni.shortName}</span>
+            <span className="block truncate text-xs tabular-nums text-sidebar-muted-foreground">{line}</span>
           </span>
           <span className="flex flex-none items-center gap-1" aria-hidden>
             {PROVIDER_ORDER.map((p) => {
@@ -176,25 +185,33 @@ function UniversityBar() {
           </span>
         </button>
         <div className="mt-1 flex items-center gap-1">
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm flex-1 justify-start"
-            disabled={syncing || mode === "offline"}
-            onClick={() => void syncAll().catch(() => undefined)}
-            title={mode === "offline" ? "Syncing needs the Hayzen desktop app" : "Sync Brightspace, SIS and Degree Audit"}
-          >
-            <RefreshCw size={13} className={syncing ? "animate-spin" : ""} />
-            {syncing ? "Syncing…" : "Sync all"}
-          </button>
+          {needsSignIn ? (
+            <Button size="sm" className="flex-1" disabled={mode === "offline"} onClick={() => setConnectOpen(true)}>
+              <LogIn />
+              {state === "needs_reauth" ? "Sign in again" : `Connect ${uni.shortName}`}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="flex-1 justify-start"
+              disabled={syncing || mode === "offline"}
+              onClick={() => void syncAll().catch(() => undefined)}
+              title={mode === "offline" ? "Syncing needs the Hayzen desktop app" : "Sync every connected platform"}
+            >
+              <RefreshCw className={syncing ? "animate-spin" : ""} />
+              {syncing ? "Syncing…" : "Sync now"}
+            </Button>
+          )}
           <Link
             to="/settings"
             onClick={() => closeOnNarrow(setSidebarOpen)}
-            className="btn btn-ghost btn-icon"
-            activeProps={{ className: "!bg-hover !text-fg", "aria-current": "page" }}
+            className={buttonVariants({ size: "icon-sm", variant: "ghost" })}
+            activeProps={{ "aria-current": "page", className: "bg-accent" }}
             aria-label="Settings"
             title="Settings"
           >
-            <Settings size={14} />
+            <Settings />
           </Link>
         </div>
       </div>
@@ -221,35 +238,35 @@ export function Sidebar() {
         aria-label="Main"
         data-open={sidebarOpen}
         className={cx(
-          "z-40 flex h-full w-[var(--sidebar-width)] flex-none flex-col border-r border-line bg-sidebar",
+          "z-40 flex h-full w-[var(--sidebar-width)] flex-none flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground",
           "fixed inset-y-0 left-0 transition-transform duration-200 ease-[var(--ease-out-soft)] md:static md:transition-none",
           sidebarOpen ? "translate-x-0" : "-translate-x-full md:hidden",
         )}
       >
         <div className="drag-region flex h-(--titlebar-h) flex-none items-center gap-2 pl-(--titlebar-pad-left) pr-3">
-          <img src="./icon.png" alt="" width={22} height={22} className="size-[22px] rounded-[6px]" />
-          <span className="text-[0.9rem] font-semibold tracking-tight">Hayzen</span>
-          <button type="button" className="btn btn-ghost btn-icon ml-auto" onClick={() => setSidebarOpen(false)} aria-label="Collapse sidebar" title={`Collapse sidebar (${MOD_KEY}+B)`}>
-            <PanelLeftClose size={15} />
-          </button>
+          <img src="./icon.png" alt="" width={20} height={20} className="size-5 rounded-[5px]" />
+          <span className="text-sm font-semibold tracking-tight">Hayzen</span>
+          <Button size="icon-sm" variant="ghost" className="ml-auto" onClick={() => setSidebarOpen(false)} aria-label="Collapse sidebar" title={`Collapse sidebar (${MOD_KEY}+B)`}>
+            <PanelLeftClose />
+          </Button>
         </div>
 
-        <div className="flex flex-none flex-col gap-1 px-2">
-          <button type="button" onClick={newChat} className={cx(ROW, "text-fg")}>
-            <SquarePen size={15} /> New chat
+        <div className="flex flex-none flex-col gap-0.5 px-(--sidebar-content-inset)">
+          <button type="button" onClick={newChat} className={cx(ROW, "text-sidebar-foreground")}>
+            <SquarePen /> New chat
           </button>
           <button type="button" onClick={() => setPaletteOpen(true)} className={ROW}>
-            <Search size={15} /> Search
-            <span className="ml-auto flex gap-0.5">
-              <kbd className="kbd">{MOD_KEY}</kbd>
-              <kbd className="kbd">K</kbd>
-            </span>
+            <Search /> Search
+            <KbdGroup className="ml-auto">
+              <Kbd>{MOD_KEY}</Kbd>
+              <Kbd>K</Kbd>
+            </KbdGroup>
           </button>
         </div>
 
-        <div className="mx-3 my-2 h-px flex-none bg-line" />
+        <div className="mx-(--sidebar-content-inset) my-2 h-px flex-none bg-sidebar-border" />
 
-        <ul className="flex flex-none flex-col gap-px px-2">
+        <ul className="flex flex-none flex-col gap-0.5 px-(--sidebar-content-inset)">
           {NAV.map((item) => (
             <li key={item.to}>
               <Link
@@ -259,7 +276,7 @@ export function Sidebar() {
                 className={ROW}
                 activeProps={{ className: ROW_ACTIVE, "aria-current": "page" }}
               >
-                <span className="text-fg-subtle group-aria-[current=page]:text-brand-ink">{item.icon}</span>
+                {item.icon}
                 {item.label}
                 {item.to === "/inbox" && <InboxBadge />}
               </Link>
@@ -267,7 +284,7 @@ export function Sidebar() {
           ))}
         </ul>
 
-        <div className="flex min-h-0 flex-1 flex-col px-2">
+        <div className="flex min-h-0 flex-1 flex-col px-(--sidebar-content-inset)">
           <ThreadList />
         </div>
 

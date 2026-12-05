@@ -7,6 +7,9 @@ import { ConnectSheet } from "./components/ConnectSheet";
 import { DemoBanner } from "./components/DemoBanner";
 import { EvidenceMargin } from "./components/EvidenceMargin";
 import { Sidebar } from "./components/Sidebar";
+import { Badge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
+import { Kbd, KbdGroup } from "./components/ui/kbd";
 import { cx } from "./lib/format";
 import { useHayzen, useUi } from "./state/store";
 
@@ -92,25 +95,25 @@ function TopBar() {
       )}
     >
       {!sidebarOpen && (
-        <button type="button" className="btn btn-ghost btn-icon" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar" title={`Open sidebar (${MOD_KEY}+B)`}>
-          <PanelLeftOpen size={15} />
-        </button>
+        <Button size="icon-sm" variant="ghost" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar" title={`Open sidebar (${MOD_KEY}+B)`}>
+          <PanelLeftOpen />
+        </Button>
       )}
-      <h1 className="min-w-0 truncate text-[0.8125rem] font-medium text-fg">{title}</h1>
+      <h1 className="min-w-0 truncate text-sm font-medium text-foreground">{title}</h1>
       {semester?.termLabel && location.pathname !== "/" && (
-        <span className="hidden flex-none rounded-md border border-line px-1.5 py-px text-[0.68rem] text-fg-subtle sm:inline">{semester.termLabel}</span>
+        <Badge variant="outline" size="sm" className="hidden sm:inline-flex">{semester.termLabel}</Badge>
       )}
       <button
         type="button"
         onClick={() => setPaletteOpen(true)}
-        className="ml-auto flex h-7 w-[min(260px,40vw)] items-center gap-2 rounded-md border border-line bg-surface px-2 text-[0.75rem] text-fg-subtle transition-colors hover:border-line-strong hover:text-fg-muted"
+        className="ml-auto flex h-7 w-[min(260px,40vw)] cursor-pointer items-center gap-2 rounded-(--control-radius) border border-input bg-popover px-2 text-sm text-muted-foreground shadow-xs/5 transition-colors hover:bg-accent/50 hover:text-foreground sm:text-xs dark:bg-input/32"
       >
-        <Search size={13} />
+        <Search className="size-3.5" />
         <span className="truncate">Search or ask…</span>
-        <span className="ml-auto flex gap-0.5">
-          <kbd className="kbd">{MOD_KEY}</kbd>
-          <kbd className="kbd">K</kbd>
-        </span>
+        <KbdGroup className="ml-auto">
+          <Kbd>{MOD_KEY}</Kbd>
+          <Kbd>K</Kbd>
+        </KbdGroup>
       </button>
     </header>
   );
