@@ -202,6 +202,9 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       win.webContents.on("did-navigate-in-page", (_event, url) => {
         void checkLanded(url);
       });
+      win.webContents.on("did-finish-load", () => {
+        if (!win.isDestroyed()) void checkLanded(win.webContents.getURL());
+      });
       win.on("closed", () => {
         activeSignInWindow = null;
         if (!settled) {
