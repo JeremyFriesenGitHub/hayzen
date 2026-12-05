@@ -72,6 +72,7 @@ const LONG_CALL_TIMEOUT_MS = 15 * 60_000;
 const LONG_METHODS: ReadonlySet<string> = new Set([
   "brightspace.connect",
   "brightspace.syncNow",
+  "university.syncAll",
   "ai.chatgpt.signIn",
   "ai.provider.test",
   "data.export",

@@ -11,7 +11,7 @@ import type {
   Task,
   TaskId,
 } from "@hayzen/contracts";
-import { createDemoSemester } from "@hayzen/core";
+import { createDemoSemester, listUniversitySummaries } from "@hayzen/core";
 import type { RpcTransport, StreamHandlers, StreamMethodName, TransportStatus, UnaryMethodName } from "./client";
 
 /**
@@ -26,7 +26,7 @@ export class OfflinePreviewTransport implements RpcTransport {
   private semester: SemesterView = createDemoSemester();
   private settings: AppSettings = {
     calmMode: false,
-    theme: "paper",
+    theme: "dark",
     timezone: "America/Toronto",
     universityId: "carleton",
     mcpEnabled: false,
@@ -216,12 +216,24 @@ export class OfflinePreviewTransport implements RpcTransport {
           courses: [],
           assessments: [],
           meetings: [],
+          exams: [],
+          transcript: [],
+          holds: [],
           tasks: [],
           changes: [],
           sources: [],
         };
+        delete (this.semester as { profile?: unknown }).profile;
+        delete (this.semester as { degreeAudit?: unknown }).degreeAudit;
         this.bump();
         return this.semester;
+      case "university.list":
+        return listUniversitySummaries();
+      case "university.syncAll":
+        return this.unavailable("Syncing your university");
+      case "chat.thread.delete":
+        // The preview never stores threads, so there is nothing to delete.
+        return { deleted: false };
       case "brightspace.status":
         return this.semester.connections[0] ?? {
           provider: "brightspace",
