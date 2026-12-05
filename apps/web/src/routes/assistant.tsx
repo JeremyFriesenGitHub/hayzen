@@ -22,6 +22,7 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { InlineError, Stat } from "~/components/bits";
 import { SendButton, StopButton } from "~/components/chat/ComposerActions";
+import { DictateButton } from "~/components/chat/DictateButton";
 import { composerMainSurfaceClassName, ComposerSurface } from "~/components/chat/ComposerSurface";
 import { MessageCopyButton } from "~/components/chat/MessageCopyButton";
 import { ModelPicker } from "~/components/chat/ModelPicker";
@@ -711,14 +712,25 @@ export default function AssistantPage() {
                         disabled={running || providerState.providers === null || providerState.offline}
                       />
                     </div>
-                    {running ? (
-                      <StopButton onStop={stop} />
-                    ) : (
-                      <SendButton
-                        disabled={!draft.trim() || providerReady === false}
-                        label={providerReady === false ? "Choose an AI provider first" : "Send"}
-                      />
-                    )}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {!running && (
+                        <DictateButton
+                          disabled={providerReady === false || providerState.offline}
+                          onTranscript={(spoken) => {
+                            setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${spoken}` : spoken));
+                            inputRef.current?.focus();
+                          }}
+                        />
+                      )}
+                      {running ? (
+                        <StopButton onStop={stop} />
+                      ) : (
+                        <SendButton
+                          disabled={!draft.trim() || providerReady === false}
+                          label={providerReady === false ? "Choose an AI provider first" : "Send"}
+                        />
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

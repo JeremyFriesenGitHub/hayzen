@@ -204,6 +204,26 @@ async function createMainWindow(): Promise<BrowserWindow> {
     mainWindow = null;
   });
 
+  // Allow microphone dictation strictly for our own renderer origin; deny everything else.
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const reqUrl = details.requestingUrl || "";
+    const isTrustedOrigin =
+      reqUrl.startsWith("app://hayzen/") ||
+      reqUrl === "app://hayzen" ||
+      (isDev && Boolean(devUrl) && reqUrl.startsWith(devUrl!));
+    if (!isTrustedOrigin) {
+      callback(false);
+      return;
+    }
+    if (permission === "media") {
+      const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes;
+      const audioOnly = !mediaTypes || mediaTypes.every((t) => t === "audio");
+      callback(audioOnly);
+      return;
+    }
+    callback(false);
+  });
+
   // Never allow untrusted navigation or popups inside the app renderer
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https://") || url.startsWith("http://")) {
