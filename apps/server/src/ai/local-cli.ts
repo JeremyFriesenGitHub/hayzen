@@ -234,6 +234,7 @@ export async function* streamLocalCliChat(input: {
 
   const useModel = input.model && input.model !== "default" ? input.model : undefined;
   let args: string[];
+  let sendViaStdin = true;
   if (input.id === "claude_cli") {
     args = [
       "-p",
@@ -246,12 +247,15 @@ export async function* streamLocalCliChat(input: {
       ...(useModel ? ["--model", useModel] : []),
     ];
   } else if (input.id === "agy_cli") {
+    // agy requires --print <prompt> as the flag value rather than reading stdin.
+    sendViaStdin = false;
     args = [
-      "--print",
       "--output-format",
       "text",
       "--disable-slash-commands",
       ...(useModel ? ["--model", useModel] : []),
+      "--print",
+      fullPrompt,
     ];
   } else {
     args = [
@@ -288,12 +292,19 @@ export async function* streamLocalCliChat(input: {
   input.signal.addEventListener("abort", onAbort, { once: true });
 
   let stderrBuf = "";
+  let jsonErrorMsg = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk: string) => {
     if (stderrBuf.length < 4000) stderrBuf += chunk;
+    if (input.id === "agy_cli" && /Authentication required/i.test(stderrBuf)) {
+      jsonErrorMsg = "Antigravity CLI (`agy`) needs sign-in. Run `agy` once in your terminal to log in with Google.";
+      onAbort();
+    }
   });
 
-  child.stdin.write(fullPrompt, "utf8");
+  if (sendViaStdin) {
+    child.stdin.write(fullPrompt, "utf8");
+  }
   child.stdin.end();
 
   const queue: string[] = [];
@@ -335,6 +346,12 @@ export async function* streamLocalCliChat(input: {
         if (parsed.type === "result" && typeof parsed.result === "string") {
           fallbackResultText = parsed.result;
         }
+        if (parsed.type === "turn.failed" && parsed.error && typeof parsed.error === "object") {
+          const msg = (parsed.error as { message?: unknown }).message;
+          if (typeof msg === "string" && msg.trim()) jsonErrorMsg = msg.trim();
+        } else if (parsed.type === "error" && typeof parsed.message === "string" && parsed.message.trim()) {
+          jsonErrorMsg = parsed.message.trim();
+        }
         const delta = extractDeltaFromJsonLine(input.id, parsed);
         if (delta) {
           emittedAny = true;
@@ -358,8 +375,8 @@ export async function* streamLocalCliChat(input: {
       queue.push(fallbackResultText);
       emittedAny = true;
     }
-    if (code !== 0 && !input.signal.aborted && !emittedAny) {
-      const detail = stderrBuf.trim().split(/\r?\n/).slice(-3).join(" ").slice(0, 300);
+    if ((code !== 0 || jsonErrorMsg) && !input.signal.aborted && !emittedAny) {
+      const detail = jsonErrorMsg || stderrBuf.trim().split(/\r?\n/).slice(-3).join(" ").slice(0, 300);
       exitErr = new Error(detail || `${input.id} exited with code ${String(code)}.`);
     }
     done = true;
