@@ -18,7 +18,11 @@ To merge, a PR needs:
 - the maintainer's approving review (see [.github/CODEOWNERS](.github/CODEOWNERS)),
 - a passing **Typecheck, Test & Build** check,
 - a passing **PR rules** check (see below),
+- a passing **Dependency review** check: no new dependency with a known high or critical vulnerability, and no Playwright, Puppeteer, or other second browser binary,
+- no new high or critical **CodeQL** security alerts,
 - every review conversation resolved.
+
+PRs are also labeled `size:XS` to `size:XXL` by changed lines. Smaller PRs get reviewed sooner.
 
 PRs are squash-merged, so the PR title becomes the commit on `main`.
 

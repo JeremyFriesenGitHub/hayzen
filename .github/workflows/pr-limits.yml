@@ -1,7 +1,7 @@
 name: PR Limits
 
 # CONTRIBUTING.md: each outside contributor can have 5 open PRs, drafts included.
-# Opening a 6th closes it with a comment. The maintainer is exempt.
+# Opening a 6th closes it with a comment. The maintainer and bots are exempt.
 # Runs on pull_request_target for a token that can close PRs, so it never checks out
 # or runs PR code: it reads only the event payload and the list of open PRs.
 
@@ -17,8 +17,10 @@ jobs:
     if: >-
       github.event.pull_request.author_association != 'OWNER' &&
       github.event.pull_request.author_association != 'MEMBER' &&
-      github.event.pull_request.author_association != 'COLLABORATOR'
+      github.event.pull_request.author_association != 'COLLABORATOR' &&
+      github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       pull-requests: write
     steps:

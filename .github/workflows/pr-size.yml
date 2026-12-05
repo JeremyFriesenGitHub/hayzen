@@ -1,0 +1,70 @@
+name: PR Size
+
+# Labels each PR by changed lines (lockfile excluded) so big PRs stand out in the list.
+# Never blocks a merge. Runs on pull_request_target for a token that can label fork
+# PRs, so it never checks out or runs PR code: it reads only the file list.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Label PR size
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const SIZES = [
+              { name: "size:XS", max: 9, color: "0e8a16" },
+              { name: "size:S", max: 29, color: "5ebd3e" },
+              { name: "size:M", max: 99, color: "fbca04" },
+              { name: "size:L", max: 499, color: "fe7d37" },
+              { name: "size:XL", max: 999, color: "d93f0b" },
+              { name: "size:XXL", max: Infinity, color: "b60205" },
+            ];
+            const IGNORED = [/(^|\/)pnpm-lock\.yaml$/];
+            const pr = context.payload.pull_request;
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...context.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const lines = files
+              .filter((f) => !IGNORED.some((re) => re.test(f.filename)))
+              .reduce((sum, f) => sum + f.additions + f.deletions, 0);
+            const size = SIZES.find((s) => lines <= s.max);
+            core.info(`${lines} changed lines: ${size.name}`);
+
+            for (const s of SIZES) {
+              try {
+                await github.rest.issues.createLabel({
+                  ...context.repo,
+                  name: s.name,
+                  color: s.color,
+                  description: `Changed lines up to ${s.max === Infinity ? "any" : s.max}, lockfile excluded.`,
+                });
+              } catch (error) {
+                if (error.status !== 422) throw error; // 422: label already exists
+              }
+            }
+            for (const label of pr.labels) {
+              if (label.name.startsWith("size:") && label.name !== size.name) {
+                await github.rest.issues.removeLabel({ ...context.repo, issue_number: pr.number, name: label.name });
+              }
+            }
+            if (!pr.labels.some((l) => l.name === size.name)) {
+              await github.rest.issues.addLabels({ ...context.repo, issue_number: pr.number, labels: [size.name] });
+            }

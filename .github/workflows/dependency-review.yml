@@ -1,0 +1,29 @@
+name: Dependency Review
+
+# Fails a PR that adds a dependency with a known high or critical vulnerability, or one
+# that AGENTS.md bans: no Playwright, Puppeteer, or second Chromium binary in Hayzen.
+# Only the dependencies the PR changes are checked.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: never
+          deny-packages: >-
+            pkg:npm/playwright,
+            pkg:npm/playwright-core,
+            pkg:npm/@playwright/test,
+            pkg:npm/puppeteer,
+            pkg:npm/puppeteer-core,
+            pkg:npm/selenium-webdriver

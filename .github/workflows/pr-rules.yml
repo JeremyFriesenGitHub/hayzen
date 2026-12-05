@@ -14,6 +14,7 @@ jobs:
   rules:
     name: PR rules
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout trusted script from the base branch
         uses: actions/checkout@v4
@@ -27,8 +28,8 @@ jobs:
         with:
           script: |
             const pr = context.payload.pull_request;
-            if (pr.author_association === "OWNER") {
-              core.info("Maintainer PR: rules not enforced.");
+            if (pr.author_association === "OWNER" || pr.user.type === "Bot") {
+              core.info("Maintainer or bot PR: rules not enforced.");
               return;
             }
             const { check } = require("./.github/scripts/pr-rules.cjs");
