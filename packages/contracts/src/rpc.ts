@@ -502,4 +502,6 @@ export interface HayzenDesktopBridge {
   readonly openExternal: (url: string) => Promise<void>;
   readonly showDataFolder: () => Promise<void>;
   readonly getMemoryUsage: () => Promise<{ rssMb: number; heapUsedMb: number }>;
+  /** Recolours the native window controls drawn over the renderer's title bar. */
+  readonly setTitleBarTheme?: (dark: boolean) => Promise<void>;
 }
