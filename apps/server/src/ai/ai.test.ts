@@ -149,7 +149,7 @@ describe("AiService providers", () => {
     expect(secrets.data.get(providerKeySecret("anthropic"))).toBe("sk-ant-SECRET123");
 
     const list = await ai.listProviders();
-    expect(list).toHaveLength(5);
+    expect(list).toHaveLength(8);
     expect(JSON.stringify(list)).not.toContain("SECRET123");
     expect(list.find((p) => p.id === "gemini")?.hasKey).toBe(false);
     expect(list.find((p) => p.id === "ollama")?.hasKey).toBe(true);
