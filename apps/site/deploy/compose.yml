@@ -1,0 +1,22 @@
+# hayzen.ca on the VPS: a static nginx container behind the shared nginx-proxy + acme-companion
+# (external network "webnet"). Deployed to /var/www/hayzen next to site/ (the built dist) by deploy.sh.
+services:
+  hayzen:
+    image: nginx:1.27-alpine
+    container_name: hayzen
+    restart: unless-stopped
+    environment:
+      VIRTUAL_HOST: hayzen.ca,www.hayzen.ca
+      VIRTUAL_PORT: "80"
+      LETSENCRYPT_HOST: hayzen.ca,www.hayzen.ca
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [webnet]
+    mem_limit: 64m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+networks:
+  webnet:
+    external: true
