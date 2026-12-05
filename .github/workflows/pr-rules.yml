@@ -1,0 +1,45 @@
+name: PR Rules
+
+# Checks every outside PR against CONTRIBUTING.md and the PR template: a conventional
+# commit title, every template section filled in, and both checklist items ticked.
+# This check is required to merge. It reads only the PR's title and body.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  rules:
+    name: PR rules
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted script from the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Check title, template, and checklist
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (pr.author_association === "OWNER") {
+              core.info("Maintainer PR: rules not enforced.");
+              return;
+            }
+            const { check } = require("./.github/scripts/pr-rules.cjs");
+            const problems = check({ title: pr.title, body: pr.body });
+            if (problems.length === 0) {
+              core.info("This PR follows CONTRIBUTING.md.");
+              return;
+            }
+            await core.summary
+              .addHeading("This PR does not follow CONTRIBUTING.md yet", 3)
+              .addList(problems)
+              .addRaw("Edit the PR title or description to fix these. The check reruns on its own.")
+              .write();
+            core.setFailed(problems.join("\n"));

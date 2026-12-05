@@ -10,6 +10,29 @@ Review capacity is limited, so focused, well-verified PRs move fastest.
 2. **Bug fixes & parser edge cases.** Broken grade rules, timetable/exam date parsing bugs, SSO edge cases, crashes, regressions, and RAM/startup regressions.
 3. **Focused improvements.** Open a Discussion or Issue first before spending time on large UI overhauls, new database schemas, or heavy native dependencies so we stay aligned on the architecture.
 
+## How PRs get merged
+
+Anyone can open issues and PRs. Only the lead maintainer ([@omaribrahim6](https://github.com/omaribrahim6)) reviews and merges them. A PR that follows every rule below can still be closed: we do not owe a review or a merge.
+
+To merge, a PR needs:
+- the maintainer's approving review (see [.github/CODEOWNERS](.github/CODEOWNERS)),
+- a passing **Typecheck, Test & Build** check,
+- a passing **PR rules** check (see below),
+- every review conversation resolved.
+
+PRs are squash-merged, so the PR title becomes the commit on `main`.
+
+### 5 open PRs per person
+You can have 5 open PRs at a time, drafts included. A 6th is closed automatically when you open it. Once one of your PRs is merged or closed, reopen it.
+
+### Follow the PR template
+The **PR rules** check fails until:
+- the title is a [conventional commit title](#conventional-commits), e.g. `fix(server): handle Banner SESSID timeout`,
+- the **Problem**, **Change**, **Scope**, and **Verification** sections of the [PR template](.github/pull_request_template.md) are filled in,
+- both checklist items are ticked.
+
+Edit the title or description to fix it. The check reruns on its own.
+
 ## Rules for every PR
 
 ### One problem per PR
