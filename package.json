@@ -1,0 +1,31 @@
+{
+  "name": "hayzen",
+  "version": "2.0.0-alpha.1",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Local-first, open-source AI desktop companion for university students",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/omaribrahim6/hayzen"
+  },
+  "engines": {
+    "node": ">=22.16.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @hayzen/desktop dev",
+    "dev:web": "pnpm --filter @hayzen/web dev",
+    "dev:server": "pnpm --filter @hayzen/server dev",
+    "build": "pnpm --filter @hayzen/contracts build && pnpm --filter @hayzen/core build && pnpm --filter @hayzen/server build && pnpm --filter @hayzen/web build && pnpm --filter @hayzen/desktop build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "profile:memory": "node scripts/profile-memory.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-electron/
+out/
+release/
+*.tsbuildinfo
+
+# Local data & SQLite
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+data/
+.hayzen/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Tests & profiling
+coverage/
+test-results/
+playwright-report/
+*.cpuprofile
+.profiles/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/settings.json
