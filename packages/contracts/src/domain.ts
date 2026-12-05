@@ -1,0 +1,305 @@
+import { z } from "zod";
+
+// ── Branded IDs ──────────────────────────────────────────────────────────────
+
+export const CourseIdSchema = z.string().min(1).brand<"CourseId">();
+export type CourseId = z.infer<typeof CourseIdSchema>;
+
+export const AssessmentIdSchema = z.string().min(1).brand<"AssessmentId">();
+export type AssessmentId = z.infer<typeof AssessmentIdSchema>;
+
+export const MeetingIdSchema = z.string().min(1).brand<"MeetingId">();
+export type MeetingId = z.infer<typeof MeetingIdSchema>;
+
+export const TaskIdSchema = z.string().min(1).brand<"TaskId">();
+export type TaskId = z.infer<typeof TaskIdSchema>;
+
+export const SourceIdSchema = z.string().min(1).brand<"SourceId">();
+export type SourceId = z.infer<typeof SourceIdSchema>;
+
+export const ChangeIdSchema = z.string().min(1).brand<"ChangeId">();
+export type ChangeId = z.infer<typeof ChangeIdSchema>;
+
+export const ReceiptIdSchema = z.string().min(1).brand<"ReceiptId">();
+export type ReceiptId = z.infer<typeof ReceiptIdSchema>;
+
+export const ThreadIdSchema = z.string().min(1).brand<"ThreadId">();
+export type ThreadId = z.infer<typeof ThreadIdSchema>;
+
+export const MessageIdSchema = z.string().min(1).brand<"MessageId">();
+export type MessageId = z.infer<typeof MessageIdSchema>;
+
+export const CategoryIdSchema = z.string().min(1).brand<"CategoryId">();
+export type CategoryId = z.infer<typeof CategoryIdSchema>;
+
+// ── Time & DueAt (never a bare Date) ─────────────────────────────────────────
+
+export const IsoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD");
+export type IsoDate = z.infer<typeof IsoDateSchema>;
+
+export const ClockTimeSchema = z.string().regex(/^\d{2}:\d{2}$/, "Expected HH:MM");
+export type ClockTime = z.infer<typeof ClockTimeSchema>;
+
+export const DueAtSchema = z
+  .object({
+    /** Full ISO-8601 instant (UTC or offset) when a specific time is known. */
+    instant: z.string().datetime({ offset: true }).optional(),
+    /** Local calendar date YYYY-MM-DD in `tz`. Always present for a known due date. */
+    date: IsoDateSchema.optional(),
+    /** IANA timezone identifier, e.g. "America/Toronto". */
+    tz: z.string().min(1).default("America/Toronto"),
+    /** True when only a date is known (no clock time). */
+    dateOnly: z.boolean(),
+  })
+  .refine((v) => v.instant !== undefined || v.date !== undefined, {
+    message: "DueAt requires either instant or date",
+  });
+export type DueAt = z.infer<typeof DueAtSchema>;
+
+// ── Universities & Course Colors ─────────────────────────────────────────────
+
+export const UniversityIdSchema = z.enum(["carleton", "uottawa"]);
+export type UniversityId = z.infer<typeof UniversityIdSchema>;
+
+export const CourseColorSchema = z.enum(["moss", "plum", "denim", "ochre", "rose"]);
+export type CourseColor = z.infer<typeof CourseColorSchema>;
+
+// ── Grading Rules ────────────────────────────────────────────────────────────
+
+export const GradeCategorySchema = z.object({
+  id: CategoryIdSchema,
+  name: z.string().min(1).max(120),
+  weight: z.number().min(0).max(100),
+  dropLowest: z.number().int().min(0).default(0),
+  expectedItems: z.number().int().positive().optional(),
+  itemWeighting: z.enum(["equal", "weighted"]).default("equal"),
+});
+export type GradeCategory = z.infer<typeof GradeCategorySchema>;
+
+export const MinimumExamRuleSchema = z.object({
+  assessmentId: AssessmentIdSchema,
+  score: z.number().min(0).max(100),
+});
+export type MinimumExamRule = z.infer<typeof MinimumExamRuleSchema>;
+
+export const CourseGradingRulesSchema = z.object({
+  categories: z.array(GradeCategorySchema).default([]),
+  minimumExam: MinimumExamRuleSchema.optional(),
+  bonusPoints: z.number().min(0).max(50).optional(),
+});
+export type CourseGradingRules = z.infer<typeof CourseGradingRulesSchema>;
+
+// ── Core Academic Entities ───────────────────────────────────────────────────
+
+export const CourseSchema = z.object({
+  id: CourseIdSchema,
+  code: z.string().min(1).max(40),
+  name: z.string().min(1).max(180),
+  color: CourseColorSchema,
+  term: z.string().min(1).max(60),
+  universityId: UniversityIdSchema.default("carleton"),
+  instructor: z.string().max(120).optional(),
+  email: z.string().max(160).optional(),
+  brightspaceOrgId: z.string().max(64).optional(),
+  grading: CourseGradingRulesSchema.optional(),
+});
+export type Course = z.infer<typeof CourseSchema>;
+
+export const AssessmentKindSchema = z.enum(["Assignment", "Quiz", "Lab", "Project", "Exam"]);
+export type AssessmentKind = z.infer<typeof AssessmentKindSchema>;
+
+export const AssessmentStateSchema = z.enum(["upcoming", "submitted", "graded", "missing", "excused"]);
+export type AssessmentState = z.infer<typeof AssessmentStateSchema>;
+
+export const AssessmentSchema = z.object({
+  id: AssessmentIdSchema,
+  courseId: CourseIdSchema,
+  title: z.string().min(1).max(240),
+  rawTitle: z.string().max(300).optional(),
+  kind: AssessmentKindSchema,
+  due: DueAtSchema.optional(),
+  weight: z.number().min(0).max(100).nullable(),
+  categoryId: CategoryIdSchema.optional(),
+  categoryWeight: z.number().min(0).max(100).optional(),
+  score: z.number().min(0).max(150).nullable(),
+  displayedGrade: z.string().max(120).optional(),
+  state: AssessmentStateSchema,
+  notes: z.string().max(4000).optional(),
+  sourceIds: z.array(SourceIdSchema),
+  brightspaceKey: z.string().max(200).optional(),
+});
+export type Assessment = z.infer<typeof AssessmentSchema>;
+
+export const WeekdaySchema = z.enum(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+export type Weekday = z.infer<typeof WeekdaySchema>;
+
+export const ClassMeetingSchema = z.object({
+  id: MeetingIdSchema,
+  courseId: CourseIdSchema,
+  kind: z.enum(["Lecture", "Lab", "Tutorial", "Seminar", "OfficeHours"]),
+  day: WeekdaySchema,
+  startTime: ClockTimeSchema,
+  endTime: ClockTimeSchema,
+  location: z.string().max(180).optional(),
+  startDate: IsoDateSchema.optional(),
+  endDate: IsoDateSchema.optional(),
+});
+export type ClassMeeting = z.infer<typeof ClassMeetingSchema>;
+
+export const TaskSchema = z.object({
+  id: TaskIdSchema,
+  title: z.string().min(1).max(240),
+  courseId: CourseIdSchema.optional(),
+  assessmentId: AssessmentIdSchema.optional(),
+  due: DueAtSchema.optional(),
+  done: z.boolean(),
+  createdAt: z.string().datetime({ offset: true }),
+  completedAt: z.string().datetime({ offset: true }).optional(),
+});
+export type Task = z.infer<typeof TaskSchema>;
+
+// ── Evidence & Sources ───────────────────────────────────────────────────────
+
+export const SourceKindSchema = z.enum([
+  "brightspace_announcement",
+  "brightspace_assignment",
+  "brightspace_quiz",
+  "brightspace_grade",
+  "brightspace_calendar",
+  "brightspace_file",
+  "syllabus",
+  "manual",
+]);
+export type SourceKind = z.infer<typeof SourceKindSchema>;
+
+export const SourceAuthoritySchema = z.enum(["official", "historical", "community"]);
+export type SourceAuthority = z.infer<typeof SourceAuthoritySchema>;
+
+/** Quote anchor inspired by t3code AssistantCitation: UTF-16 offsets + surrounding context. */
+export const QuoteAnchorSchema = z.object({
+  text: z.string().min(1).max(4000),
+  start: z.number().int().min(0),
+  end: z.number().int().min(1),
+  prefix: z.string().max(64),
+  suffix: z.string().max(64),
+});
+export type QuoteAnchor = z.infer<typeof QuoteAnchorSchema>;
+
+export const SourceSchema = z.object({
+  id: SourceIdSchema,
+  courseId: CourseIdSchema.optional(),
+  kind: SourceKindSchema,
+  title: z.string().min(1).max(300),
+  quote: z.string().max(8000),
+  fullText: z.string().max(60000).optional(),
+  anchor: QuoteAnchorSchema.optional(),
+  location: z.string().max(300),
+  url: z.string().max(2000).optional(),
+  observedAt: z.string().datetime({ offset: true }),
+  authority: SourceAuthoritySchema,
+  contentHash: z.string().max(128).optional(),
+});
+export type Source = z.infer<typeof SourceSchema>;
+
+// ── Changes & Transactional Receipts (Approve / Dismiss / Undo) ──────────────
+
+export const ChangeEntityTypeSchema = z.enum(["assessment", "course", "task"]);
+export type ChangeEntityType = z.infer<typeof ChangeEntityTypeSchema>;
+
+export const ChangeFieldSchema = z.enum([
+  "due",
+  "weight",
+  "score",
+  "title",
+  "state",
+  "notes",
+  "new_assessment",
+  "new_task",
+]);
+export type ChangeField = z.infer<typeof ChangeFieldSchema>;
+
+export const ChangeStatusSchema = z.enum(["pending", "approved", "dismissed", "undone"]);
+export type ChangeStatus = z.infer<typeof ChangeStatusSchema>;
+
+export const ChangeSchema = z.object({
+  id: ChangeIdSchema,
+  courseId: CourseIdSchema.optional(),
+  entityType: ChangeEntityTypeSchema,
+  entityId: z.string().min(1),
+  entityTitle: z.string().min(1).max(240),
+  field: ChangeFieldSchema,
+  oldValue: z.unknown(),
+  newValue: z.unknown(),
+  oldDisplay: z.string().max(300),
+  newDisplay: z.string().max(300),
+  reason: z.string().min(1).max(1000),
+  proposedBy: z.enum(["brightspace_sync", "ai_assistant", "reconciler"]),
+  sourceIds: z.array(SourceIdSchema),
+  status: ChangeStatusSchema,
+  receiptId: ReceiptIdSchema.optional(),
+  createdAt: z.string().datetime({ offset: true }),
+  resolvedAt: z.string().datetime({ offset: true }).optional(),
+});
+export type Change = z.infer<typeof ChangeSchema>;
+
+export const ReceiptSchema = z.object({
+  id: ReceiptIdSchema,
+  changeId: ChangeIdSchema,
+  action: z.enum(["approve", "dismiss", "undo"]),
+  /** Exact entity snapshot before this receipt was applied, used to reverse cleanly on undo. */
+  previousSnapshot: z.unknown(),
+  appliedAt: z.string().datetime({ offset: true }),
+});
+export type Receipt = z.infer<typeof ReceiptSchema>;
+
+// ── Connections & Sync State ─────────────────────────────────────────────────
+
+export const ConnectionStateSchema = z.enum([
+  "disconnected",
+  "waiting_for_signin",
+  "connected",
+  "syncing",
+  "needs_reauth",
+  "error",
+]);
+export type ConnectionState = z.infer<typeof ConnectionStateSchema>;
+
+export const ConnectionSchema = z.object({
+  provider: z.enum(["brightspace"]),
+  universityId: UniversityIdSchema,
+  state: ConnectionStateSchema,
+  lastSuccessAt: z.string().datetime({ offset: true }).optional(),
+  lastAttemptAt: z.string().datetime({ offset: true }).optional(),
+  error: z.string().max(500).optional(),
+  courseCount: z.number().int().min(0).default(0),
+});
+export type Connection = z.infer<typeof ConnectionSchema>;
+
+export const SyncProgressEventSchema = z.object({
+  phase: z.enum(["connecting", "discovering", "fetching", "reconciling", "done", "error", "needs_reauth"]),
+  message: z.string(),
+  done: z.number().int().min(0),
+  total: z.number().int().min(0),
+});
+export type SyncProgressEvent = z.infer<typeof SyncProgressEventSchema>;
+
+// ── Single Organized Read Model ──────────────────────────────────────────────
+
+export const SemesterOriginSchema = z.enum(["demo", "real"]);
+export type SemesterOrigin = z.infer<typeof SemesterOriginSchema>;
+
+export const SemesterViewSchema = z.object({
+  revision: z.number().int().min(0),
+  origin: SemesterOriginSchema,
+  universityId: UniversityIdSchema,
+  termLabel: z.string(),
+  courses: z.array(CourseSchema),
+  assessments: z.array(AssessmentSchema),
+  meetings: z.array(ClassMeetingSchema),
+  tasks: z.array(TaskSchema),
+  changes: z.array(ChangeSchema),
+  sources: z.array(SourceSchema),
+  connections: z.array(ConnectionSchema),
+  lastSyncedAt: z.string().datetime({ offset: true }).optional(),
+});
+export type SemesterView = z.infer<typeof SemesterViewSchema>;

@@ -1,0 +1,33 @@
+export const PROTOCOL_VERSION = 1;
+
+export type RpcErrorCode =
+  | "NotFound"
+  | "Invalid"
+  | "Conflict"
+  | "Unauthorized"
+  | "Unavailable"
+  | "Internal";
+
+export interface RpcError {
+  readonly code: RpcErrorCode;
+  readonly message: string;
+  readonly details?: unknown;
+}
+
+export class HayzenRpcError extends Error {
+  readonly code: RpcErrorCode;
+  readonly details?: unknown;
+
+  constructor(code: RpcErrorCode, message: string, details?: unknown) {
+    super(message);
+    this.name = "HayzenRpcError";
+    this.code = code;
+    this.details = details;
+  }
+
+  toJSON(): RpcError {
+    return this.details === undefined
+      ? { code: this.code, message: this.message }
+      : { code: this.code, message: this.message, details: this.details };
+  }
+}
