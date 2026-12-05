@@ -34,6 +34,25 @@ import {
   UniversityIdSchema,
   UniversityManifestSummarySchema,
 } from "./domain.js";
+import {
+  AnnotationColorSchema,
+  AnnotationIdSchema,
+  AnnotationKindSchema,
+  AnnotationLayerSchema,
+  AnnotationOpSchema,
+  AnnotationTagSchema,
+  ChatContextItemSchema,
+  CourseMaterialSchema,
+  FlashcardIdSchema,
+  FlashcardSchema,
+  FsrsRatingSchema,
+  InkStrokeSchema,
+  MaterialAnnotationSchema,
+  MaterialIdSchema,
+  MaterialPageSchema,
+  MaterialSearchHitSchema,
+  NormalizedRectSchema,
+} from "./materials.js";
 import { AppSettingsPatchSchema, AppSettingsSchema, McpStatusSchema } from "./settings.js";
 import {
   HayzenRpcError,
@@ -370,6 +389,7 @@ export const RPC_METHODS = {
       prompt: z.string().min(1).max(16000),
       providerId: AiProviderIdSchema.optional(),
       model: z.string().optional(),
+      contextItems: z.array(ChatContextItemSchema).max(12).optional(),
     }),
     output: ChatEventSchema,
   }),
@@ -438,6 +458,161 @@ export const RPC_METHODS = {
       token: z.string(),
       claudeDesktopConfig: z.string(),
     }),
+  }),
+
+  // Course Materials, Live Annotations & Flashcards
+  "materials.list": defineMethod({
+    name: "materials.list",
+    kind: "unary",
+    input: z.object({ courseId: CourseIdSchema.optional() }).default({}),
+    output: z.array(CourseMaterialSchema),
+  }),
+  "materials.get": defineMethod({
+    name: "materials.get",
+    kind: "unary",
+    input: z.object({ id: MaterialIdSchema }),
+    output: CourseMaterialSchema,
+  }),
+  "materials.import": defineMethod({
+    name: "materials.import",
+    kind: "unary",
+    input: z.object({
+      courseId: CourseIdSchema.optional(),
+      title: z.string().min(1).max(300).optional(),
+      fileName: z.string().min(1).max(300),
+      mimeType: z.string().min(1).max(160),
+      modulePath: z.string().max(300).optional(),
+      /** Base64 encoded binary content (PDF, image, etc.) or UTF-8 text when isBase64 is false. */
+      content: z.string().min(1),
+      isBase64: z.boolean().default(true),
+    }),
+    output: CourseMaterialSchema,
+  }),
+  "materials.download": defineMethod({
+    name: "materials.download",
+    kind: "unary",
+    input: z.object({ id: MaterialIdSchema }),
+    output: CourseMaterialSchema,
+  }),
+  "materials.readPages": defineMethod({
+    name: "materials.readPages",
+    kind: "unary",
+    input: z.object({
+      materialId: MaterialIdSchema,
+      startPage: z.number().int().min(1).default(1),
+      endPage: z.number().int().min(1).optional(),
+    }),
+    output: z.array(MaterialPageSchema),
+  }),
+  "materials.search": defineMethod({
+    name: "materials.search",
+    kind: "unary",
+    input: z.object({
+      query: z.string().min(1).max(300),
+      courseId: CourseIdSchema.optional(),
+      materialId: MaterialIdSchema.optional(),
+      limit: z.number().int().min(1).max(30).default(10),
+    }),
+    output: z.array(MaterialSearchHitSchema),
+  }),
+  "materials.delete": defineMethod({
+    name: "materials.delete",
+    kind: "unary",
+    input: z.object({ id: MaterialIdSchema }),
+    output: z.object({ deleted: z.boolean() }),
+  }),
+  "annotations.list": defineMethod({
+    name: "annotations.list",
+    kind: "unary",
+    input: z.object({
+      materialId: MaterialIdSchema.optional(),
+      courseId: CourseIdSchema.optional(),
+      tag: AnnotationTagSchema.optional(),
+      layer: AnnotationLayerSchema.optional(),
+    }).default({}),
+    output: z.array(MaterialAnnotationSchema),
+  }),
+  "annotations.upsert": defineMethod({
+    name: "annotations.upsert",
+    kind: "unary",
+    input: z.object({
+      id: AnnotationIdSchema.optional(),
+      materialId: MaterialIdSchema,
+      courseId: CourseIdSchema.optional(),
+      pageNumber: z.number().int().min(1),
+      kind: AnnotationKindSchema,
+      layer: AnnotationLayerSchema.optional(),
+      color: AnnotationColorSchema.optional(),
+      tag: AnnotationTagSchema.optional(),
+      quote: z.string().max(4000).optional(),
+      comment: z.string().max(8000).optional(),
+      ocrText: z.string().max(4000).optional(),
+      rects: z.array(NormalizedRectSchema).optional(),
+      strokes: z.array(InkStrokeSchema).optional(),
+      audioOffsetMs: z.number().int().min(0).optional(),
+      linkedAssessmentId: AssessmentIdSchema.optional(),
+      deviceId: z.string().max(80).optional(),
+    }),
+    output: z.object({ annotation: MaterialAnnotationSchema, op: AnnotationOpSchema }),
+  }),
+  "annotations.delete": defineMethod({
+    name: "annotations.delete",
+    kind: "unary",
+    input: z.object({
+      id: AnnotationIdSchema,
+      deviceId: z.string().max(80).optional(),
+    }),
+    output: z.object({ deleted: z.boolean(), op: AnnotationOpSchema.optional() }),
+  }),
+  "annotations.subscribe": defineMethod({
+    name: "annotations.subscribe",
+    kind: "stream",
+    input: z.object({
+      materialId: MaterialIdSchema.optional(),
+      sinceSeq: z.number().int().min(0).optional(),
+    }).default({}),
+    output: AnnotationOpSchema,
+  }),
+  "flashcards.list": defineMethod({
+    name: "flashcards.list",
+    kind: "unary",
+    input: z.object({
+      courseId: CourseIdSchema.optional(),
+      materialId: MaterialIdSchema.optional(),
+      dueOnly: z.boolean().optional(),
+    }).default({}),
+    output: z.array(FlashcardSchema),
+  }),
+  "flashcards.create": defineMethod({
+    name: "flashcards.create",
+    kind: "unary",
+    input: z.object({
+      cards: z.array(z.object({
+        courseId: CourseIdSchema.optional(),
+        materialId: MaterialIdSchema.optional(),
+        pageNumber: z.number().int().min(1).optional(),
+        annotationId: AnnotationIdSchema.optional(),
+        front: z.string().min(1).max(2000),
+        back: z.string().min(1).max(4000),
+        tags: z.array(z.string().max(60)).optional(),
+      })).min(1).max(40),
+    }),
+    output: z.array(FlashcardSchema),
+  }),
+  "flashcards.review": defineMethod({
+    name: "flashcards.review",
+    kind: "unary",
+    input: z.object({
+      id: FlashcardIdSchema,
+      rating: FsrsRatingSchema,
+    }),
+    output: FlashcardSchema,
+  }),
+  "flashcards.delete": defineMethod({
+    name: "flashcards.delete",
+    kind: "unary",
+    input: z.object({ id: FlashcardIdSchema }),
+    output: z.object({ deleted: z.boolean() }),
   }),
 } as const;
 

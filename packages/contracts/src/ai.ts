@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MessageIdSchema, SourceIdSchema, ThreadIdSchema } from "./domain.js";
+import { ChatContextItemSchema } from "./materials.js";
 
 export const AiProviderIdSchema = z.enum([
   "chatgpt_oauth",
@@ -68,6 +69,7 @@ export const ChatMessageSchema = z.object({
   unverifiedClaims: z.boolean().default(false),
   toolCalls: z.array(ChatToolCallRecordSchema).default([]),
   proposedChangeIds: z.array(z.string()).default([]),
+  contextItems: z.array(ChatContextItemSchema).default([]),
   providerId: AiProviderIdSchema.optional(),
   model: z.string().optional(),
   createdAt: z.string().datetime({ offset: true }),

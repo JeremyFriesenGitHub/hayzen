@@ -11,3 +11,6 @@ export * from "./citations.js";
 export * from "./concurrency.js";
 export * from "./demo.js";
 export * from "./sso.js";
+export * from "./fsrs.js";
+export * from "./study-roi.js";
+export * from "./materials.js";
