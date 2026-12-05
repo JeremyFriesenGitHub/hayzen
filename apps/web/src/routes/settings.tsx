@@ -126,6 +126,9 @@ function DefaultButton({ id, onChanged }: { readonly id: AiProviderId; readonly 
 }
 
 const PROVIDER_BLURB: Partial<Record<AiProviderId, string>> = {
+  claude_cli: "Uses your local Claude Code subscription (no API key needed).",
+  agy_cli: "Uses your local Antigravity / Google subscription via `agy` (no API key needed).",
+  codex_cli: "Uses your local ChatGPT / Codex CLI login (no API key needed).",
   ollama: "Free and fully local. Runs models on this computer with Ollama.",
   openai_compat: "OpenAI, OpenRouter, Groq, LM Studio or any OpenAI-compatible endpoint.",
   anthropic: "Claude models with your Anthropic API key.",
