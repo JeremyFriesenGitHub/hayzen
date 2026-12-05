@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 /**
  * Low-RAM, durable SQLite pragmas inspired by t3code's Sqlite.ts:
@@ -151,6 +151,75 @@ export function migrateSqliteDatabase(db: DatabaseSync): void {
       );
 
       PRAGMA user_version = 2;
+      COMMIT;
+    `);
+  }
+
+  if (version < 3) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+
+      CREATE TABLE IF NOT EXISTS materials (
+        id TEXT PRIMARY KEY,
+        course_id TEXT,
+        sha256 TEXT,
+        updated_at TEXT NOT NULL,
+        json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_materials_course ON materials (course_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_materials_sha ON materials (sha256);
+
+      CREATE TABLE IF NOT EXISTS material_pages (
+        material_id TEXT NOT NULL,
+        page_number INTEGER NOT NULL,
+        heading TEXT,
+        text_content TEXT NOT NULL,
+        PRIMARY KEY (material_id, page_number),
+        FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS material_chunks_fts USING fts5(
+        material_id UNINDEXED,
+        course_id UNINDEXED,
+        page_number UNINDEXED,
+        heading,
+        content
+      );
+
+      CREATE TABLE IF NOT EXISTS annotations (
+        id TEXT PRIMARY KEY,
+        material_id TEXT NOT NULL,
+        course_id TEXT,
+        page_number INTEGER NOT NULL,
+        layer TEXT NOT NULL DEFAULT 'student',
+        tag TEXT NOT NULL DEFAULT 'key',
+        updated_at TEXT NOT NULL,
+        json TEXT NOT NULL,
+        FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_annotations_material ON annotations (material_id, page_number);
+      CREATE INDEX IF NOT EXISTS idx_annotations_course ON annotations (course_id, tag);
+
+      CREATE TABLE IF NOT EXISTS annotation_ops (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        op_id TEXT NOT NULL UNIQUE,
+        material_id TEXT NOT NULL,
+        annotation_id TEXT NOT NULL,
+        json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_annotation_ops_material ON annotation_ops (material_id, seq);
+
+      CREATE TABLE IF NOT EXISTS flashcards (
+        id TEXT PRIMARY KEY,
+        course_id TEXT,
+        material_id TEXT,
+        due_at TEXT NOT NULL,
+        json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_flashcards_due ON flashcards (due_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_flashcards_course ON flashcards (course_id, due_at ASC);
+
+      PRAGMA user_version = 3;
       COMMIT;
     `);
   }

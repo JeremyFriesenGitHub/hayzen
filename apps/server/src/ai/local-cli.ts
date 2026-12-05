@@ -227,6 +227,31 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
     }
   }
 
+  if (typeof store.listMaterials === "function") {
+    const materials = await store.listMaterials().catch(() => []);
+    if (materials.length > 0) {
+      lines.push("", "COURSE MATERIALS (PDFs & Notes):");
+      for (const m of materials.slice(0, 20)) {
+        lines.push(`- ${m.title} (${m.fileName}, ${m.pageCount}p, ${m.downloadState}) [M:${m.id}:p1]`);
+      }
+    }
+  }
+  if (typeof store.listAnnotations === "function") {
+    const anns = await store.listAnnotations().catch(() => []);
+    if (anns.length > 0) {
+      lines.push("", "STUDENT HIGHLIGHTS & NOTES (from Desktop & iPad):");
+      for (const a of anns.slice(0, 20)) {
+        lines.push(`- [${a.tag}/${a.color}] [M:${a.materialId}:p${a.pageNumber}] ${a.quote ? `"${a.quote.slice(0, 140)}" ` : ""}${a.comment ?? a.ocrText ?? ""}`);
+      }
+    }
+  }
+  if (typeof store.listFlashcards === "function") {
+    const dueCards = await store.listFlashcards({ dueOnly: true }).catch(() => []);
+    if (dueCards.length > 0) {
+      lines.push("", `FLASHCARDS DUE NOW: ${dueCards.length} card(s) ready for FSRS review.`);
+    }
+  }
+
   return {
     contextText: lines.join("\n"),
     sourceIds: includedSources.map((s) => s.id),

@@ -17,6 +17,8 @@ import { syncUniversityAll } from "../connectors/university-sync.js";
 import type { BrightspaceService } from "../brightspace/sync.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-http.js";
 import { getMcpToolDescriptors } from "../tools/registry.js";
+import { resolveBlobPath, serveBlobHttpRange } from "../materials/blob-store.js";
+import { downloadBrightspaceMaterial, importLocalMaterial } from "../materials/service.js";
 
 function safeEquals(a: string, b: string): boolean {
   const ba = Buffer.from(a, "utf8");
@@ -27,6 +29,7 @@ function safeEquals(a: string, b: string): boolean {
 
 export interface RpcServerDeps {
   readonly version: string;
+  readonly dataDir?: string | undefined;
   readonly store: SemesterStore;
   readonly secrets: SecretStore;
   readonly brightspace: BrightspaceService;
@@ -86,11 +89,34 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       });
       return;
     }
+    if (url.pathname.startsWith("/files/") && (req.method === "GET" || req.method === "HEAD")) {
+      const presented = url.searchParams.get("token") ?? (req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7).trim() : "");
+      if (!presented || !safeEquals(presented, token)) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      const sha256 = url.pathname.slice("/files/".length).trim();
+      const blobPath = deps.dataDir ? resolveBlobPath(deps.dataDir, sha256) : null;
+      if (!blobPath) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const origin = req.headers.origin;
+      const corsOrigin = origin && allowedOrigins.has(origin) ? origin : undefined;
+      void deps.store.getMaterialBySha256(sha256).then((mat) => {
+        serveBlobHttpRange(req, res, blobPath, mat?.mimeType ?? "application/octet-stream", corsOrigin);
+      }).catch(() => {
+        if (!res.headersSent) { res.writeHead(500); res.end(); }
+      });
+      return;
+    }
     res.writeHead(404);
     res.end();
   });
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 28 * 1024 * 1024 });
 
   const isOriginAllowed = (req: IncomingMessage): boolean => {
     const origin = req.headers.origin;
@@ -234,6 +260,24 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
             sendFrame(ws, { type: "stream-end", id: frame.id });
           });
           sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { subscribed: true } });
+          return;
+        }
+
+        if (methodName === "annotations.subscribe") {
+          const matFilter = input.materialId as string | undefined;
+          const sinceSeq = typeof input.sinceSeq === "number" ? input.sinceSeq : undefined;
+          const unsub = deps.store.subscribeAnnotations((op) => {
+            if (matFilter && op.materialId !== matFilter) return;
+            sendFrame(ws, { type: "event", id: frame.id, event: op });
+          });
+          activeStreams.set(frame.id, unsub);
+          sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { subscribed: true } });
+          if (sinceSeq !== undefined) {
+            const catchup = await deps.store.listAnnotationOps(sinceSeq, matFilter as never);
+            for (const op of catchup) {
+              sendFrame(ws, { type: "event", id: frame.id, event: op });
+            }
+          }
           return;
         }
 
@@ -479,6 +523,45 @@ async function dispatchUnary(
       );
       return { endpointUrl, token, claudeDesktopConfig };
     }
+
+    case "materials.list":
+      return store.listMaterials(input.courseId as never);
+    case "materials.get": {
+      const mat = await store.getMaterial(input.id as never);
+      if (!mat) throw new HayzenRpcError("NotFound", `Material ${String(input.id)} not found.`);
+      return mat;
+    }
+    case "materials.import": {
+      if (!ctx.deps.dataDir) throw new HayzenRpcError("Unavailable", "Blob storage directory not configured.");
+      return importLocalMaterial(ctx.deps.dataDir, store, input as never);
+    }
+    case "materials.download": {
+      if (!ctx.deps.dataDir) throw new HayzenRpcError("Unavailable", "Blob storage directory not configured.");
+      const settings = await store.getSettings();
+      return downloadBrightspaceMaterial(ctx.deps.dataDir, store, bridge, settings.universityId, input.id as never);
+    }
+    case "materials.readPages":
+      return store.readMaterialPages(input.materialId as never, input.startPage as number | undefined, input.endPage as number | undefined);
+    case "materials.search":
+      return store.searchMaterials(input as never);
+    case "materials.delete":
+      return { deleted: await store.deleteMaterial(input.id as never) };
+
+    case "annotations.list":
+      return store.listAnnotations(input as never);
+    case "annotations.upsert":
+      return store.upsertAnnotation(input as never);
+    case "annotations.delete":
+      return store.deleteAnnotation(input.id as never, input.deviceId as string | undefined);
+
+    case "flashcards.list":
+      return store.listFlashcards(input as never);
+    case "flashcards.create":
+      return store.createFlashcards((input.cards as never) ?? []);
+    case "flashcards.review":
+      return store.reviewFlashcard(input.id as never, input.rating as never);
+    case "flashcards.delete":
+      return { deleted: await store.deleteFlashcard(input.id as never) };
 
     default:
       throw new HayzenRpcError("NotFound", `Unhandled RPC method: ${method}`);

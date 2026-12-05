@@ -1,5 +1,11 @@
 import type {
   AiProviderId,
+  AnnotationColor,
+  AnnotationId,
+  AnnotationKind,
+  AnnotationLayer,
+  AnnotationOp,
+  AnnotationTag,
   AppSettings,
   AppSettingsPatch,
   Assessment,
@@ -9,6 +15,7 @@ import type {
   Change,
   ChangeField,
   ChangeId,
+  ChatContextItem,
   ChatEvent,
   ChatGptAuthStatus,
   ChatMessage,
@@ -20,9 +27,19 @@ import type {
   CourseColor,
   CourseGradingRules,
   CourseId,
+  CourseMaterial,
   DegreeAuditSummary,
   DueAt,
   ExamEvent,
+  Flashcard,
+  FlashcardId,
+  FsrsRating,
+  InkStroke,
+  MaterialAnnotation,
+  MaterialId,
+  MaterialPage,
+  MaterialSearchHit,
+  NormalizedRect,
   ProviderConfig,
   Receipt,
   SaveProviderInput,
@@ -94,6 +111,16 @@ export interface BrightspaceBridge {
     opts: PortalFetchOptions,
     signal?: AbortSignal,
   ) => Promise<PortalFetchResult>;
+  readonly fetchBinary?: (
+    universityId: UniversityId,
+    apiPath: string,
+    signal?: AbortSignal,
+  ) => Promise<{
+    readonly status: number;
+    readonly bytes: Buffer;
+    readonly contentType: string;
+    readonly redirectedToSso: boolean;
+  }>;
   readonly clearSession: (universityId: UniversityId) => Promise<void>;
 }
 
@@ -238,6 +265,77 @@ export interface SemesterStore {
   readonly deleteThread: (threadId: ThreadId) => Promise<boolean>;
   readonly appendMessage: (message: ChatMessage) => Promise<ChatMessage>;
 
+  // Course Materials, Live Annotations & Flashcards
+  readonly listMaterials: (courseId?: CourseId) => Promise<ReadonlyArray<CourseMaterial>>;
+  readonly getMaterial: (id: MaterialId) => Promise<CourseMaterial | null>;
+  readonly getMaterialBySha256: (sha256: string) => Promise<CourseMaterial | null>;
+  readonly upsertMaterial: (
+    material: CourseMaterial,
+    pages?: ReadonlyArray<{ pageNumber: number; heading?: string | undefined; textContent: string }>,
+  ) => Promise<CourseMaterial>;
+  readonly deleteMaterial: (id: MaterialId) => Promise<boolean>;
+  readonly readMaterialPages: (
+    materialId: MaterialId,
+    startPage?: number,
+    endPage?: number,
+  ) => Promise<ReadonlyArray<MaterialPage>>;
+  readonly searchMaterials: (input: {
+    query: string;
+    courseId?: CourseId | undefined;
+    materialId?: MaterialId | undefined;
+    limit?: number | undefined;
+  }) => Promise<ReadonlyArray<MaterialSearchHit>>;
+
+  readonly listAnnotations: (filter?: {
+    materialId?: MaterialId | undefined;
+    courseId?: CourseId | undefined;
+    tag?: AnnotationTag | undefined;
+    layer?: AnnotationLayer | undefined;
+  }) => Promise<ReadonlyArray<MaterialAnnotation>>;
+  readonly upsertAnnotation: (input: {
+    id?: AnnotationId | undefined;
+    materialId: MaterialId;
+    courseId?: CourseId | undefined;
+    pageNumber: number;
+    kind: AnnotationKind;
+    layer?: AnnotationLayer | undefined;
+    color?: AnnotationColor | undefined;
+    tag?: AnnotationTag | undefined;
+    quote?: string | undefined;
+    comment?: string | undefined;
+    ocrText?: string | undefined;
+    rects?: ReadonlyArray<NormalizedRect> | undefined;
+    strokes?: ReadonlyArray<InkStroke> | undefined;
+    audioOffsetMs?: number | undefined;
+    linkedAssessmentId?: AssessmentId | undefined;
+    deviceId?: string | undefined;
+  }) => Promise<{ annotation: MaterialAnnotation; op: AnnotationOp }>;
+  readonly deleteAnnotation: (
+    id: AnnotationId,
+    deviceId?: string,
+  ) => Promise<{ deleted: boolean; op?: AnnotationOp | undefined }>;
+  readonly listAnnotationOps: (sinceSeq: number, materialId?: MaterialId) => Promise<ReadonlyArray<AnnotationOp>>;
+  readonly subscribeAnnotations: (listener: (op: AnnotationOp) => void) => () => void;
+
+  readonly listFlashcards: (filter?: {
+    courseId?: CourseId | undefined;
+    materialId?: MaterialId | undefined;
+    dueOnly?: boolean | undefined;
+  }) => Promise<ReadonlyArray<Flashcard>>;
+  readonly createFlashcards: (
+    cards: ReadonlyArray<{
+      courseId?: CourseId | undefined;
+      materialId?: MaterialId | undefined;
+      pageNumber?: number | undefined;
+      annotationId?: AnnotationId | undefined;
+      front: string;
+      back: string;
+      tags?: ReadonlyArray<string> | undefined;
+    }>,
+  ) => Promise<ReadonlyArray<Flashcard>>;
+  readonly reviewFlashcard: (id: FlashcardId, rating: FsrsRating) => Promise<Flashcard>;
+  readonly deleteFlashcard: (id: FlashcardId) => Promise<boolean>;
+
   readonly close: () => Promise<void>;
 }
 
@@ -257,6 +355,7 @@ export interface AiService {
       prompt: string;
       providerId?: AiProviderId | undefined;
       model?: string | undefined;
+      contextItems?: ReadonlyArray<ChatContextItem> | undefined;
     },
     signal: AbortSignal,
   ) => AsyncIterable<ChatEvent>;

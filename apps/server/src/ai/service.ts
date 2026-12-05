@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   AiProviderId,
+  ChatContextItem,
   ChatEvent,
   ChatMessage,
   ChatToolCallRecord,
@@ -13,7 +14,8 @@ import { HayzenRpcError } from "@hayzen/contracts";
 import { verifyCitations } from "@hayzen/core";
 import { z } from "zod";
 import type { AiService, SecretStore, SemesterStore } from "../interfaces.js";
-import { HAYZEN_TOOLS, type HayzenToolDef, type ToolExecutionResult } from "../tools/registry.js";
+import { EAGER_HAYZEN_TOOLS, type HayzenToolDef, type ToolExecutionResult } from "../tools/registry.js";
+import { compactToolSchema } from "../tools/exposure.js";
 import { createChatGptOAuth, type ChatGptOAuth } from "./chatgpt-oauth.js";
 import { buildSemesterContext, isLocalCliProvider, streamLocalCliChat } from "./local-cli.js";
 import {
@@ -37,7 +39,7 @@ export interface AiServiceDeps {
 
 export const providerKeySecret = (id: AiProviderId): string => `ai:key:${id}`;
 
-const MAX_STEPS = 6;
+const MAX_STEPS = 8;
 const HISTORY_LIMIT = 30;
 
 type ProviderMeta = {
@@ -53,9 +55,10 @@ export function buildSystemPrompt(opts: { now: Date; timezone: string }): string
     "You are Hayzen, a sharp, calm, local-first academic assistant for a university student.",
     `Current time: ${opts.now.toISOString()} (student timezone: ${opts.timezone}).`,
     "",
-    "Capabilities & tools:",
-    "- You have complete access to the student's local academic graph via tools: `get_today`, `get_class_schedule`, `get_exam_schedule`, `get_transcript_and_cgpa`, `get_degree_audit`, `find_study_slots`, `get_course`, `get_assessment`, `search_semester`, `get_source`, `simulate_grade`, `simulate_cgpa`, and `propose_change`.",
-    "- Proactively combine tools when helpful (for example, `get_exam_schedule` + `find_study_slots` + `simulate_grade` to build a prioritized finals study plan).",
+    "Capabilities & tools (T3-style deferred discovery):",
+    "- Eager tools loaded now: `get_today`, `search_semester`, `get_course`, `get_source`, `simulate_grade`, `material_search`, `propose_change`, plus `tool_search` and `tool_call`.",
+    "- Call `tool_search` + `tool_call` to unlock 20+ more tools on demand: PDF/slide reading (`material_list`, `material_outline`, `material_read_pages`), highlights & iPad notes (`annotations_list`, `annotation_add_ai_note`), FSRS flashcards (`flashcard_create_batch`, `flashcard_due_list`, `flashcard_review_record`), strategy (`optimize_study_roi`, `workload_heatmap`, `exam_conflict_check`, `find_study_slots`, `compile_study_sheet`, `draft_professor_email`), and official SIS/audit (`get_class_schedule`, `get_exam_schedule`, `get_transcript_and_cgpa`, `simulate_cgpa`, `get_degree_audit`).",
+    "- When citing a course material page, write `[M:<materialId>:p<pageNumber>]` so the student can click straight to that page in Side View.",
     "",
     "Honesty rules (non-negotiable):",
     "1. Always verify facts via tools. Answer only from tool results; if data hasn't been synced or isn't present, say so plainly.",
@@ -71,9 +74,36 @@ const NO_PROVIDER_MESSAGE =
   "No AI provider is set up yet. Open Settings → AI and choose one: Sign in with ChatGPT (no API key), run Ollama locally for free, or add an API key for OpenAI, Claude, Gemini, or another OpenAI-compatible service.";
 
 function toolJsonSchema(schema: z.ZodType): Record<string, unknown> {
-  const json = z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>;
-  delete json.$schema;
-  return json;
+  return compactToolSchema(schema);
+}
+
+async function buildAttachedContextBlock(
+  items: ReadonlyArray<ChatContextItem> | undefined,
+  store: SemesterStore,
+): Promise<string> {
+  if (!items || items.length === 0) return "";
+  const parts: string[] = ["", "[ATTACHED STUDENT CONTEXT]"];
+  for (const item of items.slice(0, 8)) {
+    if ((item.kind === "material" || item.kind === "material_page") && item.materialId && typeof store.readMaterialPages === "function") {
+      const page = item.pageNumber ?? 1;
+      const pages = await store.readMaterialPages(item.materialId, page, page + 1).catch(() => []);
+      const anns = typeof store.listAnnotations === "function"
+        ? (await store.listAnnotations({ materialId: item.materialId }).catch(() => [])).filter((a) => !item.pageNumber || a.pageNumber === item.pageNumber)
+        : [];
+      parts.push(`- Material ${item.label} (materialId=${item.materialId}, page=${page})`);
+      for (const p of pages) {
+        parts.push(`  [M:${item.materialId}:p${p.pageNumber}] ${p.heading ? p.heading + ": " : ""}${p.textContent.slice(0, 1400)}`);
+      }
+      for (const a of anns.slice(0, 8)) {
+        parts.push(`  [Annotation ${a.id} · ${a.tag}/${a.color}${a.layer === "ai" ? "/AI" : ""}] ${a.quote ? `"${a.quote}" ` : ""}${a.comment ?? a.ocrText ?? ""}`);
+      }
+    } else if (item.kind === "annotation") {
+      parts.push(`- Highlight/Note: ${item.label}${item.materialId ? ` [M:${item.materialId}:p${item.pageNumber ?? 1}]` : ""}${item.excerpt ? ` — "${item.excerpt}"` : ""}`);
+    } else {
+      parts.push(`- ${item.kind}: ${item.label} (id=${item.id}${item.courseCode ? `, course=${item.courseCode}` : ""})${item.excerpt ? ` — ${item.excerpt}` : ""}`);
+    }
+  }
+  return parts.join("\n");
 }
 
 const newMessageId = (): MessageId => `msg_${randomUUID()}` as MessageId;
@@ -307,6 +337,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
       unverifiedClaims: false,
       toolCalls: [],
       proposedChangeIds: [],
+      contextItems: [...(input.contextItems ?? [])],
       createdAt: new Date().toISOString(),
     });
 
@@ -329,6 +360,8 @@ export function createAiService(deps: AiServiceDeps): AiService {
       const spec = await resolveSpec(providerId, input.model);
       model = spec.model;
       const settings = await store.getSettings();
+      const attachedContext = await buildAttachedContextBlock(input.contextItems, store);
+      const turnPrompt = attachedContext ? `${input.prompt}\n${attachedContext}` : input.prompt;
 
       if (isLocalCliProvider(providerId)) {
         const { contextText, sourceIds } = await buildSemesterContext(store);
@@ -339,7 +372,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
           systemPrompt: buildSystemPrompt({ now: new Date(), timezone: settings.timezone }),
           contextText,
           history,
-          prompt: input.prompt,
+          prompt: turnPrompt,
           signal: controller.signal,
         });
         for await (const delta of stream) {
@@ -352,7 +385,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
         const { streamText, tool, jsonSchema } = await import("ai");
 
         const tools = Object.fromEntries(
-          HAYZEN_TOOLS.map((raw) => {
+          EAGER_HAYZEN_TOOLS.map((raw) => {
             const def = raw as unknown as HayzenToolDef;
             return [
               def.name,
@@ -382,7 +415,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
 
         const messages = [
           ...history.slice(-HISTORY_LIMIT).map((m) => ({ role: m.role, content: m.content })),
-          { role: "user" as const, content: input.prompt },
+          { role: "user" as const, content: turnPrompt },
         ];
 
         const result = streamText({
@@ -448,6 +481,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
         unverifiedClaims: invalid.size > 0,
         toolCalls,
         proposedChangeIds,
+        contextItems: [],
         providerId,
         model,
         createdAt: new Date().toISOString(),

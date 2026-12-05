@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import { extname } from "node:path";
+import {
+  HayzenRpcError,
+  type CourseId,
+  type CourseMaterial,
+  type MaterialId,
+  type UniversityId,
+} from "@hayzen/contracts";
+import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
+import { extractDocumentPages, writeBlob } from "./blob-store.js";
+
+const MAX_IMPORT_BYTES = 20 * 1024 * 1024; // 20 MiB per dropped file
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".doc": "application/msword",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+export function guessMimeType(fileName: string, explicit?: string): string {
+  if (explicit && explicit !== "application/octet-stream") return explicit;
+  const ext = extname(fileName).toLowerCase();
+  return MIME_BY_EXT[ext] ?? explicit ?? "application/octet-stream";
+}
+
+export async function importLocalMaterial(
+  dataDir: string,
+  store: SemesterStore,
+  input: {
+    readonly courseId?: CourseId | undefined;
+    readonly title?: string | undefined;
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly modulePath?: string | undefined;
+    readonly content: string;
+    readonly isBase64?: boolean | undefined;
+  },
+): Promise<CourseMaterial> {
+  const isBase64 = input.isBase64 !== false;
+  const bytes = isBase64 ? Buffer.from(input.content, "base64") : Buffer.from(input.content, "utf8");
+  if (bytes.byteLength === 0) {
+    throw new HayzenRpcError("Invalid", "Cannot import an empty file.");
+  }
+  if (bytes.byteLength > MAX_IMPORT_BYTES) {
+    throw new HayzenRpcError("Invalid", `File exceeds the ${MAX_IMPORT_BYTES / (1024 * 1024)} MB import limit.`);
+  }
+
+  const mimeType = guessMimeType(input.fileName, input.mimeType);
+  const { sha256, byteSize } = writeBlob(dataDir, bytes);
+  const now = new Date().toISOString();
+
+  // Deduplicate identical file already imported into the same course
+  const existingByHash = await store.getMaterialBySha256(sha256);
+  if (existingByHash && existingByHash.courseId === input.courseId && existingByHash.downloadState === "indexed") {
+    return existingByHash;
+  }
+
+  const { pageCount, pages } = extractDocumentPages(bytes, mimeType, input.fileName);
+  const cleanTitle = (input.title?.trim() || input.fileName.replace(/\.[^.]+$/, "")).slice(0, 300);
+
+  const material: CourseMaterial = {
+    id: `mat_${randomUUID().slice(0, 12)}` as MaterialId,
+    ...(input.courseId ? { courseId: input.courseId } : {}),
+    sourceKind: "local_import",
+    modulePath: input.modulePath?.trim() ?? "Imported",
+    title: cleanTitle || input.fileName,
+    fileName: input.fileName.slice(0, 300),
+    mimeType,
+    sha256,
+    byteSize,
+    pageCount,
+    downloadState: "indexed",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return store.upsertMaterial(material, pages);
+}
+
+interface D2lTocTopic {
+  readonly TopicId?: number;
+  readonly Title?: string;
+  readonly Url?: string;
+  readonly TypeIdentifier?: string;
+  readonly TopicType?: number;
+  readonly IsHidden?: boolean;
+  readonly LastModifiedDate?: string;
+}
+
+interface D2lTocModule {
+  readonly Title?: string;
+  readonly IsHidden?: boolean;
+  readonly Modules?: ReadonlyArray<D2lTocModule>;
+  readonly Topics?: ReadonlyArray<D2lTocTopic>;
+}
+
+/**
+ * Pure parser for Brightspace `/d2l/api/le/{le}/{orgId}/content/toc`.
+ * Extracts downloadable course files (PDFs, slides, outlines, notes) as metadata-only CourseMaterial entries.
+ */
+export function parseBrightspaceContentToc(
+  tocRaw: unknown,
+  courseId: CourseId,
+  orgUnitId: string,
+  observedAt: string,
+): CourseMaterial[] {
+  if (!tocRaw || typeof tocRaw !== "object") return [];
+  const root = tocRaw as { Modules?: ReadonlyArray<D2lTocModule> };
+  if (!Array.isArray(root.Modules)) return [];
+
+  const results: CourseMaterial[] = [];
+  const seen = new Set<string>();
+
+  const walk = (modules: ReadonlyArray<D2lTocModule>, trail: string[]) => {
+    for (const mod of modules) {
+      if (mod.IsHidden) continue;
+      const nextTrail = mod.Title?.trim() ? [...trail, mod.Title.trim()] : trail;
+      if (Array.isArray(mod.Topics)) {
+        for (const t of mod.Topics) {
+          if (t.IsHidden || typeof t.TopicId !== "number") continue;
+          // TopicType 1 = File (TypeIdentifier === "File")
+          const isFile = t.TopicType === 1 || t.TypeIdentifier === "File";
+          if (!isFile) continue;
+          const url = typeof t.Url === "string" ? t.Url : "";
+          const rawFileName = url.split("/").pop()?.split("?")[0] ?? `${t.Title ?? "file"}.pdf`;
+          const fileName = decodeURIComponent(rawFileName).slice(0, 260) || "document.pdf";
+          const mimeType = guessMimeType(fileName);
+          // Skip giant video/zip binaries from automatic indexing list unless standard study docs
+          if (/\.(mp4|mov|mkv|avi|zip|tar|gz|exe|dmg)$/i.test(fileName)) continue;
+
+          const id = `mat_bs_${orgUnitId}_${t.TopicId}` as MaterialId;
+          if (seen.has(id)) continue;
+          seen.add(id);
+
+          results.push({
+            id,
+            courseId,
+            sourceKind: "brightspace_content",
+            modulePath: nextTrail.join(" / "),
+            title: (t.Title?.trim() || fileName).slice(0, 300),
+            fileName,
+            mimeType,
+            byteSize: 0,
+            pageCount: 0,
+            downloadState: "metadata",
+            remoteOrgUnitId: orgUnitId,
+            remoteTopicId: String(t.TopicId),
+            ...(url ? { remoteUrl: url } : {}),
+            createdAt: observedAt,
+            updatedAt: t.LastModifiedDate && !Number.isNaN(Date.parse(t.LastModifiedDate)) ? t.LastModifiedDate : observedAt,
+          });
+        }
+      }
+      if (Array.isArray(mod.Modules) && nextTrail.length < 6) {
+        walk(mod.Modules, nextTrail);
+      }
+    }
+  };
+
+  walk(root.Modules, []);
+  return results;
+}
+
+export async function downloadBrightspaceMaterial(
+  dataDir: string,
+  store: SemesterStore,
+  bridge: BrightspaceBridge | null,
+  universityId: UniversityId,
+  id: MaterialId,
+): Promise<CourseMaterial> {
+  const mat = await store.getMaterial(id);
+  if (!mat) throw new HayzenRpcError("NotFound", `Material ${id} not found.`);
+  if (mat.downloadState === "indexed" && mat.sha256) return mat;
+  if (mat.sourceKind !== "brightspace_content" || !mat.remoteOrgUnitId || !mat.remoteTopicId) {
+    return mat;
+  }
+  if (!bridge?.fetchBinary) {
+    throw new HayzenRpcError(
+      "Unavailable",
+      "Downloading Brightspace files requires the Hayzen Desktop app.",
+    );
+  }
+
+  const now = new Date().toISOString();
+  const apiPath = `/d2l/api/le/1.75/${mat.remoteOrgUnitId}/content/topics/${mat.remoteTopicId}/file?stream=1`;
+  const res = await bridge.fetchBinary(universityId, apiPath);
+  if (res.redirectedToSso || res.status === 401) {
+    throw new HayzenRpcError("Unauthorized", "Brightspace session expired — sign in again to download this file.");
+  }
+  if (res.status !== 200 || res.bytes.byteLength === 0) {
+    const failed: CourseMaterial = {
+      ...mat,
+      downloadState: "error",
+      error: `Brightspace returned HTTP ${res.status} while downloading.`,
+      updatedAt: now,
+    };
+    return store.upsertMaterial(failed);
+  }
+
+  const mimeType = guessMimeType(mat.fileName, res.contentType);
+  const { sha256, byteSize } = writeBlob(dataDir, res.bytes);
+  const { pageCount, pages } = extractDocumentPages(res.bytes, mimeType, mat.fileName);
+  const indexed: CourseMaterial = {
+    ...mat,
+    mimeType,
+    sha256,
+    byteSize,
+    pageCount,
+    downloadState: "indexed",
+    updatedAt: now,
+  };
+  delete (indexed as { error?: string }).error;
+  return store.upsertMaterial(indexed, pages);
+}

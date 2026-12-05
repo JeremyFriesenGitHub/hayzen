@@ -16,6 +16,8 @@ import {
   universityLetterGrade,
 } from "@hayzen/core";
 import type { SemesterStore } from "../interfaces.js";
+import { compactToolSchema, EAGER_TOOL_NAMES, searchToolCatalog } from "./exposure.js";
+import { STUDY_TOOLS } from "./study-tools.js";
 
 export interface ToolExecutionResult {
   readonly data: unknown;
@@ -43,7 +45,7 @@ function defineTool<Schema extends z.ZodObject<z.ZodRawShape>>(
  * All academic query tools are strictly read-only. Suggested edits go through `propose_change`,
  * creating a pending Inbox Change for explicit student approval.
  */
-export const HAYZEN_TOOLS = [
+const BASE_TOOLS = [
   defineTool({
     name: "get_today",
     description:
@@ -576,10 +578,71 @@ export const HAYZEN_TOOLS = [
   }),
 ] as const;
 
+const ALL_CONCRETE_TOOLS: ReadonlyArray<HayzenToolDef> = [
+  ...(BASE_TOOLS as unknown as ReadonlyArray<HayzenToolDef>),
+  ...(STUDY_TOOLS as unknown as ReadonlyArray<HayzenToolDef>),
+];
+
+const META_TOOLS: ReadonlyArray<HayzenToolDef> = [
+  defineTool({
+    name: "tool_search",
+    description:
+      "Find specialized Hayzen tools not listed upfront (materials, PDFs, highlights/iPad notes, FSRS flashcards, study ROI, workload heatmap, exam conflicts, CGPA/degree audit, cheat sheets, professor email). Returns compact schemas.",
+    readOnly: true,
+    inputSchema: z.object({
+      query: z.string().min(1).max(120).describe("Domain or keyword, e.g. pdf, highlights, flashcards, cgpa, exam conflict, study roi"),
+    }),
+    async execute({ query }) {
+      const tools = searchToolCatalog(ALL_CONCRETE_TOOLS, query);
+      return {
+        data: { tools },
+        sourceIds: [],
+        summary: `Found ${tools.length} matching tool(s) for "${query}"`,
+      };
+    },
+  }) as unknown as HayzenToolDef,
+  defineTool({
+    name: "tool_call",
+    description: "Invoke any Hayzen tool returned by tool_search by exact name and arguments object.",
+    readOnly: false,
+    inputSchema: z.object({
+      name: z.string().min(1).max(80),
+      arguments: z.record(z.string(), z.unknown()).default({}),
+    }),
+    async execute({ name, arguments: rawArgs }, store) {
+      const target = ALL_CONCRETE_TOOLS.find((t) => t.name === name);
+      if (!target) {
+        return {
+          data: { error: `Unknown tool "${name}". Call tool_search first.` },
+          sourceIds: [],
+          summary: `Unknown tool: ${name}`,
+        };
+      }
+      const parsed = target.inputSchema.safeParse(rawArgs ?? {});
+      if (!parsed.success) {
+        return {
+          data: { error: "Invalid arguments", issues: parsed.error.issues.slice(0, 5) },
+          sourceIds: [],
+          summary: `Invalid args for ${name}`,
+        };
+      }
+      return target.execute(parsed.data, store);
+    },
+  }) as unknown as HayzenToolDef,
+];
+
+/** Full catalog of all Hayzen tools (academic + materials + annotations + flashcards + strategy + meta). */
+export const HAYZEN_TOOLS: ReadonlyArray<HayzenToolDef> = [...ALL_CONCRETE_TOOLS, ...META_TOOLS];
+
+/** Compact eager core exposed upfront per chat turn (T3 Code deferred-tool optimization). */
+export const EAGER_HAYZEN_TOOLS: ReadonlyArray<HayzenToolDef> = HAYZEN_TOOLS.filter((t) =>
+  EAGER_TOOL_NAMES.has(t.name),
+);
+
 export function getMcpToolDescriptors() {
   return HAYZEN_TOOLS.filter((t) => t.readOnly).map((t) => ({
     name: t.name,
     description: t.description,
-    inputSchema: z.toJSONSchema(t.inputSchema),
+    inputSchema: compactToolSchema(t.inputSchema),
   }));
 }

@@ -1199,6 +1199,29 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     return first.res;
   };
 
+  const fetchBinary = async (universityId: UniversityId, apiPath: string, signal?: AbortSignal) => {
+    const uni = getUniversity(universityId);
+    const bsSession = getPersistentSession(universityId);
+    const targetUrl = apiPath.startsWith("http") ? apiPath : `${uni.brightspaceOrigin}${apiPath}`;
+    try {
+      const res = await bsSession.fetch(targetUrl, {
+        method: "GET",
+        credentials: "include",
+        ...(signal ? { signal } : {}),
+      });
+      const contentType = res.headers.get("content-type") ?? "application/octet-stream";
+      const finalUrl = res.url || targetUrl;
+      const redirectedToSso = res.status === 401 || !finalUrl.startsWith(uni.brightspaceOrigin) || /\/d2l\/login/i.test(finalUrl);
+      if (redirectedToSso || res.status !== 200) {
+        return { status: res.status, bytes: Buffer.alloc(0), contentType, redirectedToSso };
+      }
+      const ab = await res.arrayBuffer();
+      return { status: res.status, bytes: Buffer.from(ab), contentType, redirectedToSso: false };
+    } catch {
+      return { status: 0, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: false };
+    }
+  };
+
   return {
     openSignInWindow,
     checkSession,
@@ -1206,6 +1229,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     endSync,
     fetchJson,
     fetchPortalPage,
+    fetchBinary,
     clearSession,
   };
 }

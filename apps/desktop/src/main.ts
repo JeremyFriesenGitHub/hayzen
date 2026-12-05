@@ -139,7 +139,7 @@ function registerAppProtocol(): void {
       const headers: Record<string, string> = { "content-type": mime };
       if (ext === ".html") {
         headers["content-security-policy"] =
-          "default-src 'self' app://hayzen; script-src 'self' app://hayzen; style-src 'self' 'unsafe-inline' app://hayzen; font-src 'self' app://hayzen; img-src 'self' data: app://hayzen; connect-src ws://127.0.0.1:* http://127.0.0.1:*;";
+          "default-src 'self' app://hayzen; script-src 'self' app://hayzen; style-src 'self' 'unsafe-inline' app://hayzen; font-src 'self' app://hayzen; img-src 'self' data: blob: http://127.0.0.1:* app://hayzen; frame-src 'self' blob: http://127.0.0.1:*; object-src 'self' blob: http://127.0.0.1:*; connect-src ws://127.0.0.1:* http://127.0.0.1:*;";
       }
       return new Response(res.body, {
         status: 200,

@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import { HayzenRpcError, type SemesterOrigin } from "@hayzen/contracts";
+import { HayzenRpcError, type AnnotationOp, type SemesterOrigin } from "@hayzen/contracts";
 import { KeyedLock } from "@hayzen/core";
 import { SqliteEngine } from "../db/sqlite-engine.js";
 import type { SemesterStore } from "../interfaces.js";
@@ -27,6 +27,7 @@ export interface SqliteStoreOptions {
  */
 export function createSqliteSemesterStore(options: SqliteStoreOptions): SemesterStore {
   const listeners = new Set<(event: { revision: number; origin: SemesterOrigin }) => void>();
+  const annotationListeners = new Set<(op: AnnotationOp) => void>();
   const lock = new KeyedLock();
 
   let worker: Worker | null = null;
@@ -79,6 +80,7 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     });
   };
 
+  const notifyAnnotation = (op: AnnotationOp) => { for (const l of annotationListeners) { try { l(op); } catch {} } };
   const notify = async (revision: number) => {
     const origin = await call<SemesterOrigin>("getOrigin");
     for (const listener of listeners) {
@@ -220,6 +222,22 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     deleteThread: (threadId) => call("deleteThread", threadId),
     appendMessage: (message) => call("appendMessage", message),
 
+    listMaterials: (courseId) => call("listMaterials", courseId),
+    getMaterial: (id) => call("getMaterial", id),
+    getMaterialBySha256: (sha256) => call("getMaterialBySha256", sha256),
+    async upsertMaterial(material, pages) { const r = await call<{ material: typeof material; revision: number }>("upsertMaterial", material, pages); void notify(r.revision); return r.material; },
+    async deleteMaterial(id) { const r = await call<{ deleted: boolean; revision: number }>("deleteMaterial", id); void notify(r.revision); return r.deleted; },
+    readMaterialPages: (materialId, startPage, endPage) => call("readMaterialPages", materialId, startPage, endPage),
+    searchMaterials: (input) => call("searchMaterials", input),
+    listAnnotations: (filter) => call("listAnnotations", filter),
+    async upsertAnnotation(input) { const r = await call<{ annotation: Awaited<ReturnType<SemesterStore["upsertAnnotation"]>>["annotation"]; op: AnnotationOp; revision: number }>("upsertAnnotation", input); notifyAnnotation(r.op); void notify(r.revision); return { annotation: r.annotation, op: r.op }; },
+    async deleteAnnotation(id, deviceId) { const r = await call<{ deleted: boolean; op?: AnnotationOp; revision: number }>("deleteAnnotation", id, deviceId); if (r.op) notifyAnnotation(r.op); void notify(r.revision); return { deleted: r.deleted, ...(r.op ? { op: r.op } : {}) }; },
+    listAnnotationOps: (sinceSeq, materialId) => call("listAnnotationOps", sinceSeq, materialId),
+    subscribeAnnotations(listener) { annotationListeners.add(listener); return () => { annotationListeners.delete(listener); }; },
+    listFlashcards: (filter) => call("listFlashcards", filter),
+    async createFlashcards(cards) { const r = await call<{ cards: Awaited<ReturnType<SemesterStore["createFlashcards"]>>; revision: number }>("createFlashcards", cards); void notify(r.revision); return r.cards; },
+    async reviewFlashcard(id, rating) { const r = await call<{ card: Awaited<ReturnType<SemesterStore["reviewFlashcard"]>>; revision: number }>("reviewFlashcard", id, rating); void notify(r.revision); return r.card; },
+    async deleteFlashcard(id) { const r = await call<{ deleted: boolean; revision: number }>("deleteFlashcard", id); void notify(r.revision); return r.deleted; },
     async close() {
       if (worker) {
         await call("close").catch(() => undefined);

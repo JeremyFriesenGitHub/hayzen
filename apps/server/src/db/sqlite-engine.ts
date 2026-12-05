@@ -43,6 +43,7 @@ import {
 import { createDemoSemester } from "@hayzen/core";
 import type { ProposeChangeInput } from "../interfaces.js";
 import { configureSqliteDatabase, migrateSqliteDatabase } from "./schema.js";
+import * as matOps from "./materials-ops.js";
 
 interface ProviderMetaRow {
   readonly id: AiProviderId;
@@ -80,6 +81,9 @@ export class SqliteEngine {
     this.activeDb = this.openOriginDb(this.origin);
     if (this.origin === "demo" && this.countRows(this.activeDb, "courses") === 0) {
       this.seedSemester(this.activeDb, createDemoSemester());
+    }
+    if (this.origin === "demo" && this.countRows(this.activeDb, "materials") === 0) {
+      matOps.seedDemoStudyData(this.activeDb, this.getSemester());
     }
   }
 
@@ -201,6 +205,12 @@ export class SqliteEngine {
       const insConn = db.prepare("INSERT INTO connections (provider, json) VALUES (?, ?)");
       for (const conn of semester.connections) insConn.run(conn.provider, JSON.stringify(conn));
 
+      for (const tbl of ["materials", "material_pages", "material_chunks_fts", "annotations", "annotation_ops", "flashcards"]) {
+        db.exec(`DELETE FROM ${tbl};`);
+      }
+      if (semester.origin === "demo" && semester.courses.length > 0) {
+        matOps.seedDemoStudyData(db, semester);
+      }
       this.setMeta(db, "revision", String(semester.revision));
       this.setMeta(db, "term_label", semester.termLabel);
       if (semester.lastSyncedAt) this.setMeta(db, "last_synced_at", semester.lastSyncedAt);
@@ -1069,6 +1079,21 @@ export class SqliteEngine {
     return message;
   }
 
+  listMaterials(courseId?: Parameters<typeof matOps.listMaterialsDb>[1]) { return matOps.listMaterialsDb(this.activeDb, courseId); }
+  getMaterial(id: Parameters<typeof matOps.getMaterialDb>[1]) { return matOps.getMaterialDb(this.activeDb, id); }
+  getMaterialBySha256(sha256: string) { return matOps.getMaterialBySha256Db(this.activeDb, sha256); }
+  upsertMaterial(material: Parameters<typeof matOps.upsertMaterialDb>[2], pages?: Parameters<typeof matOps.upsertMaterialDb>[3]) { return matOps.upsertMaterialDb(this.activeDb, () => this.bumpRevision(), material, pages); }
+  deleteMaterial(id: Parameters<typeof matOps.deleteMaterialDb>[2]) { return matOps.deleteMaterialDb(this.activeDb, () => this.bumpRevision(), id); }
+  readMaterialPages(materialId: Parameters<typeof matOps.readMaterialPagesDb>[1], startPage?: number, endPage?: number) { return matOps.readMaterialPagesDb(this.activeDb, materialId, startPage, endPage); }
+  searchMaterials(input: Parameters<typeof matOps.searchMaterialsDb>[1]) { return matOps.searchMaterialsDb(this.activeDb, input); }
+  listAnnotations(filter?: Parameters<typeof matOps.listAnnotationsDb>[1]) { return matOps.listAnnotationsDb(this.activeDb, filter); }
+  upsertAnnotation(input: Parameters<typeof matOps.upsertAnnotationDb>[2]) { return matOps.upsertAnnotationDb(this.activeDb, () => this.bumpRevision(), input); }
+  deleteAnnotation(id: Parameters<typeof matOps.deleteAnnotationDb>[3], deviceId?: string) { return matOps.deleteAnnotationDb(this.activeDb, () => this.bumpRevision(), () => this.getRevision(), id, deviceId); }
+  listAnnotationOps(sinceSeq?: number, materialId?: Parameters<typeof matOps.listAnnotationOpsDb>[2]) { return matOps.listAnnotationOpsDb(this.activeDb, sinceSeq, materialId); }
+  listFlashcards(filter?: Parameters<typeof matOps.listFlashcardsDb>[1]) { return matOps.listFlashcardsDb(this.activeDb, filter); }
+  createFlashcards(cards: Parameters<typeof matOps.createFlashcardsDb>[2]) { return matOps.createFlashcardsDb(this.activeDb, () => this.bumpRevision(), cards); }
+  reviewFlashcard(id: Parameters<typeof matOps.reviewFlashcardDb>[2], rating: Parameters<typeof matOps.reviewFlashcardDb>[3]) { return matOps.reviewFlashcardDb(this.activeDb, () => this.bumpRevision(), id, rating); }
+  deleteFlashcard(id: Parameters<typeof matOps.deleteFlashcardDb>[2]) { return matOps.deleteFlashcardDb(this.activeDb, () => this.bumpRevision(), id); }
   close(): void {
     try {
       this.activeDb.exec("PRAGMA incremental_vacuum;");

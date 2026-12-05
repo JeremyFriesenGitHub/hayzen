@@ -20,6 +20,7 @@ import {
   transitionConnection,
 } from "@hayzen/core";
 import type { BrightspaceBridge, ProposeChangeInput, SemesterStore } from "../interfaces.js";
+import { parseBrightspaceContentToc } from "../materials/service.js";
 import {
   enrollmentToCourse,
   parseBrightspaceEnrollments,
@@ -398,9 +399,23 @@ export function createBrightspaceService(deps: {
               `/d2l/api/le/${le}/${orgId}/grades/values/myGradeValues/`,
               `/d2l/api/le/${le}/${orgId}/grades/setup/`,
               `/d2l/api/le/${le}/${orgId}/grades/categories/`,
+              `/d2l/api/le/${le}/${orgId}/content/toc`,
             ] as const;
-            const [announcementsRaw, assignmentsRaw, quizzesRaw, gradesRaw, gradeSetup, gradeCats] =
+            const [announcementsRaw, assignmentsRaw, quizzesRaw, gradesRaw, gradeSetup, gradeCats, contentTocRaw] =
               await mapWithConcurrency(coursePaths, 2, (path) => getD2l(path, true));
+
+            // Upsert Brightspace Content files as lazy metadata rows (never overwrite cached/indexed files)
+            if (contentTocRaw) {
+              const tocMaterials = parseBrightspaceContentToc(contentTocRaw, course.id, orgId, observedAt);
+              for (const mat of tocMaterials) {
+                const prevMat = await deps.store.getMaterial(mat.id);
+                if (!prevMat) {
+                  await deps.store.upsertMaterial(mat);
+                } else if (prevMat.downloadState === "metadata") {
+                  await deps.store.upsertMaterial({ ...mat, createdAt: prevMat.createdAt });
+                }
+              }
+            }
 
             const gradebook = parseBrightspaceGradebook(gradeSetup, gradeCats);
             const parsed = parseCourseBrightspacePayload({

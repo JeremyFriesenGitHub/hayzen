@@ -72,6 +72,7 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
 
   const rpc = await startRpcServer({
     version: "2.0.0-alpha.1",
+    dataDir: options.dataDir,
     store,
     secrets,
     brightspace,
