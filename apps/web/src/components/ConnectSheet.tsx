@@ -178,8 +178,8 @@ export function ConnectSheet() {
         <CapabilityChips summary={summary} />
 
         {summary?.capabilities.singleSso && (
-          <div className="flex gap-2.5 rounded-lg border border-accent/25 bg-accent-soft px-3 py-2.5 text-[0.78rem] text-fg-muted">
-            <KeyRound size={14} className="mt-0.5 flex-none text-accent-ink" />
+          <div className="flex gap-2.5 rounded-lg border border-brand/25 bg-brand-soft px-3 py-2.5 text-[0.78rem] text-fg-muted">
+            <KeyRound size={14} className="mt-0.5 flex-none text-brand-ink" />
             <p>
               <span className="font-medium text-fg">One sign-in, every platform.</span> {profile.shortName}'s SSO session unlocks Brightspace, the {summary.portalName} SIS and the degree audit together. Hayzen keeps the session in an isolated, encrypted browser profile and never sees your password.
             </p>
@@ -196,7 +196,7 @@ export function ConnectSheet() {
           <div>
             {ratio === null ? (
               <div className="h-1.5 overflow-hidden rounded-full bg-surface-3">
-                <div className="h-full w-2/5 rounded-full bg-accent [animation:hz-indeterminate_1.2s_ease-in-out_infinite]" />
+                <div className="h-full w-2/5 rounded-full bg-brand [animation:hz-indeterminate_1.2s_ease-in-out_infinite]" />
               </div>
             ) : (
               <Progress value={ratio} />

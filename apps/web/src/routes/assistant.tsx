@@ -61,7 +61,7 @@ function Citation({ id, index, verified }: { readonly id: string; readonly index
       aria-label={`Source ${index}${src ? `: ${src.title}` : ""}`}
       className={cx(
         "nums mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded px-1 align-[0.12em] text-[0.62rem] font-semibold transition-colors",
-        evidenceId === id ? "bg-accent text-accent-fg" : "bg-accent-soft text-accent-ink hover:bg-accent hover:text-accent-fg",
+        evidenceId === id ? "bg-brand text-brand-fg" : "bg-brand-soft text-brand-ink hover:bg-brand hover:text-brand-fg",
       )}
     >
       {index}
@@ -176,7 +176,7 @@ function ToolActivityRow({ tools, running }: { readonly tools: ReadonlyArray<Too
         aria-expanded={open}
         className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-1 text-[0.72rem] text-fg-muted transition-colors hover:border-line-strong hover:text-fg"
       >
-        {current ? <Loader2 size={12} className="animate-spin text-accent-ink" /> : <Wrench size={12} className="text-fg-subtle" />}
+        {current ? <Loader2 size={12} className="animate-spin text-brand-ink" /> : <Wrench size={12} className="text-fg-subtle" />}
         {current ? <span className="shimmer-text font-medium">{toolLabel(current.name)}…</span> : <span>Used {tools.length} tool{tools.length === 1 ? "" : "s"}</span>}
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
       </button>
@@ -186,7 +186,7 @@ function ToolActivityRow({ tools, running }: { readonly tools: ReadonlyArray<Too
             const done = t.summary !== null || !running;
             return (
               <li key={t.id} className="flex items-start gap-2 rounded px-2 py-1 text-[0.72rem]">
-                {done ? <Check size={12} className="mt-0.5 flex-none text-ok" /> : <Loader2 size={12} className="mt-0.5 flex-none animate-spin text-accent-ink" />}
+                {done ? <Check size={12} className="mt-0.5 flex-none text-ok" /> : <Loader2 size={12} className="mt-0.5 flex-none animate-spin text-brand-ink" />}
                 <span className="flex-none font-mono text-fg">{t.name}</span>
                 {t.summary && <span className="min-w-0 truncate text-fg-subtle" title={t.summary}>— {t.summary}</span>}
               </li>
@@ -215,9 +215,9 @@ function SourcesFooter({ content, verifiedIds }: { readonly content: string; rea
             key={id}
             type="button"
             onClick={() => openEvidence(id as SourceId)}
-            className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md border border-line bg-surface px-1.5 py-0.5 text-[0.7rem] text-fg-muted transition-colors hover:border-accent/50 hover:text-accent-ink"
+            className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md border border-line bg-surface px-1.5 py-0.5 text-[0.7rem] text-fg-muted transition-colors hover:border-brand/50 hover:text-brand-ink"
           >
-            <span className="nums font-semibold text-accent-ink">{i + 1}</span>
+            <span className="nums font-semibold text-brand-ink">{i + 1}</span>
             <span className="truncate">{src?.title ?? "Source"}</span>
           </button>
         );
@@ -239,7 +239,7 @@ function ProposalCards({ items }: { readonly items: ReadonlyArray<{ readonly cha
               key={p.changeId}
               to="/inbox"
               search={{ change: p.changeId }}
-              className="flex items-center gap-2 rounded-md border border-accent/30 bg-accent-soft px-3 py-2 text-[0.78rem] font-medium text-accent-ink"
+              className="flex items-center gap-2 rounded-md border border-brand/30 bg-brand-soft px-3 py-2 text-[0.78rem] font-medium text-brand-ink"
             >
               <Inbox size={13} /> Proposed change waiting in Inbox
               {p.summary && <span className="truncate font-normal text-fg-muted">· {p.summary}</span>}
@@ -395,7 +395,7 @@ function ProviderPicker({ state, disabled }: { readonly state: ProviderState; re
         disabled={disabled}
         className="flex h-7 max-w-[11rem] items-center gap-1.5 rounded-md px-2 text-[0.75rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50 data-[popup-open]:bg-hover data-[popup-open]:text-fg"
       >
-        <Sparkles size={13} className="flex-none text-accent-ink" />
+        <Sparkles size={13} className="flex-none text-brand-ink" />
         <span className="truncate">{selected ? PROVIDER_SHORT[selected.id] : "No provider"}</span>
         <ChevronDown size={12} className="flex-none text-fg-subtle" />
       </Menu.Trigger>
@@ -423,7 +423,7 @@ function ProviderPicker({ state, disabled }: { readonly state: ProviderState; re
                           <span className="block truncate">{PROVIDER_SHORT[p.id]}</span>
                           <span className="block truncate font-mono text-[0.65rem] text-fg-subtle">{ready ? (prefs.models[p.id] ?? p.model) : "Set up in Settings"}</span>
                         </span>
-                        {active && <Check size={13} className="flex-none text-accent-ink" />}
+                        {active && <Check size={13} className="flex-none text-brand-ink" />}
                         {p.isDefault && !active && <span className="chip bg-surface-2 text-fg-subtle">Default</span>}
                       </Menu.Item>
                     );
@@ -495,7 +495,7 @@ function ModelPicker({ state, disabled }: { readonly state: ProviderState; reado
                   <button type="button" onClick={() => apply(m)} className="menu-item w-full font-mono text-[0.72rem]">
                     <span className="min-w-0 flex-1 truncate text-left">{m}</span>
                     {m === selected.model && <span className="font-sans text-[0.62rem] text-fg-subtle">saved default</span>}
-                    {m === model && <Check size={12} className="text-accent-ink" />}
+                    {m === model && <Check size={12} className="text-brand-ink" />}
                   </button>
                 </li>
               ))}
@@ -628,7 +628,7 @@ function EmptyState({ onStarter, blocked }: { readonly onStarter: (prompt: strin
                 onClick={() => onStarter(s.prompt)}
                 className="group flex h-full w-full items-start gap-2.5 rounded-[10px] border border-line bg-surface px-3 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-surface-2"
               >
-                <span className="mt-px flex-none text-fg-subtle transition-colors group-hover:text-accent-ink">{s.icon}</span>
+                <span className="mt-px flex-none text-fg-subtle transition-colors group-hover:text-brand-ink">{s.icon}</span>
                 <span className="min-w-0">
                   <span className="block truncate text-[0.8125rem] font-medium">{s.title}</span>
                   <span className="mt-0.5 line-clamp-2 block text-[0.72rem] text-fg-subtle">{s.prompt}</span>
@@ -884,7 +884,7 @@ export default function AssistantPage() {
             send(draft);
           }}
         >
-          <div className="rounded-xl border border-line-strong bg-surface shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
+          <div className="rounded-xl border border-line-strong bg-surface shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] focus-within:border-brand/60 focus-within:shadow-[0_0_0_3px_var(--brand-soft)]">
             <textarea
               ref={inputRef}
               rows={1}

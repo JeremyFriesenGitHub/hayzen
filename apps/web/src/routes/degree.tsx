@@ -86,7 +86,7 @@ function ProfileCard() {
     <div className="card mb-7 overflow-hidden">
       <div className="flex flex-wrap items-start gap-x-6 gap-y-4 px-4 py-4">
         <div className="flex min-w-0 flex-1 items-start gap-3">
-          <span className="grid size-10 flex-none place-items-center rounded-lg bg-accent-soft text-accent-ink">
+          <span className="grid size-10 flex-none place-items-center rounded-lg bg-brand-soft text-brand-ink">
             <GraduationCap size={18} />
           </span>
           <div className="min-w-0">
@@ -108,10 +108,10 @@ function ProfileCard() {
       {earned !== undefined && required !== undefined && required > 0 && (
         <div className="px-4 pb-3">
           <div className="relative h-1.5 overflow-hidden rounded-full bg-surface-3">
-            <div className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${Math.min(100, (earned / required) * 100)}%` }} />
+            <div className="absolute inset-y-0 left-0 rounded-full bg-brand" style={{ width: `${Math.min(100, (earned / required) * 100)}%` }} />
             {semester.degreeAudit?.inProgressCredits !== undefined && (
               <div
-                className="absolute inset-y-0 rounded-full bg-accent/35"
+                className="absolute inset-y-0 rounded-full bg-brand/35"
                 style={{ left: `${Math.min(100, (earned / required) * 100)}%`, width: `${Math.min(100 - (earned / required) * 100, (semester.degreeAudit.inProgressCredits / required) * 100)}%` }}
               />
             )}
@@ -355,7 +355,7 @@ function CgpaSimulator() {
 // ── Degree audit ─────────────────────────────────────────────────────────────
 const REQ_STATUS: Readonly<Record<DegreeAuditRequirement["status"], { readonly label: string; readonly cls: string; readonly icon: ReactNode; readonly tone: "ok" | "accent" | "warn" }>> = {
   complete: { label: "Complete", cls: "bg-ok-soft text-ok", icon: <BadgeCheck size={14} className="text-ok" />, tone: "ok" },
-  in_progress: { label: "In progress", cls: "bg-accent-soft text-accent-ink", icon: <CircleDot size={14} className="text-accent-ink" />, tone: "accent" },
+  in_progress: { label: "In progress", cls: "bg-brand-soft text-brand-ink", icon: <CircleDot size={14} className="text-brand-ink" />, tone: "accent" },
   incomplete: { label: "Incomplete", cls: "bg-warn-soft text-warn", icon: <CircleDashed size={14} className="text-warn" />, tone: "warn" },
 };
 

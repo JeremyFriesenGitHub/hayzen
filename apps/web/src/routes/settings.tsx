@@ -69,7 +69,7 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
               aria-checked={active}
               disabled={!settings}
               onClick={() => patch({ theme: t.value })}
-              className={cx("card overflow-hidden text-left transition-colors", active ? "!border-accent shadow-[0_0_0_1px_var(--accent)]" : "hover:border-line-strong")}
+              className={cx("card overflow-hidden text-left transition-colors", active ? "!border-brand shadow-[0_0_0_1px_var(--brand)]" : "hover:border-line-strong")}
             >
               <div className="flex h-14 gap-1 p-2" style={{ background: t.value === "system" ? `linear-gradient(135deg, ${t.swatch[0]} 50%, ${t.swatch[1]} 50%)` : t.swatch[0] }}>
                 <span className="w-5 rounded-sm opacity-90" style={{ background: t.swatch[1], border: "1px solid rgb(128 128 128 / 0.25)" }} />
@@ -80,7 +80,7 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
               </div>
               <div className="flex items-center gap-1.5 border-t border-line px-2.5 py-1.5 text-[0.75rem] font-medium">
                 {t.icon} {t.label}
-                {active && <Check size={12} className="ml-auto text-accent-ink" />}
+                {active && <Check size={12} className="ml-auto text-brand-ink" />}
               </div>
             </button>
           );
@@ -209,7 +209,7 @@ function ChatGptCard({ provider, onChanged }: { readonly provider: ProviderConfi
           <p className="flex items-center gap-2 text-[0.8125rem] font-semibold">
             ChatGPT plan
             {status?.signedIn && <span className="chip bg-ok-soft text-ok">Signed in</span>}
-            {provider?.isDefault && <span className="chip bg-accent-soft text-accent-ink">Default</span>}
+            {provider?.isDefault && <span className="chip bg-brand-soft text-brand-ink">Default</span>}
           </p>
           <p className="mt-0.5 text-[0.75rem] text-fg-muted">
             {status?.signedIn
@@ -323,7 +323,7 @@ function ProviderCard({ p, onChanged }: { readonly p: ProviderConfig; readonly o
         <span className={cx("size-1.5 flex-none rounded-full", ready ? "bg-ok" : "border border-fg-subtle")} />
         <span className="text-[0.8125rem] font-medium">{p.label}</span>
         <KeyBadge p={p} />
-        {p.isDefault && <span className="chip bg-accent-soft text-accent-ink">Default</span>}
+        {p.isDefault && <span className="chip bg-brand-soft text-brand-ink">Default</span>}
         <span className="ml-auto hidden max-w-[45%] truncate text-[0.72rem] text-fg-subtle sm:block">{PROVIDER_BLURB[p.id]}</span>
       </summary>
       <div className="space-y-3.5 border-t border-line px-4 pb-4 pt-3.5">

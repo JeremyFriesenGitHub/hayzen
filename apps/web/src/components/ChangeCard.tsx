@@ -24,7 +24,7 @@ export const PROPOSER: Readonly<Record<Change["proposedBy"], { readonly label: s
 };
 
 export const STATUS_WORD: Readonly<Record<Change["status"], { readonly word: string; readonly cls: string }>> = {
-  pending: { word: "Pending", cls: "bg-accent-soft text-accent-ink" },
+  pending: { word: "Pending", cls: "bg-brand-soft text-brand-ink" },
   approved: { word: "Approved", cls: "bg-ok-soft text-ok" },
   dismissed: { word: "Dismissed", cls: "bg-surface-2 text-fg-muted" },
   undone: { word: "Undone", cls: "bg-warn-soft text-warn" },
@@ -85,7 +85,7 @@ export function ChangeCard({ change, focused, compact }: { readonly change: Chan
   }, [focused]);
 
   return (
-    <div ref={ref} className={cx("card overflow-hidden transition-shadow", focused && "shadow-[0_0_0_2px_var(--accent)]")}>
+    <div ref={ref} className={cx("card overflow-hidden transition-shadow", focused && "shadow-[0_0_0_2px_var(--brand)]")}>
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-3.5 py-2">
         <CourseTag course={course} />
         <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium">{change.entityTitle}</span>

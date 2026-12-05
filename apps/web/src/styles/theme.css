@@ -1,36 +1,32 @@
-@import "tailwindcss";
+@import "./t3code.css";
 
 /*
- * Hayzen workspace theme — calm, architectural, dark-first.
- * System fonts only (no remote or bundled webfonts on the startup path).
- * Every colour is a semantic token that flips between dark and light via `html[data-theme]`.
+ * Hayzen-specific styles on top of t3code's design system (t3code.css).
+ * Dark/light follow the `.dark` class and `html[data-theme]`, both set by applyTheme().
  */
 
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
-@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
 
-/* ── Light ─────────────────────────────────────────────────────────────────── */
-:root,
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #fafafa;
-  --surface: #ffffff;
-  --surface-2: #f4f4f5;
-  --surface-3: #ececef;
-  --sidebar: #f4f4f5;
-  --sidebar-row: #ffffff;
-  --fg: #18181b;
-  --fg-muted: #52525b;
-  --fg-subtle: #71717a;
-  --line: #e4e4e7;
-  --line-strong: #d4d4d8;
-  --accent: oklch(0.488 0.217 264);
-  --accent-ink: oklch(0.47 0.2 264);
-  --accent-fg: #ffffff;
-  --ok: #047857;
-  --warn: #b45309;
-  --bad: #be123c;
-  --info: #1d4ed8;
+/* ── Hayzen tokens, aliased onto t3code's design system ───────────────────────
+ * Screens not yet rebuilt on the ported primitives keep their class names but take
+ * t3code's colours. Course colours (moss, plum, …) are Hayzen's own.
+ */
+:root {
+  --bg: var(--background);
+  --surface: var(--card);
+  --surface-2: var(--muted);
+  --surface-3: var(--accent);
+  --sidebar-row: var(--sidebar-row-selected);
+  --fg: var(--foreground);
+  --fg-muted: var(--muted-foreground);
+  --fg-subtle: color-mix(in srgb, var(--muted-foreground) 78%, transparent);
+  --line: var(--border);
+  --line-strong: var(--input);
+  --brand: var(--primary);
+  --brand-ink: var(--primary);
+  --brand-fg: var(--primary-foreground);
+  --ok: var(--success-foreground);
+  --warn: var(--warning-foreground);
+  --bad: var(--error-foreground);
   --moss: #3f7a2a;
   --plum: #8a3aa0;
   --denim: #2756ad;
@@ -39,7 +35,19 @@
   --soft-mix: 10%;
   --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.05), 0 12px 32px -12px rgb(0 0 0 / 0.18);
   --shadow-composer: 0 1px 2px rgb(0 0 0 / 0.05);
-  --scroll-thumb: rgb(0 0 0 / 0.16);
+  --scroll-thumb: var(--app-scrollbar-thumb);
+
+  @variant dark {
+    --brand-ink: oklch(0.76 0.12 268);
+    --moss: #95cc72;
+    --plum: #d49ce6;
+    --denim: #8db4f7;
+    --ochre: #e3bd62;
+    --rose: #f29aab;
+    --soft-mix: 15%;
+    --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.04), 0 18px 40px -14px rgb(0 0 0 / 0.8);
+    --shadow-composer: 0 14px 32px -18px rgb(0 0 0 / 0.75);
+  }
 }
 
 /* ── Frameless desktop title bar (t3code apps/web/src/index.css .wco / .drag-region) ── */
@@ -56,56 +64,9 @@ html.desktop-mac {
   --titlebar-h: 48px;
   --titlebar-pad-left: 78px;
 }
-.drag-region {
-  -webkit-app-region: drag;
-}
-@layer base {
-  .drag-region > * {
-    -webkit-app-region: initial;
-  }
-}
-.drag-region button,
-.drag-region input,
-.drag-region textarea,
-.drag-region select,
-.drag-region a {
-  -webkit-app-region: no-drag;
-}
-
-/* ── Dark (default) ────────────────────────────────────────────────────────── */
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0c0c0e;
-  --surface: #121215;
-  --surface-2: #17171b;
-  --surface-3: #1e1e23;
-  --sidebar: #0f0f12;
-  --sidebar-row: #18181c;
-  --fg: #ececef;
-  --fg-muted: #a1a1aa;
-  --fg-subtle: #71717a;
-  --line: rgb(255 255 255 / 0.075);
-  --line-strong: rgb(255 255 255 / 0.12);
-  --accent: oklch(0.585 0.2 266);
-  --accent-ink: oklch(0.76 0.12 268);
-  --accent-fg: #ffffff;
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --bad: #fb7185;
-  --info: #60a5fa;
-  --moss: #95cc72;
-  --plum: #d49ce6;
-  --denim: #8db4f7;
-  --ochre: #e3bd62;
-  --rose: #f29aab;
-  --soft-mix: 15%;
-  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.04), 0 18px 40px -14px rgb(0 0 0 / 0.8);
-  --shadow-composer: 0 14px 32px -18px rgb(0 0 0 / 0.75);
-  --scroll-thumb: rgb(255 255 255 / 0.16);
-}
 
 :root {
-  --accent-soft: color-mix(in srgb, var(--accent) var(--soft-mix), transparent);
+  --brand-soft: color-mix(in srgb, var(--brand) var(--soft-mix), transparent);
   --ok-soft: color-mix(in srgb, var(--ok) var(--soft-mix), transparent);
   --warn-soft: color-mix(in srgb, var(--warn) var(--soft-mix), transparent);
   --bad-soft: color-mix(in srgb, var(--bad) var(--soft-mix), transparent);
@@ -133,10 +94,10 @@ html.desktop-mac {
   --color-fg-subtle: var(--fg-subtle);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
-  --color-accent: var(--accent);
-  --color-accent-ink: var(--accent-ink);
-  --color-accent-fg: var(--accent-fg);
-  --color-accent-soft: var(--accent-soft);
+  --color-brand: var(--brand);
+  --color-brand-ink: var(--brand-ink);
+  --color-brand-fg: var(--brand-fg);
+  --color-brand-soft: var(--brand-soft);
   --color-ok: var(--ok);
   --color-ok-soft: var(--ok-soft);
   --color-warn: var(--warn);
@@ -161,16 +122,6 @@ html.desktop-mac {
   --shadow-composer: var(--shadow-composer);
 }
 
-@theme {
-  --font-sans:
-    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
-    system-ui, sans-serif;
-  --font-mono:
-    ui-monospace, "Cascadia Code", "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
-  --text-2xs: 0.6875rem;
-  --text-2xs--line-height: 1rem;
-  --ease-out-soft: cubic-bezier(0.32, 0.72, 0, 1);
-}
 
 /* ── Base ─────────────────────────────────────────────────────────────────── */
 @layer base {
@@ -195,10 +146,10 @@ html.desktop-mac {
     font-feature-settings: "cv11", "ss01";
   }
   ::selection {
-    background: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: color-mix(in srgb, var(--brand) 35%, transparent);
   }
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--brand);
     outline-offset: 2px;
     border-radius: 6px;
   }
@@ -314,11 +265,11 @@ html.desktop-mac {
   }
 }
 @utility btn-primary {
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--brand);
+  color: var(--brand-fg);
   box-shadow: inset 0 1px rgb(255 255 255 / 0.14);
   &:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 88%, var(--fg));
+    background: color-mix(in srgb, var(--brand) 88%, var(--fg));
   }
 }
 @utility btn-secondary {
@@ -388,8 +339,8 @@ html.desktop-mac {
   &:focus,
   &:focus-visible {
     outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--brand);
+    box-shadow: 0 0 0 3px var(--brand-soft);
     border-radius: 7px;
   }
   &[aria-invalid="true"] {
@@ -419,9 +370,9 @@ html.desktop-mac {
   &:focus,
   &:focus-visible {
     outline: none;
-    border-color: var(--accent);
+    border-color: var(--brand);
     background: var(--surface);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    box-shadow: 0 0 0 3px var(--brand-soft);
   }
   &::placeholder {
     color: var(--fg-subtle);
@@ -460,14 +411,14 @@ input[type="number"]::-webkit-inner-spin-button {
     content: "";
     width: 0.55rem;
     height: 0.3rem;
-    border-left: 1.75px solid var(--accent-fg);
-    border-bottom: 1.75px solid var(--accent-fg);
+    border-left: 1.75px solid var(--brand-fg);
+    border-bottom: 1.75px solid var(--brand-fg);
     transform: translateY(-1px) rotate(-45deg) scale(0);
     transition: transform 120ms var(--ease-out-soft);
   }
   &:checked {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--brand);
+    border-color: var(--brand);
   }
   &:checked::after {
     transform: translateY(-1px) rotate(-45deg) scale(1);
@@ -599,10 +550,10 @@ html[data-calm="true"] *::after {
 
 /* Quote highlight in the evidence drawer. */
 mark.evidence {
-  background: var(--accent-soft);
+  background: var(--brand-soft);
   color: var(--fg);
   border-radius: 3px;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--brand) 30%, transparent);
   padding: 0 2px;
 }
 
@@ -614,7 +565,7 @@ mark.evidence {
   height: 1em;
   margin-left: 2px;
   vertical-align: -0.15em;
-  background: var(--accent);
+  background: var(--brand);
   animation: hz-pulse 1s steps(2) infinite;
 }
 

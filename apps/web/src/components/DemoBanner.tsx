@@ -12,8 +12,8 @@ export function DemoBanner() {
   if (semester?.origin !== "demo") return null;
 
   return (
-    <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line bg-accent-soft px-4 py-1.5 text-[0.75rem]">
-      <span className="flex items-center gap-1.5 font-semibold text-accent-ink">
+    <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line bg-brand-soft px-4 py-1.5 text-[0.75rem]">
+      <span className="flex items-center gap-1.5 font-semibold text-brand-ink">
         <FlaskConical size={13} /> Demo semester
       </span>
       <span className="text-fg-muted">Sample data, stored separately from your own.</span>

@@ -48,7 +48,7 @@ export function SourceChip({ sourceId, label, className }: { readonly sourceId: 
       title={source?.location ?? "Open source"}
       className={cx(
         "inline-flex max-w-full items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[0.72rem] font-medium transition-colors",
-        active ? "border-accent/50 bg-accent-soft text-accent-ink" : "border-line-strong bg-surface text-fg-muted hover:border-accent/50 hover:text-accent-ink",
+        active ? "border-brand/50 bg-brand-soft text-brand-ink" : "border-line-strong bg-surface text-fg-muted hover:border-brand/50 hover:text-brand-ink",
         className,
       )}
     >
@@ -117,7 +117,7 @@ export function Stat(props: { readonly label: string; readonly value: ReactNode;
       <div
         className={cx(
           "nums mt-1 truncate text-[0.95rem] font-semibold",
-          props.tone === "accent" && "text-accent-ink",
+          props.tone === "accent" && "text-brand-ink",
           props.tone === "warn" && "text-warn",
           props.tone === "bad" && "text-bad",
           props.tone === "ok" && "text-ok",
@@ -138,7 +138,7 @@ export function Progress({ value, tone = "accent", className }: { readonly value
       <div
         className={cx(
           "h-full rounded-full transition-[width] duration-300",
-          tone === "accent" && "bg-accent",
+          tone === "accent" && "bg-brand",
           tone === "ok" && "bg-ok",
           tone === "warn" && "bg-warn",
           tone === "bad" && "bg-bad",

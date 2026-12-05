@@ -211,7 +211,7 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
               key={l}
               type="button"
               onClick={() => setTarget(min)}
-              className={cx("nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors", target === min ? "bg-accent-soft text-accent-ink" : "text-fg-subtle hover:bg-hover")}
+              className={cx("nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors", target === min ? "bg-brand-soft text-brand-ink" : "text-fg-subtle hover:bg-hover")}
             >
               {l}
             </button>

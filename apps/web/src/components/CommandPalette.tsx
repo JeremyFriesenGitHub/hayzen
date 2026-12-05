@@ -223,9 +223,9 @@ export function CommandPalette() {
                     aria-selected={i === index}
                     onMouseMove={() => setIndex(i)}
                     onClick={cmd.run}
-                    className={cx("menu-item w-full text-left", cmd.group === "Ask" && "text-accent-ink")}
+                    className={cx("menu-item w-full text-left", cmd.group === "Ask" && "text-brand-ink")}
                   >
-                    <span className={cx("flex-none", cmd.group === "Ask" ? "text-accent-ink" : "text-fg-subtle")}>{cmd.icon}</span>
+                    <span className={cx("flex-none", cmd.group === "Ask" ? "text-brand-ink" : "text-fg-subtle")}>{cmd.icon}</span>
                     <span className="min-w-0 flex-1 truncate">{cmd.label}</span>
                     {cmd.hint && <span className="nums flex-none text-[0.7rem] text-fg-subtle">{cmd.hint}</span>}
                     {i === index && <CornerDownLeft size={13} className="flex-none text-fg-subtle" />}

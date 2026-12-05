@@ -83,6 +83,7 @@ function systemTheme(): ResolvedTheme {
 export function applyTheme(pref: ThemePreference): ResolvedTheme {
   const resolved = pref === "system" ? systemTheme() : pref;
   document.documentElement.dataset.theme = resolved;
+  document.documentElement.classList.toggle("dark", resolved === "dark");
   void window.hayzen?.setTitleBarTheme?.(resolved === "dark").catch(() => undefined);
   try {
     localStorage.setItem(THEME_CACHE_KEY, pref);

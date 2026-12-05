@@ -79,9 +79,9 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
       <div className="min-w-[680px]" style={{ display: "grid", gridTemplateColumns: `3.25rem repeat(${days.length}, minmax(0, 1fr))` }}>
         <div className="border-b border-line" />
         {days.map((d) => (
-          <div key={d.date} className={cx("flex items-baseline gap-1.5 border-b border-l border-line px-2.5 py-2", d.date === today && "bg-accent-soft")}>
-            <span className={cx("text-[0.72rem] font-medium uppercase tracking-wide", d.date === today ? "text-accent-ink" : "text-fg-subtle")}>{weekdayOf(d.date)}</span>
-            <span className={cx("nums text-[0.95rem] font-semibold", d.date === today && "text-accent-ink")}>{Number(d.date.slice(8))}</span>
+          <div key={d.date} className={cx("flex items-baseline gap-1.5 border-b border-l border-line px-2.5 py-2", d.date === today && "bg-brand-soft")}>
+            <span className={cx("text-[0.72rem] font-medium uppercase tracking-wide", d.date === today ? "text-brand-ink" : "text-fg-subtle")}>{weekdayOf(d.date)}</span>
+            <span className={cx("nums text-[0.95rem] font-semibold", d.date === today && "text-brand-ink")}>{Number(d.date.slice(8))}</span>
           </div>
         ))}
 
@@ -127,7 +127,7 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
           ))}
         </div>
         {days.map((d) => (
-          <div key={d.date} className={cx("relative border-l border-line", d.date === today && "bg-accent-soft/40")} style={{ height: hours.length * HOUR_PX }}>
+          <div key={d.date} className={cx("relative border-l border-line", d.date === today && "bg-brand-soft/40")} style={{ height: hours.length * HOUR_PX }}>
             {hours.map((h, i) => (
               <div key={h} className="absolute inset-x-0 border-t border-line" style={{ top: i * HOUR_PX }} />
             ))}
@@ -200,7 +200,7 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
       {busy.map((day) => (
         <li key={day.date} className="grid gap-x-5 gap-y-1.5 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
           <div className="sm:pt-2">
-            <div className={cx("text-[0.8125rem] font-semibold", day.date === today && "text-accent-ink")}>{day.date === today ? "Today" : formatDay(day.date, { weekday: "long" })}</div>
+            <div className={cx("text-[0.8125rem] font-semibold", day.date === today && "text-brand-ink")}>{day.date === today ? "Today" : formatDay(day.date, { weekday: "long" })}</div>
             <div className="nums text-[0.7rem] text-fg-subtle">{formatDay(day.date, { month: "short", day: "numeric" })}</div>
           </div>
           <ul className="card divided overflow-hidden">
@@ -220,7 +220,7 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
                   <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-medium">
                     {a.due && !a.due.dateOnly ? formatDueLabel(a.due, now, a.due.tz).split(" · ")[1] : "Due"}
                   </span>
-                  <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium hover:text-accent-ink">
+                  <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium hover:text-brand-ink">
                     {a.title}
                   </Link>
                   <CourseTag course={courses.get(a.courseId)} />

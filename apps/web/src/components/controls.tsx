@@ -22,7 +22,7 @@ export function Switch(props: {
       onCheckedChange={(c) => props.onCheckedChange(c)}
       disabled={props.disabled ?? false}
       aria-label={props.label}
-      className="relative inline-flex h-[18px] w-8 flex-none items-center rounded-full border border-line-strong bg-surface-3 p-px transition-colors duration-150 data-[checked]:border-accent data-[checked]:bg-accent data-[disabled]:opacity-50"
+      className="relative inline-flex h-[18px] w-8 flex-none items-center rounded-full border border-line-strong bg-surface-3 p-px transition-colors duration-150 data-[checked]:border-brand data-[checked]:bg-brand data-[disabled]:opacity-50"
     >
       <BaseSwitch.Thumb className="block size-[14px] rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.35)] transition-transform duration-150 data-[checked]:translate-x-[14px]" />
     </BaseSwitch.Root>
@@ -55,7 +55,7 @@ export function Select<V extends string>(props: {
       <BaseSelect.Trigger
         aria-label={props.label}
         className={cx(
-          "field flex items-center justify-between gap-2 text-left data-[popup-open]:border-accent",
+          "field flex items-center justify-between gap-2 text-left data-[popup-open]:border-brand",
           props.className,
         )}
       >
@@ -103,10 +103,10 @@ export function Slider(props: {
     >
       <BaseSlider.Control className="flex h-6 w-full touch-none items-center">
         <BaseSlider.Track className="relative h-1 w-full rounded-full bg-surface-3">
-          <BaseSlider.Indicator className="rounded-full bg-accent" />
+          <BaseSlider.Indicator className="rounded-full bg-brand" />
           <BaseSlider.Thumb
             aria-label={props.label}
-            className="size-[14px] rounded-full border-2 border-accent bg-white shadow-[0_1px_3px_rgb(0_0_0/0.3)] outline-none transition-shadow focus-visible:shadow-[0_0_0_4px_var(--accent-soft)] data-[dragging]:shadow-[0_0_0_6px_var(--accent-soft)]"
+            className="size-[14px] rounded-full border-2 border-brand bg-white shadow-[0_1px_3px_rgb(0_0_0/0.3)] outline-none transition-shadow focus-visible:shadow-[0_0_0_4px_var(--brand-soft)] data-[dragging]:shadow-[0_0_0_6px_var(--brand-soft)]"
           />
         </BaseSlider.Track>
       </BaseSlider.Control>
@@ -147,7 +147,7 @@ export function DatePicker(props: {
         if (o) setView(props.value ?? props.today);
       }}
     >
-      <Popover.Trigger aria-label={props.label} className="field flex items-center gap-2 text-left data-[popup-open]:border-accent">
+      <Popover.Trigger aria-label={props.label} className="field flex items-center gap-2 text-left data-[popup-open]:border-brand">
         <CalendarDays size={14} className="flex-none text-fg-subtle" />
         <span className={cx("nums truncate", !props.value && "text-fg-subtle")}>
           {props.value ? formatDay(props.value, { weekday: "short", month: "short", day: "numeric", year: "numeric" }) : "No date"}
@@ -186,9 +186,9 @@ export function DatePicker(props: {
                     aria-pressed={selected}
                     className={cx(
                       "nums h-7 rounded-md text-[0.78rem] transition-colors",
-                      selected ? "bg-accent font-semibold text-accent-fg" : "hover:bg-hover",
+                      selected ? "bg-brand font-semibold text-brand-fg" : "hover:bg-hover",
                       !selected && !inMonth && "text-fg-subtle/50",
-                      !selected && d === props.today && "font-bold text-accent-ink",
+                      !selected && d === props.today && "font-bold text-brand-ink",
                     )}
                   >
                     {Number(d.slice(8))}

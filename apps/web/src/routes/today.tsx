@@ -39,8 +39,8 @@ function NextClassCard() {
     <div className="card overflow-hidden">
       <div className="px-4 pb-3.5 pt-3.5">
         <div className="flex items-center gap-2">
-          <span className={cx("eyebrow", next?.status === "in_progress" && "!text-accent-ink")}>{eyebrow}</span>
-          {when && <span className={cx("chip ml-auto", next?.status === "in_progress" ? "bg-accent-soft text-accent-ink" : "bg-surface-2 text-fg-muted")}>{when}</span>}
+          <span className={cx("eyebrow", next?.status === "in_progress" && "!text-brand-ink")}>{eyebrow}</span>
+          {when && <span className={cx("chip ml-auto", next?.status === "in_progress" ? "bg-brand-soft text-brand-ink" : "bg-surface-2 text-fg-muted")}>{when}</span>}
         </div>
         {next ? (
           <div className="mt-2">
@@ -74,7 +74,7 @@ function NextClassCard() {
         <ul className="divided border-t border-line">
           {today.todayMeetings.map(({ meeting, course, status }) => (
             <li key={meeting.id} className={cx("flex items-center gap-2.5 px-4 py-1.5 text-[0.75rem]", status === "done" && "opacity-45")}>
-              <span className={cx("size-1.5 flex-none rounded-full", status === "in_progress" ? "bg-accent" : status === "done" ? "bg-fg-subtle" : "border border-fg-subtle")} />
+              <span className={cx("size-1.5 flex-none rounded-full", status === "in_progress" ? "bg-brand" : status === "done" ? "bg-fg-subtle" : "border border-fg-subtle")} />
               <span className="nums w-[3.9rem] flex-none text-fg-muted">{formatClock12h(meeting.startTime)}</span>
               <CourseTag course={course} code={meeting.courseCode} />
               <span className="font-mono text-[0.65rem] text-fg-subtle">{MEETING_KIND_SHORT[meeting.kind]}</span>
@@ -135,7 +135,7 @@ function ExamStrip() {
       title="Upcoming exams"
       icon={<Timer size={13} />}
       aside={
-        <Link to="/calendar" className="font-medium text-accent-ink hover:underline">
+        <Link to="/calendar" className="font-medium text-brand-ink hover:underline">
           Exam schedule
         </Link>
       }
@@ -158,7 +158,7 @@ function DeadlineRow({ item }: { readonly item: RankedAssessment }) {
         <UrgencyTag urgency={item.urgency} daysUntil={item.daysUntil} />
       </div>
       <div className="min-w-0 flex-1">
-        <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="block truncate text-[0.8125rem] font-medium hover:text-accent-ink">
+        <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="block truncate text-[0.8125rem] font-medium hover:text-brand-ink">
           {a.title}
         </Link>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.7rem] text-fg-subtle">
@@ -267,7 +267,7 @@ function PendingChanges() {
       title="Waiting for your approval"
       icon={<Inbox size={13} />}
       aside={
-        <Link to="/inbox" search={{}} className="font-medium text-accent-ink hover:underline">
+        <Link to="/inbox" search={{}} className="font-medium text-brand-ink hover:underline">
           Inbox ({pending.length})
         </Link>
       }
@@ -352,7 +352,7 @@ export default function TodayPage() {
                 title="Coming up"
                 icon={<CalendarClock size={13} />}
                 aside={
-                  <Link to="/calendar" className="font-medium text-accent-ink hover:underline">
+                  <Link to="/calendar" className="font-medium text-brand-ink hover:underline">
                     Schedule
                   </Link>
                 }

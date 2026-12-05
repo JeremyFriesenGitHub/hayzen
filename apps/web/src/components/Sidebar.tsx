@@ -47,7 +47,7 @@ function InboxBadge() {
   const count = semester?.changes.filter((c) => c.status === "pending").length ?? 0;
   if (count === 0) return null;
   return (
-    <span className="nums ml-auto inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1.5 text-[0.65rem] font-semibold text-accent-fg" aria-label={`${count} pending`}>
+    <span className="nums ml-auto inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand px-1.5 text-[0.65rem] font-semibold text-brand-fg" aria-label={`${count} pending`}>
       {count}
     </span>
   );
@@ -160,7 +160,7 @@ function UniversityBar() {
           className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-hover"
           title="Manage university connection"
         >
-          <span className="grid size-6 flex-none place-items-center rounded-md bg-accent-soft text-[0.62rem] font-bold text-accent-ink">
+          <span className="grid size-6 flex-none place-items-center rounded-md bg-brand-soft text-[0.62rem] font-bold text-brand-ink">
             {uni.shortName.slice(0, 2).toUpperCase()}
           </span>
           <span className="min-w-0 flex-1 leading-tight">
@@ -259,7 +259,7 @@ export function Sidebar() {
                 className={ROW}
                 activeProps={{ className: ROW_ACTIVE, "aria-current": "page" }}
               >
-                <span className="text-fg-subtle group-aria-[current=page]:text-accent-ink">{item.icon}</span>
+                <span className="text-fg-subtle group-aria-[current=page]:text-brand-ink">{item.icon}</span>
                 {item.label}
                 {item.to === "/inbox" && <InboxBadge />}
               </Link>

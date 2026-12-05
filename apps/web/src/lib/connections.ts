@@ -34,7 +34,7 @@ export function stateDot(state: ConnectionState | undefined): string {
     case "connected":
       return "bg-ok";
     case "syncing":
-      return "pulse-dot bg-accent";
+      return "pulse-dot bg-brand";
     case "waiting_for_signin":
       return "pulse-dot bg-warn";
     case "needs_reauth":
