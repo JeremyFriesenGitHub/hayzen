@@ -14,3 +14,4 @@ export * from "./sso.js";
 export * from "./fsrs.js";
 export * from "./study-roi.js";
 export * from "./materials.js";
+export * from "./ink.js";
