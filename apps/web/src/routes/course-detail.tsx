@@ -1,0 +1,403 @@
+import type { Assessment, Course } from "@hayzen/contracts";
+import {
+  dueSortKeyMs,
+  evaluateCourseGrades,
+  formatClock12h,
+  formatDueLabel,
+  universityLetterGrade,
+  UNIVERSITIES,
+} from "@hayzen/core";
+import { Link, useParams } from "@tanstack/react-router";
+import { ArrowLeft, Mail, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
+import { Slider } from "~/components/controls";
+import { COURSE_COLOR, cx, parseScoreInput, pct, WEEK_ORDER } from "~/lib/format";
+import { errorMessage } from "~/rpc/client";
+import { useHayzen, useNow, useSemester } from "~/state/store";
+
+// ── Inline numeric cell: commit on Enter/blur, Escape reverts ────────────────
+function NumberCell(props: {
+  readonly value: number | null;
+  readonly max: number;
+  readonly label: string;
+  readonly onCommit: (value: number | null) => Promise<void>;
+  readonly disabled?: boolean;
+  readonly placeholder?: string;
+}) {
+  const [draft, setDraft] = useState(props.value === null ? "" : String(props.value));
+  const [invalid, setInvalid] = useState(false);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    setDraft(props.value === null ? "" : String(props.value));
+    setInvalid(false);
+  }, [props.value]);
+
+  const commit = async () => {
+    const parsed = parseScoreInput(draft);
+    if (parsed === "invalid" || (parsed !== null && parsed > props.max)) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    if (parsed === props.value) return;
+    setSaving(true);
+    try {
+      await props.onCommit(parsed);
+    } catch {
+      setDraft(props.value === null ? "" : String(props.value));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (props.disabled) {
+    return <span className="nums inline-block w-[4.25rem] px-1.5 text-right">{props.value === null ? "—" : `${props.value}%`}</span>;
+  }
+  return (
+    <span className="relative inline-flex items-center">
+      <input
+        className={cx("cell-input pr-4", saving && "opacity-60")}
+        inputMode="decimal"
+        aria-label={props.label}
+        aria-invalid={invalid}
+        value={draft}
+        placeholder={props.placeholder ?? "—"}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "Escape") {
+            setDraft(props.value === null ? "" : String(props.value));
+            setInvalid(false);
+          }
+        }}
+      />
+      <span className="pointer-events-none absolute right-1.5 text-xs text-pencil">%</span>
+    </span>
+  );
+}
+
+// ── Assessments table ────────────────────────────────────────────────────────
+function AssessmentTable(props: {
+  readonly title: string;
+  readonly items: ReadonlyArray<Assessment>;
+  readonly course: Course;
+  readonly effectiveWeights: Readonly<Record<string, number>>;
+  readonly categoryMode: boolean;
+  readonly onError: (message: string) => void;
+}) {
+  const { mutate } = useHayzen();
+  const now = useNow();
+  const categories = new Map((props.course.grading?.categories ?? []).map((c) => [c.id, c]));
+  if (props.items.length === 0) return null;
+
+  const update = async (a: Assessment, patch: { weight?: number | null; score?: number | null }) => {
+    try {
+      const statePatch = patch.score !== undefined && patch.score !== null && a.state !== "graded" ? { state: "graded" as const } : {};
+      await mutate("assessment.update", { id: a.id, ...patch, ...statePatch });
+    } catch (e) {
+      props.onError(errorMessage(e));
+      throw e;
+    }
+  };
+
+  return (
+    <Section title={props.title} aside={<span className="nums">{props.items.length}</span>}>
+      <div className="sheet overflow-x-auto">
+        <table className="w-full min-w-[520px] border-collapse text-[0.88rem]">
+          <thead>
+            <tr className="border-b border-rule text-left">
+              <th className="eyebrow px-4 py-2.5 font-semibold">Assessment</th>
+              <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>
+              <th className="eyebrow px-2 py-2.5 text-right font-semibold">{props.categoryMode ? "Counts" : "Weight"}</th>
+              <th className="eyebrow py-2.5 pl-2 pr-4 text-right font-semibold">Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {props.items.map((a) => {
+              const cat = a.categoryId ? categories.get(a.categoryId) : undefined;
+              return (
+                <tr key={a.id} className="border-b border-rule last:border-b-0 hover:bg-[rgb(246_242_233/0.6)]">
+                  <td className="px-4 py-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-medium">{a.title}</span>
+                      {a.state === "missing" && <span className="chip bg-brick-soft text-brick">Missing</span>}
+                      {a.state === "excused" && <span className="chip bg-oat text-pencil">Excused</span>}
+                      {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="ml-auto flex-none" />}
+                    </div>
+                    {cat && <div className="text-xs text-pencil">{cat.name}</div>}
+                  </td>
+                  <td className="nums whitespace-nowrap px-2 py-2 text-pencil">{a.due ? formatDueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
+                  <td className="px-2 py-2 text-right">
+                    {props.categoryMode ? (
+                      <span className="nums text-ink-soft" title={cat ? `${cat.name}: ${cat.weight}% of the course` : undefined}>
+                        {cat ? pct(props.effectiveWeights[a.id] ?? 0) : "—"}
+                      </span>
+                    ) : (
+                      <NumberCell value={a.weight} max={100} label={`Weight of ${a.title}`} onCommit={(weight) => update(a, { weight })} />
+                    )}
+                  </td>
+                  <td className="py-2 pl-2 pr-4 text-right">
+                    <NumberCell value={a.score} max={150} label={`Score on ${a.title}`} onCommit={(score) => update(a, { score })} placeholder="add" />
+                    {a.displayedGrade && a.score === null && <div className="text-xs text-pencil">{a.displayedGrade}</div>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  );
+}
+
+// ── Live deterministic grade simulator (runs @hayzen/core on the client) ─────
+function Simulator({ course, items }: { readonly course: Course; readonly items: ReadonlyArray<Assessment> }) {
+  const [target, setTarget] = useState(80);
+  const [whatIf, setWhatIf] = useState<Record<string, string>>({});
+
+  const scenario = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const [id, raw] of Object.entries(whatIf)) {
+      const v = parseScoreInput(raw);
+      if (typeof v === "number") out[id] = Math.min(100, v);
+    }
+    return out;
+  }, [whatIf]);
+
+  const result = useMemo(() => evaluateCourseGrades(course, items, target, scenario), [course, items, target, scenario]);
+  const sim = result.simulation;
+  const open = items.filter((a) => a.score === null && a.state !== "excused");
+  const letter = universityLetterGrade(target, course.universityId);
+  const letters = UNIVERSITIES[course.universityId].letterGrades;
+  const hasWhatIf = Object.keys(scenario).length > 0;
+
+  let headline: { text: string; tone: "ink" | "brick" | "ok" | "quiet"; sub: string };
+  if (!sim.complete) {
+    headline = { text: "Can't project yet", tone: "quiet", sub: "The grading scheme isn't complete enough to calculate honestly." };
+  } else if (sim.requiredOnOpen === null) {
+    headline = sim.projectedFinal !== null
+      ? { text: pct(sim.projectedFinal), tone: "ink", sub: `Projected final · ${universityLetterGrade(sim.projectedFinal, course.universityId, true)}` }
+      : { text: "—", tone: "quiet", sub: "Nothing left to project." };
+  } else if (sim.requiredOnOpen > 100) {
+    headline = { text: "Out of reach", tone: "brick", sub: `Even 100% on everything left won't reach ${pct(target, 0)}.` };
+  } else if (sim.requiredOnOpen <= 0) {
+    headline = { text: "Secured", tone: "ok", sub: `You reach ${pct(target, 0)} even with 0% on what's left.` };
+  } else {
+    headline = { text: pct(sim.requiredOnOpen), tone: "ink", sub: `average needed on ${hasWhatIf ? "the rest" : "everything left"}` };
+  }
+
+  return (
+    <div className="sheet px-5 py-5">
+      <div className="flex items-baseline justify-between">
+        <h2 className="font-title text-[1.45rem] leading-none">Grade simulator</h2>
+        <span className="margin-note">what if…</span>
+      </div>
+
+      <div className="mt-4">
+        <div className="mb-1 flex items-baseline justify-between">
+          <span className="text-[0.82rem] font-semibold text-ink-soft">Target final</span>
+          <span className="nums text-[0.95rem] font-semibold">
+            {pct(target, 0)} <span className="text-pencil">· {letter}</span>
+          </span>
+        </div>
+        <Slider value={target} onChange={setTarget} min={50} max={100} label="Target final grade" />
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {letters.slice(0, 6).map(([l, min]) => (
+            <button
+              key={l}
+              type="button"
+              onClick={() => setTarget(min)}
+              className={cx("nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors", target === min ? "bg-hl text-hl-ink" : "text-pencil hover:bg-oat")}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-4 rounded-xl border border-rule bg-canvas/50 px-4 py-3" aria-live="polite">
+        <div
+          className={cx(
+            "nums font-title text-[2rem] leading-none",
+            headline.tone === "brick" && "text-brick",
+            headline.tone === "ok" && "text-ok",
+            headline.tone === "quiet" && "text-[1.4rem] text-pencil",
+          )}
+        >
+          {headline.text}
+        </div>
+        <p className="mt-1 text-[0.8rem] text-pencil">{headline.sub}</p>
+        {sim.complete && sim.minimumPossible !== null && sim.maximumPossible !== null && (
+          <p className="nums mt-2 border-t border-rule pt-2 text-[0.8rem] text-ink-soft">
+            Possible final: {pct(sim.minimumPossible)} – {pct(sim.maximumPossible)}
+          </p>
+        )}
+        {sim.heaviestOpen && sim.requiredOnOpen !== null && sim.requiredOnOpen > 0 && sim.requiredOnOpen <= 100 && (
+          <p className="mt-1 text-[0.8rem] text-pencil">Biggest lever: {sim.heaviestOpen.title}</p>
+        )}
+      </div>
+
+      {result.examBlocked && (
+        <p className="mt-3 rounded-lg bg-brick-soft px-3 py-2 text-[0.8rem] text-brick">Minimum exam rule not met in this scenario.</p>
+      )}
+
+      {open.length > 0 && (
+        <div className="mt-4">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="eyebrow">Try scores</span>
+            {hasWhatIf && (
+              <button type="button" className="btn btn-ghost btn-sm -mr-2 text-pencil" onClick={() => setWhatIf({})}>
+                <RotateCcw size={13} /> Reset
+              </button>
+            )}
+          </div>
+          <ul className="ruled">
+            {open.map((a) => (
+              <li key={a.id} className="flex items-center gap-2 py-1.5">
+                <span className="min-w-0 flex-1 truncate text-[0.84rem]">{a.title}</span>
+                <span className="nums text-xs text-pencil">{pct(result.effectiveWeights[a.id] ?? 0)}</span>
+                <span className="relative inline-flex items-center">
+                  <input
+                    className="cell-input border-rule pr-4"
+                    inputMode="decimal"
+                    aria-label={`What-if score on ${a.title}`}
+                    placeholder="?"
+                    value={whatIf[a.id] ?? ""}
+                    onChange={(e) => setWhatIf((w) => ({ ...w, [a.id]: e.target.value }))}
+                  />
+                  <span className="pointer-events-none absolute right-1.5 text-xs text-pencil">%</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {(result.notes.length > 0 || (course.grading?.categories ?? []).some((c) => c.dropLowest > 0)) && (
+        <ul className="mt-4 space-y-1.5 border-t border-rule pt-3 text-[0.78rem] text-pencil">
+          {(course.grading?.categories ?? [])
+            .filter((c) => c.dropLowest > 0)
+            .map((c) => (
+              <li key={c.id}>
+                {c.name}: lowest {c.dropLowest === 1 ? "score is" : `${c.dropLowest} scores are`} dropped.
+              </li>
+            ))}
+          {result.notes.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-3 text-[0.72rem] text-pencil">Calculated on this computer from your course's confirmed weights. Nothing here is saved.</p>
+    </div>
+  );
+}
+
+export default function CourseDetailPage() {
+  const { courseId } = useParams({ from: "/courses/$courseId" });
+  const semester = useSemester();
+  const [error, setError] = useState<string | null>(null);
+  const course = semester.courses.find((c) => c.id === courseId);
+  const items = useMemo(() => semester.assessments.filter((a) => a.courseId === courseId), [semester.assessments, courseId]);
+  const grades = useMemo(() => (course ? evaluateCourseGrades(course, items) : null), [course, items]);
+
+  if (!course || !grades) {
+    return (
+      <div className="enter">
+        <PageHeader title="Course not found" />
+        <EmptyNote action={<Link to="/courses" className="btn btn-paper btn-sm">All courses</Link>}>This course isn't in your semester anymore.</EmptyNote>
+      </div>
+    );
+  }
+
+  const bySort = (a: Assessment, b: Assessment) => dueSortKeyMs(a.due) - dueSortKeyMs(b.due);
+  const graded = items.filter((a) => a.score !== null).sort(bySort);
+  const upcoming = items.filter((a) => a.score === null && (a.state === "upcoming" || a.state === "missing")).sort(bySort);
+  const submitted = items.filter((a) => a.score === null && (a.state === "submitted" || a.state === "graded")).sort(bySort);
+  const excused = items.filter((a) => a.score === null && a.state === "excused");
+  const sources = semester.sources.filter((s) => s.courseId === course.id);
+  const meetings = semester.meetings
+    .filter((m) => m.courseId === course.id)
+    .sort((a, b) => WEEK_ORDER.indexOf(a.day) - WEEK_ORDER.indexOf(b.day) || a.startTime.localeCompare(b.startTime));
+  const s = grades.summary;
+
+  const tableProps = { course, effectiveWeights: grades.effectiveWeights, categoryMode: grades.categoryMode, onError: setError };
+
+  return (
+    <div className="enter">
+      <Link to="/courses" className="mb-3 inline-flex items-center gap-1 text-sm text-pencil hover:text-ink">
+        <ArrowLeft size={14} /> Courses
+      </Link>
+      <PageHeader
+        title={course.name}
+        note={
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className={cx("chip", COURSE_COLOR[course.color].chip)}>{course.code}</span>
+            {course.instructor && <span>{course.instructor}</span>}
+            {course.email && (
+              <a href={`mailto:${course.email}`} className="inline-flex items-center gap-1 hover:text-ink">
+                <Mail size={13} /> {course.email}
+              </a>
+            )}
+          </span>
+        }
+        actions={
+          s.currentPercent !== null ? (
+            <div className="text-right">
+              <div className="nums font-title text-[2.2rem] leading-none">
+                {pct(s.currentPercent)} <span className="text-[1.3rem] text-ink-soft">{universityLetterGrade(s.currentPercent, course.universityId)}</span>
+              </div>
+              <div className="nums text-xs text-pencil">standing on {pct(s.gradedWeight, 0)} of the course graded</div>
+            </div>
+          ) : undefined
+        }
+      />
+      <InlineError message={error} />
+
+      <div className="grid gap-x-8 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0">
+          {items.length === 0 && <EmptyNote>Assessments appear here after a Brightspace sync, or add one with the Add menu.</EmptyNote>}
+          <AssessmentTable title="Coming up" items={upcoming} {...tableProps} />
+          <AssessmentTable title="Submitted, awaiting grade" items={submitted} {...tableProps} />
+          <AssessmentTable title="Graded" items={graded} {...tableProps} />
+          <AssessmentTable title="Excused" items={excused} {...tableProps} />
+          {!grades.categoryMode && Math.abs(s.totalWeight - 100) > 0.01 && items.length > 0 && (
+            <p className="nums -mt-4 mb-8 text-[0.82rem] text-amber">
+              Weights add up to {pct(s.totalWeight)}, not 100%. Fix them above so projections can be trusted.
+            </p>
+          )}
+        </div>
+        <div className="space-y-8">
+          {items.length > 0 && <Simulator course={course} items={items} />}
+          {meetings.length > 0 && (
+            <Section title="Schedule" className="!mb-0">
+              <ul className="space-y-1 text-[0.86rem]">
+                {meetings.map((m) => (
+                  <li key={m.id} className="nums flex gap-2">
+                    <span className="w-9 font-semibold">{m.day}</span>
+                    <span className="text-ink-soft">
+                      {formatClock12h(m.startTime)}–{formatClock12h(m.endTime)}
+                    </span>
+                    <span className="truncate text-pencil">{m.kind === "Lecture" ? m.location : `${m.kind}${m.location ? ` · ${m.location}` : ""}`}</span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+          {sources.length > 0 && (
+            <Section title="Sources" className="!mb-0">
+              <ul className="space-y-1.5">
+                {sources.map((src) => (
+                  <li key={src.id}>
+                    <SourceChip sourceId={src.id} className="w-full" />
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
