@@ -1,32 +1,31 @@
-import { Menu } from "@base-ui/react/menu";
-import { Popover } from "@base-ui/react/popover";
-import type { AiProviderId, ChatMessage, ProviderConfig, SourceId, ThreadId } from "@hayzen/contracts";
+import type { ChatMessage, ProviderConfig, SourceId, ThreadId } from "@hayzen/contracts";
 import { evaluateCourseGrades, formatClock12h, getLocalParts, selectToday, universityLetterGrade } from "@hayzen/core";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   AlertTriangle,
-  ArrowUp,
   BookOpenCheck,
   CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
   Clock,
-  Cpu,
   GraduationCap,
   Inbox,
   Loader2,
   MapPin,
-  Settings2,
   ShieldCheck,
   Sparkles,
-  Square,
   Target,
   Timer,
   Wrench,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { InlineError, Stat } from "~/components/bits";
+import { SendButton, StopButton } from "~/components/chat/ComposerActions";
+import { composerMainSurfaceClassName, ComposerSurface } from "~/components/chat/ComposerSurface";
+import { MessageCopyButton } from "~/components/chat/MessageCopyButton";
+import { ModelPicker } from "~/components/chat/ModelPicker";
+import { PROVIDER_SHORT, useProviders } from "~/components/chat/providers";
 import { ChangeCard } from "~/components/ChangeCard";
 import { countdownLabel, cx, formatDay } from "~/lib/format";
 import { cgpaOf, findNextClass, minutesLabel, upcomingExams } from "~/lib/schedule";
@@ -273,12 +272,15 @@ function AssistantMessage({ m, providers }: { readonly m: ChatMessage; readonly 
         )}
         <SourcesFooter content={m.content} verifiedIds={m.verifiedSourceIds} />
         <ProposalCards items={m.proposedChangeIds.map((changeId) => ({ changeId }))} />
-        {(providerLabel || m.model) && (
-          <p className="mt-2 font-mono text-[0.65rem] text-fg-subtle">
-            {providerLabel}
-            {m.model ? ` · ${m.model}` : ""}
-          </p>
-        )}
+        <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+          <MessageCopyButton text={m.content} label="Copy answer" />
+          {(providerLabel || m.model) && (
+            <span className="truncate">
+              {providerLabel}
+              {m.model ? ` · ${m.model}` : ""}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -286,8 +288,13 @@ function AssistantMessage({ m, providers }: { readonly m: ChatMessage; readonly 
 
 function UserMessage({ content }: { readonly content: string }) {
   return (
-    <div className="flex justify-end">
-      <div className="max-w-[85%] whitespace-pre-wrap rounded-xl border border-line bg-surface-2 px-3.5 py-2 text-[0.875rem] leading-relaxed text-fg">{content}</div>
+    <div className="group flex flex-col items-end gap-1">
+      <div className="min-w-0 max-w-[80%] whitespace-pre-wrap break-words rounded-2xl bg-message p-3 text-[0.9375rem] leading-relaxed text-message-foreground">
+        {content}
+      </div>
+      <div className="flex items-center opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+        <MessageCopyButton text={content} />
+      </div>
     </div>
   );
 }
@@ -295,219 +302,6 @@ function UserMessage({ content }: { readonly content: string }) {
 // ═════════════════════════════════════════════════════════════════════════════
 // Provider & model selection
 // ═════════════════════════════════════════════════════════════════════════════
-const PROVIDER_SHORT: Readonly<Record<AiProviderId, string>> = {
-  chatgpt_oauth: "ChatGPT",
-  claude_cli: "Claude Code",
-  agy_cli: "Antigravity",
-  codex_cli: "Codex CLI",
-  ollama: "Ollama",
-  openai_compat: "OpenAI-compatible",
-  anthropic: "Anthropic API",
-  gemini: "Gemini API",
-};
-
-const PROVIDER_GROUP: Readonly<Record<AiProviderId, "Subscriptions" | "Local" | "API keys">> = {
-  chatgpt_oauth: "Subscriptions",
-  claude_cli: "Subscriptions",
-  agy_cli: "Subscriptions",
-  codex_cli: "Subscriptions",
-  ollama: "Local",
-  openai_compat: "API keys",
-  anthropic: "API keys",
-  gemini: "API keys",
-};
-
-/** Quick picks only — any model string can be typed. */
-const MODEL_HINTS: Partial<Record<AiProviderId, readonly string[]>> = {
-  claude_cli: ["opus", "sonnet", "haiku"],
-  anthropic: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-};
-
-function isReady(p: ProviderConfig): boolean {
-  return p.enabled && (p.hasKey || !p.requiresKey);
-}
-
-interface ComposerPrefs {
-  readonly providerId: AiProviderId | null;
-  readonly models: Partial<Record<AiProviderId, string>>;
-}
-
-const PREFS_KEY = "hayzen.composer.v1";
-
-function loadPrefs(): ComposerPrefs {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ComposerPrefs>;
-      return { providerId: parsed.providerId ?? null, models: parsed.models ?? {} };
-    }
-  } catch {
-    // ignore
-  }
-  return { providerId: null, models: {} };
-}
-
-function savePrefs(p: ComposerPrefs): void {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
-  } catch {
-    // ignore
-  }
-}
-
-function useProviders() {
-  const { transport, mode } = useHayzen();
-  const [providers, setProviders] = useState<ReadonlyArray<ProviderConfig> | null>(null);
-  const [prefs, setPrefsState] = useState<ComposerPrefs>(loadPrefs);
-  useEffect(() => {
-    let alive = true;
-    transport.call("ai.providers.list").then(
-      (l) => alive && setProviders(l),
-      () => alive && setProviders([]),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [transport]);
-  const setPrefs = useCallback((p: ComposerPrefs) => {
-    setPrefsState(p);
-    savePrefs(p);
-  }, []);
-  const ready = (providers ?? []).filter(isReady);
-  const selected =
-    ready.find((p) => p.id === prefs.providerId) ?? ready.find((p) => p.isDefault) ?? ready[0] ?? null;
-  const model = selected ? (prefs.models[selected.id] ?? selected.model) : "";
-  return { providers, ready, selected, model, prefs, setPrefs, offline: mode === "offline" };
-}
-
-type ProviderState = ReturnType<typeof useProviders>;
-
-function ProviderPicker({ state, disabled }: { readonly state: ProviderState; readonly disabled: boolean }) {
-  const navigate = useNavigate();
-  const { providers, selected, prefs, setPrefs } = state;
-  const groups = (["Subscriptions", "Local", "API keys"] as const).map((g) => ({
-    g,
-    items: (providers ?? []).filter((p) => PROVIDER_GROUP[p.id] === g),
-  }));
-  return (
-    <Menu.Root>
-      <Menu.Trigger
-        disabled={disabled}
-        className="flex h-7 max-w-[11rem] items-center gap-1.5 rounded-md px-2 text-[0.75rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50 data-[popup-open]:bg-hover data-[popup-open]:text-fg"
-      >
-        <Sparkles size={13} className="flex-none text-brand-ink" />
-        <span className="truncate">{selected ? PROVIDER_SHORT[selected.id] : "No provider"}</span>
-        <ChevronDown size={12} className="flex-none text-fg-subtle" />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner side="top" align="start" sideOffset={6} className="z-50 outline-none">
-          <Menu.Popup className="popup w-64 p-1">
-            {groups.map(({ g, items }) =>
-              items.length === 0 ? null : (
-                <Menu.Group key={g}>
-                  <Menu.GroupLabel className="eyebrow px-2 pb-1 pt-2 text-[0.6rem]">{g}</Menu.GroupLabel>
-                  {items.map((p) => {
-                    const ready = isReady(p);
-                    const active = selected?.id === p.id;
-                    return (
-                      <Menu.Item
-                        key={p.id}
-                        className="menu-item"
-                        onClick={() => {
-                          if (ready) setPrefs({ ...prefs, providerId: p.id });
-                          else void navigate({ to: "/settings", hash: "ai" });
-                        }}
-                      >
-                        <span className={cx("size-1.5 flex-none rounded-full", ready ? "bg-ok" : "border border-fg-subtle")} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">{PROVIDER_SHORT[p.id]}</span>
-                          <span className="block truncate font-mono text-[0.65rem] text-fg-subtle">{ready ? (prefs.models[p.id] ?? p.model) : "Set up in Settings"}</span>
-                        </span>
-                        {active && <Check size={13} className="flex-none text-brand-ink" />}
-                        {p.isDefault && !active && <span className="chip bg-surface-2 text-fg-subtle">Default</span>}
-                      </Menu.Item>
-                    );
-                  })}
-                </Menu.Group>
-              ),
-            )}
-            <Menu.Separator className="my-1 h-px bg-line" />
-            <Menu.Item className="menu-item text-fg-muted" onClick={() => void navigate({ to: "/settings", hash: "ai" })}>
-              <Settings2 size={13} /> Manage providers
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
-  );
-}
-
-function ModelPicker({ state, disabled }: { readonly state: ProviderState; readonly disabled: boolean }) {
-  const { selected, model, prefs, setPrefs } = state;
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(model);
-  useEffect(() => {
-    if (open) setDraft(model);
-  }, [open, model]);
-  if (!selected) return null;
-  const options = Array.from(new Set([selected.model, ...(MODEL_HINTS[selected.id] ?? []), ...(prefs.models[selected.id] ? [prefs.models[selected.id]!] : [])])).filter(Boolean);
-  const apply = (m: string) => {
-    const value = m.trim();
-    const models = { ...prefs.models };
-    if (!value || value === selected.model) delete models[selected.id];
-    else models[selected.id] = value;
-    setPrefs({ ...prefs, models });
-    setOpen(false);
-  };
-  return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger
-        disabled={disabled}
-        className="flex h-7 max-w-[13rem] items-center gap-1.5 rounded-md px-2 font-mono text-[0.7rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50 data-[popup-open]:bg-hover"
-      >
-        <Cpu size={12} className="flex-none text-fg-subtle" />
-        <span className="truncate">{model || "default model"}</span>
-        <ChevronDown size={12} className="flex-none text-fg-subtle" />
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner side="top" align="start" sideOffset={6} className="z-50">
-          <Popover.Popup className="popup w-72 p-2">
-            <p className="eyebrow px-1 pb-1.5 text-[0.6rem]">Model for {PROVIDER_SHORT[selected.id]}</p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                apply(draft);
-              }}
-            >
-              <input
-                autoFocus
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder="Any model id…"
-                spellCheck={false}
-                className="field h-8 font-mono text-[0.75rem]"
-                aria-label="Model id"
-              />
-            </form>
-            <ul className="mt-1.5 space-y-px">
-              {options.map((m) => (
-                <li key={m}>
-                  <button type="button" onClick={() => apply(m)} className="menu-item w-full font-mono text-[0.72rem]">
-                    <span className="min-w-0 flex-1 truncate text-left">{m}</span>
-                    {m === selected.model && <span className="font-sans text-[0.62rem] text-fg-subtle">saved default</span>}
-                    {m === model && <Check size={12} className="text-brand-ink" />}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1.5 px-1 text-[0.65rem] text-fg-subtle">Type any model your provider supports and press Enter. Applies to new messages.</p>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
-  );
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 // Empty state: live student context + starters
 // ═════════════════════════════════════════════════════════════════════════════
@@ -842,7 +636,7 @@ export default function AssistantPage() {
         {empty ? (
           <EmptyState onStarter={send} blocked={blocked} />
         ) : (
-          <ol className="mx-auto w-full max-w-[var(--chat-width)] space-y-6 px-5 pb-6 pt-6">
+          <ol className="mx-auto w-full max-w-(--chat-content-max-width) space-y-6 px-(--workspace-gutter-start) pb-6 pt-6">
             {messages.map((m) => (
               <li key={m.id}>{m.role === "user" ? <UserMessage content={m.content} /> : <AssistantMessage m={m} providers={providerState.providers ?? []} />}</li>
             ))}
@@ -876,50 +670,64 @@ export default function AssistantPage() {
         )}
       </div>
 
-      <div className="flex-none px-4 pb-4">
-        <form
-          className="mx-auto w-full max-w-[var(--chat-width)]"
-          onSubmit={(e) => {
-            e.preventDefault();
-            send(draft);
-          }}
-        >
-          <div className="rounded-xl border border-line-strong bg-surface shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] focus-within:border-brand/60 focus-within:shadow-[0_0_0_3px_var(--brand-soft)]">
-            <textarea
-              ref={inputRef}
-              rows={1}
-              value={draft}
-              maxLength={16000}
-              autoFocus
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send(draft);
-                }
-              }}
-              placeholder={providerReady === false ? "Set up an AI provider to start chatting…" : "Ask about deadlines, exams, grades, your degree…"}
-              aria-label="Message Hayzen"
-              className="block max-h-52 min-h-[3.25rem] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[0.875rem] leading-relaxed outline-none [field-sizing:content] placeholder:text-fg-subtle focus-visible:outline-none"
-            />
-            <div className="flex items-center gap-1 px-2 pb-2">
-              <ProviderPicker state={providerState} disabled={running || providerState.providers === null || providerState.offline} />
-              <ModelPicker state={providerState} disabled={running} />
-              <span className="ml-auto hidden items-center gap-1 text-[0.65rem] text-fg-subtle sm:flex">
-                <ShieldCheck size={11} /> Read-only tools · edits need your approval
-              </span>
-              {running ? (
-                <button type="button" className="btn btn-secondary btn-icon ml-2 size-7" onClick={stop} aria-label="Stop answering" title="Stop">
-                  <Square size={11} fill="currentColor" />
-                </button>
-              ) : (
-                <button type="submit" className="btn btn-primary btn-icon ml-2 size-7 rounded-md" disabled={!draft.trim() || providerReady === false} aria-label="Send" title="Send (Enter)">
-                  <ArrowUp size={15} />
-                </button>
-              )}
-            </div>
-          </div>
-        </form>
+      <div className="flex-none px-(--workspace-gutter-start) pb-3 sm:pb-4">
+        <ComposerSurface.Shell>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              send(draft);
+            }}
+          >
+            <ComposerSurface.Host>
+              <div data-chat-composer-main-surface="true" className={composerMainSurfaceClassName()}>
+                <div className="rounded-2xl">
+                  <div className="px-3 pt-3 sm:px-4">
+                    <textarea
+                      ref={inputRef}
+                      rows={1}
+                      value={draft}
+                      maxLength={16000}
+                      autoFocus
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          send(draft);
+                        }
+                      }}
+                      placeholder={
+                        providerReady === false
+                          ? "Choose an AI provider below to start…"
+                          : "Ask about deadlines, exams, grades, your degree…"
+                      }
+                      aria-label="Message Hayzen"
+                      className="block max-h-52 min-h-[calc(2lh)] w-full resize-none bg-transparent text-(length:--font-size-prompt,var(--text-sm)) leading-relaxed text-foreground outline-none [field-sizing:content] placeholder:text-muted-foreground"
+                    />
+                  </div>
+                  <div data-chat-composer-footer="true" className="flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-0.5">
+                      <ModelPicker
+                        state={providerState}
+                        disabled={running || providerState.providers === null || providerState.offline}
+                      />
+                    </div>
+                    {running ? (
+                      <StopButton onStop={stop} />
+                    ) : (
+                      <SendButton
+                        disabled={!draft.trim() || providerReady === false}
+                        label={providerReady === false ? "Choose an AI provider first" : "Send"}
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+            </ComposerSurface.Host>
+          </form>
+        </ComposerSurface.Shell>
+        <p className="mx-auto mt-2 hidden max-w-(--chat-content-max-width) items-center justify-center gap-1 text-center text-xs text-muted-foreground sm:flex">
+          <ShieldCheck className="size-3" aria-hidden="true" /> Hayzen reads your data with read-only tools. Any change waits for your approval.
+        </p>
       </div>
     </div>
   );
