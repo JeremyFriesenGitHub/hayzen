@@ -1,0 +1,184 @@
+import type { AiCapabilities, AiProviderId } from "@hayzen/contracts";
+import type { LanguageModelV1 } from "ai";
+
+/**
+ * Provider catalog + lazy model factory. Provider SDKs are dynamically imported only when a model
+ * is actually built, keeping startup RAM minimal.
+ */
+
+export interface ProviderCatalogEntry {
+  readonly id: AiProviderId;
+  readonly label: string;
+  readonly requiresKey: boolean;
+  readonly defaultModel: string;
+  readonly defaultBaseUrl?: string;
+  readonly capabilities: AiCapabilities;
+}
+
+const cloud: AiCapabilities = { tools: true, streaming: true, vision: true, local: false };
+
+export const PROVIDER_CATALOG: Readonly<Record<AiProviderId, ProviderCatalogEntry>> = {
+  chatgpt_oauth: {
+    id: "chatgpt_oauth",
+    label: "ChatGPT",
+    requiresKey: true,
+    defaultModel: "gpt-5-mini",
+    capabilities: cloud,
+  },
+  ollama: {
+    id: "ollama",
+    label: "Ollama (local)",
+    requiresKey: false,
+    defaultModel: "llama3.2",
+    defaultBaseUrl: "http://127.0.0.1:11434/v1",
+    capabilities: { tools: true, streaming: true, vision: false, local: true },
+  },
+  openai_compat: {
+    id: "openai_compat",
+    label: "OpenAI-compatible API",
+    requiresKey: true,
+    defaultModel: "gpt-4.1-mini",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    capabilities: cloud,
+  },
+  anthropic: {
+    id: "anthropic",
+    label: "Claude (Anthropic)",
+    requiresKey: true,
+    defaultModel: "claude-sonnet-4-5",
+    capabilities: cloud,
+  },
+  gemini: {
+    id: "gemini",
+    label: "Google Gemini",
+    requiresKey: true,
+    defaultModel: "gemini-2.5-flash",
+    capabilities: cloud,
+  },
+};
+
+export const PROVIDER_IDS = Object.keys(PROVIDER_CATALOG) as ReadonlyArray<AiProviderId>;
+
+export interface ModelSpec {
+  readonly id: AiProviderId;
+  readonly model: string;
+  /** API key, or the ChatGPT OAuth access token for `chatgpt_oauth`. */
+  readonly apiKey?: string | undefined;
+  readonly baseUrl?: string | undefined;
+}
+
+export type ModelFactory = (spec: ModelSpec) => Promise<LanguageModelV1>;
+
+const nonEmpty = (v: string | undefined): string | undefined => (v && v.trim() ? v.trim() : undefined);
+
+export const createLanguageModel: ModelFactory = async (spec) => {
+  const baseUrl = nonEmpty(spec.baseUrl);
+  switch (spec.id) {
+    case "chatgpt_oauth": {
+      const { createOpenAI } = await import("@ai-sdk/openai");
+      const openai = createOpenAI({ apiKey: spec.apiKey ?? "", baseURL: "https://api.openai.com/v1" });
+      return openai.responses(spec.model);
+    }
+    case "ollama": {
+      const { createOpenAI } = await import("@ai-sdk/openai");
+      const ollama = createOpenAI({
+        apiKey: "ollama",
+        baseURL: baseUrl ?? "http://127.0.0.1:11434/v1",
+        compatibility: "compatible",
+      });
+      return ollama(spec.model);
+    }
+    case "openai_compat": {
+      const { createOpenAI } = await import("@ai-sdk/openai");
+      const base = baseUrl ?? "https://api.openai.com/v1";
+      const isOpenAi = /^https:\/\/api\.openai\.com\//.test(base);
+      const client = createOpenAI({
+        apiKey: spec.apiKey ?? "",
+        baseURL: base,
+        compatibility: isOpenAi ? "strict" : "compatible",
+      });
+      return client(spec.model);
+    }
+    case "anthropic": {
+      const { createAnthropic } = await import("@ai-sdk/anthropic");
+      return createAnthropic({ apiKey: spec.apiKey ?? "" })(spec.model);
+    }
+    case "gemini": {
+      const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
+      return createGoogleGenerativeAI({ apiKey: spec.apiKey ?? "" })(spec.model);
+    }
+  }
+};
+
+/** Lightweight connectivity check: lists models without spending tokens. */
+export async function probeProvider(
+  spec: ModelSpec,
+  fetchImpl: typeof globalThis.fetch = globalThis.fetch,
+): Promise<{ ok: boolean; message: string; models?: string[] }> {
+  const baseUrl = nonEmpty(spec.baseUrl);
+  let url: string;
+  const headers: Record<string, string> = { accept: "application/json" };
+  switch (spec.id) {
+    case "chatgpt_oauth":
+    case "openai_compat":
+      url = `${(spec.id === "chatgpt_oauth" ? undefined : baseUrl) ?? "https://api.openai.com/v1"}/models`;
+      headers.authorization = `Bearer ${spec.apiKey ?? ""}`;
+      break;
+    case "ollama":
+      url = `${baseUrl ?? "http://127.0.0.1:11434/v1"}/models`;
+      break;
+    case "anthropic":
+      url = "https://api.anthropic.com/v1/models";
+      headers["x-api-key"] = spec.apiKey ?? "";
+      headers["anthropic-version"] = "2023-06-01";
+      break;
+    case "gemini":
+      url = "https://generativelanguage.googleapis.com/v1beta/models";
+      headers["x-goog-api-key"] = spec.apiKey ?? "";
+      break;
+  }
+  let res: Response;
+  try {
+    res = await fetchImpl(url.replace(/([^:])\/\/+/g, "$1/"), {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    return {
+      ok: false,
+      message:
+        spec.id === "ollama"
+          ? "Couldn't reach Ollama. Is it running? (ollama serve)"
+          : "Couldn't reach the provider. Check your connection and base URL.",
+    };
+  }
+  if (res.status === 401 || res.status === 403) {
+    return { ok: false, message: "The provider rejected the credentials." };
+  }
+  if (!res.ok) {
+    // ChatGPT tokens may not be allowed to list models; a non-auth error still proves the token works.
+    if (spec.id === "chatgpt_oauth") return { ok: true, message: "Signed in with ChatGPT." };
+    return { ok: false, message: `The provider responded with HTTP ${res.status}.` };
+  }
+  const body: unknown = await res.json().catch(() => null);
+  const models = extractModelIds(body);
+  return {
+    ok: true,
+    message: models.length > 0 ? `Connected. ${models.length} models available.` : "Connected.",
+    ...(models.length > 0 ? { models: models.slice(0, 200) } : {}),
+  };
+}
+
+function extractModelIds(body: unknown): string[] {
+  if (!body || typeof body !== "object") return [];
+  const b = body as { data?: unknown; models?: unknown };
+  const list = Array.isArray(b.data) ? b.data : Array.isArray(b.models) ? b.models : [];
+  const out: string[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { id?: unknown; name?: unknown };
+    const id = typeof rec.id === "string" ? rec.id : typeof rec.name === "string" ? rec.name : null;
+    if (id) out.push(id.replace(/^models\//, ""));
+  }
+  return out;
+}

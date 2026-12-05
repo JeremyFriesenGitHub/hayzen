@@ -1,0 +1,260 @@
+import type {
+  AiProviderId,
+  ChatEvent,
+  ChatMessage,
+  ChatThread,
+  ChatThreadDetail,
+  Source,
+  SourceId,
+  ThreadId,
+} from "@hayzen/contracts";
+import { MockLanguageModelV1, simulateReadableStream } from "ai/test";
+import type { LanguageModelV1, LanguageModelV1StreamPart } from "ai";
+import { describe, expect, it } from "vitest";
+import type { SecretStore, SemesterStore } from "../interfaces.js";
+import { CHATGPT_SECRET_KEY } from "./chatgpt-oauth.js";
+import { createAiService, providerKeySecret } from "./service.js";
+import type { ModelFactory } from "./providers.js";
+
+type Meta = {
+  id: AiProviderId;
+  enabled: boolean;
+  isDefault: boolean;
+  model: string;
+  baseUrl?: string;
+  accountEmail?: string;
+};
+
+function memorySecrets(): SecretStore & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    isEncrypted: false,
+    get: async (k) => data.get(k) ?? null,
+    set: async (k, v) => void data.set(k, v),
+    delete: async (k) => void data.delete(k),
+  };
+}
+
+function fakeStore() {
+  const metas = new Map<AiProviderId, Meta>();
+  const threads = new Map<ThreadId, ChatThreadDetail>();
+  const sources = new Map<string, Source>();
+  let n = 0;
+  const store = {
+    async getProviderMeta(id: AiProviderId) {
+      const m = metas.get(id);
+      if (!m) return null;
+      const { id: _id, ...rest } = m;
+      return rest;
+    },
+    async saveProviderMeta(id: AiProviderId, meta: Omit<Meta, "id">) {
+      const clean: Meta = { id, enabled: meta.enabled, isDefault: meta.isDefault, model: meta.model };
+      if (meta.baseUrl !== undefined) clean.baseUrl = meta.baseUrl;
+      if (meta.accountEmail !== undefined) clean.accountEmail = meta.accountEmail;
+      metas.set(id, clean);
+    },
+    async listProviderMeta() {
+      return [...metas.values()];
+    },
+    async getSettings() {
+      return { timezone: "America/Toronto" };
+    },
+    async getSource(id: SourceId) {
+      return sources.get(id) ?? null;
+    },
+    async listThreads() {
+      return [...threads.values()];
+    },
+    async getThread(id: ThreadId) {
+      return threads.get(id) ?? null;
+    },
+    async createThread(title: string): Promise<ChatThread> {
+      const now = new Date().toISOString();
+      const t: ChatThreadDetail = {
+        id: `thr_${++n}` as ThreadId,
+        title,
+        createdAt: now,
+        updatedAt: now,
+        messageCount: 0,
+        messages: [],
+      };
+      threads.set(t.id, t);
+      return t;
+    },
+    async appendMessage(message: ChatMessage) {
+      const t = threads.get(message.threadId);
+      if (!t) throw new Error("no thread");
+      t.messages.push(message);
+      t.messageCount++;
+      return message;
+    },
+  };
+  return { store: store as unknown as SemesterStore, metas, threads, sources };
+}
+
+async function collect(iter: AsyncIterable<ChatEvent>): Promise<ChatEvent[]> {
+  const out: ChatEvent[] = [];
+  for await (const e of iter) out.push(e);
+  return out;
+}
+
+const usage = { promptTokens: 1, completionTokens: 1 };
+
+/** Step 1 calls get_source(src_real); step 2 answers citing a real and a fabricated source. */
+function scriptedModel(): ModelFactory {
+  let call = 0;
+  return async () =>
+    // Cast: MockLanguageModelV1's optional fields conflict with exactOptionalPropertyTypes.
+    new MockLanguageModelV1({
+      doStream: async () => {
+        call++;
+        const chunks: LanguageModelV1StreamPart[] =
+          call === 1
+            ? [
+                {
+                  type: "tool-call",
+                  toolCallType: "function",
+                  toolCallId: "tc1",
+                  toolName: "get_source",
+                  args: JSON.stringify({ sourceId: "src_real" }),
+                },
+                { type: "finish", finishReason: "tool-calls", usage },
+              ]
+            : [
+                { type: "text-delta", textDelta: "The midterm is worth 25% [S:src_real]" },
+                { type: "text-delta", textDelta: " and the final is open book [S:src_fake]." },
+                { type: "finish", finishReason: "stop", usage },
+              ];
+        return {
+          stream: simulateReadableStream({ chunks }),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+    }) as unknown as LanguageModelV1;
+}
+
+describe("AiService providers", () => {
+  it("never returns secrets — only hasKey", async () => {
+    const secrets = memorySecrets();
+    const { store } = fakeStore();
+    const ai = createAiService({ store, secrets });
+
+    const saved = await ai.saveProvider({ id: "anthropic", apiKey: "sk-ant-SECRET123", model: "claude-x" });
+    expect(saved.hasKey).toBe(true);
+    expect(saved.enabled).toBe(true);
+    expect(saved.isDefault).toBe(true);
+    expect(saved.model).toBe("claude-x");
+    expect(JSON.stringify(saved)).not.toContain("SECRET123");
+    expect(secrets.data.get(providerKeySecret("anthropic"))).toBe("sk-ant-SECRET123");
+
+    const list = await ai.listProviders();
+    expect(list).toHaveLength(5);
+    expect(JSON.stringify(list)).not.toContain("SECRET123");
+    expect(list.find((p) => p.id === "gemini")?.hasKey).toBe(false);
+    expect(list.find((p) => p.id === "ollama")?.hasKey).toBe(true);
+    expect(list.find((p) => p.id === "ollama")?.requiresKey).toBe(false);
+  });
+
+  it("saves config, keeps key when omitted, and removes cleanly", async () => {
+    const secrets = memorySecrets();
+    const { store } = fakeStore();
+    const ai = createAiService({ store, secrets });
+
+    await ai.saveProvider({ id: "openai_compat", apiKey: "sk-abc", baseUrl: "https://openrouter.ai/api/v1" });
+    const updated = await ai.saveProvider({ id: "openai_compat", model: "gpt-4.1" });
+    expect(updated.hasKey).toBe(true);
+    expect(updated.model).toBe("gpt-4.1");
+    expect(updated.baseUrl).toBe("https://openrouter.ai/api/v1");
+
+    // Only one default at a time.
+    await ai.saveProvider({ id: "ollama", enabled: true, isDefault: true });
+    const list = await ai.listProviders();
+    expect(list.filter((p) => p.isDefault).map((p) => p.id)).toEqual(["ollama"]);
+
+    const removed = await ai.removeProvider("openai_compat");
+    expect(removed.hasKey).toBe(false);
+    expect(removed.enabled).toBe(false);
+    expect(secrets.data.has(providerKeySecret("openai_compat"))).toBe(false);
+
+    await expect(ai.saveProvider({ id: "chatgpt_oauth", apiKey: "nope" })).rejects.toThrow();
+  });
+
+  it("chatGPT status reads only from SecretStore and sign-out deletes it", async () => {
+    const secrets = memorySecrets();
+    const { store } = fakeStore();
+    const ai = createAiService({ store, secrets });
+    expect((await ai.chatGptStatus()).signedIn).toBe(false);
+
+    secrets.data.set(
+      CHATGPT_SECRET_KEY,
+      JSON.stringify({
+        clientId: "oaiapp_x",
+        accessToken: "at-SECRET",
+        refreshToken: "rt-SECRET",
+        expiresAt: Date.now() + 3_600_000,
+        email: "student@example.com",
+        scopes: [],
+      }),
+    );
+    const status = await ai.chatGptStatus();
+    expect(status.signedIn).toBe(true);
+    expect(status.email).toBe("student@example.com");
+    const chatgpt = (await ai.listProviders()).find((p) => p.id === "chatgpt_oauth");
+    expect(chatgpt?.hasKey).toBe(true);
+    expect(JSON.stringify(chatgpt)).not.toContain("SECRET");
+
+    await ai.chatGptSignOut();
+    expect(secrets.data.has(CHATGPT_SECRET_KEY)).toBe(false);
+    expect((await ai.chatGptStatus()).signedIn).toBe(false);
+  });
+});
+
+describe("AiService chat", () => {
+  it("yields a helpful error when no provider is configured", async () => {
+    const { store, threads } = fakeStore();
+    const ai = createAiService({ store, secrets: memorySecrets() });
+    const events = await collect(ai.streamChat({ prompt: "When is my midterm?" }, new AbortController().signal));
+    expect(events).toHaveLength(1);
+    const [e] = events;
+    expect(e?.type).toBe("error");
+    if (e?.type === "error") {
+      expect(e.code).toBe("NoProvider");
+      expect(e.message).toMatch(/Settings/);
+      expect(e.message).toMatch(/ChatGPT/);
+      expect(e.message).toMatch(/Ollama/);
+    }
+    expect(threads.size).toBe(0);
+  });
+
+  it("emits citations only for source IDs returned by tools this turn", async () => {
+    const { store, threads, sources } = fakeStore();
+    sources.set("src_real", { id: "src_real", title: "Syllabus" } as unknown as Source);
+    const secrets = memorySecrets();
+    const ai = createAiService({ store, secrets, modelFactory: scriptedModel() });
+    await ai.saveProvider({ id: "anthropic", apiKey: "sk-test" });
+
+    const events = await collect(ai.streamChat({ prompt: "Tell me about COMP 3005" }, new AbortController().signal));
+    const types = events.map((e) => e.type);
+    expect(types).toContain("tool-call");
+    expect(types).toContain("tool-result");
+    expect(types).toContain("text-delta");
+
+    const citations = events.flatMap((e) => (e.type === "citation" ? [e.sourceId] : []));
+    expect(citations).toEqual(["src_real"]);
+
+    const done = events.at(-1);
+    expect(done?.type).toBe("done");
+    if (done?.type === "done") {
+      expect(done.message.verifiedSourceIds).toEqual(["src_real"]);
+      expect(done.message.unverifiedClaims).toBe(true);
+      expect(done.message.content).toContain("[S:src_real]");
+      expect(done.message.content).not.toContain("src_fake");
+      expect(done.message.toolCalls[0]?.name).toBe("get_source");
+      expect(done.message.providerId).toBe("anthropic");
+    }
+
+    const [thread] = [...threads.values()];
+    expect(thread?.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+});

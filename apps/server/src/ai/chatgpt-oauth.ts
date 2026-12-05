@@ -1,0 +1,418 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import * as http from "node:http";
+import type { ChatGptAuthStatus } from "@hayzen/contracts";
+import { HayzenRpcError } from "@hayzen/contracts";
+import type { SecretStore } from "../interfaces.js";
+
+/**
+ * "Sign in with ChatGPT" via OpenAI's dynamic-client OAuth (plain-TS port of t3code's
+ * CodexChatGptAuth). PKCE S256 + loopback callback on 127.0.0.1. Tokens live ONLY in SecretStore.
+ */
+
+export const CHATGPT_SECRET_KEY = "ai:chatgpt_oauth";
+const DISCOVERY_URL = "https://auth.openai.com/.well-known/openid-configuration";
+const RESOURCE = "https://api.openai.com/v1";
+const SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+const DEFAULT_TIMEOUT_MS = 5 * 60_000;
+const REFRESH_SKEW_MS = 60_000;
+const FATAL_REFRESH_ERRORS = new Set([
+  "invalid_grant",
+  "invalid_refresh_token",
+  "token_expired",
+  "refresh_token_expired",
+  "refresh_token_invalidated",
+  "refresh_token_reused",
+]);
+
+export interface ChatGptCredentials {
+  readonly clientId: string;
+  readonly accessToken: string;
+  readonly refreshToken: string | null;
+  /** Epoch milliseconds. */
+  readonly expiresAt: number;
+  readonly earliestRefreshAt: number | null;
+  readonly email: string | null;
+  readonly scopes: ReadonlyArray<string>;
+}
+
+interface Discovery {
+  readonly authorization_endpoint: string;
+  readonly token_endpoint: string;
+}
+
+interface TokenResponse {
+  readonly access_token: string;
+  readonly refresh_token?: string;
+  readonly id_token?: string;
+  readonly token_type: string;
+  readonly expires_in: number;
+  readonly scope?: string;
+  readonly earliest_refresh_at?: number | string;
+}
+
+export interface ChatGptOAuthDeps {
+  readonly secrets: SecretStore;
+  readonly openBrowser?: ((url: string) => Promise<void>) | undefined;
+  readonly fetch?: typeof globalThis.fetch | undefined;
+  readonly discoveryUrl?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+export interface ChatGptOAuth {
+  readonly status: () => Promise<ChatGptAuthStatus>;
+  readonly signIn: (signal?: AbortSignal) => Promise<ChatGptAuthStatus>;
+  readonly cancelSignIn: () => void;
+  readonly signOut: () => Promise<ChatGptAuthStatus>;
+  /** Returns a valid access token, refreshing when expired. Throws Unauthorized when signed out. */
+  readonly getAccessToken: () => Promise<string>;
+  readonly readCredentials: () => Promise<ChatGptCredentials | null>;
+}
+
+const base64Url = (buf: Buffer): string => buf.toString("base64url");
+const randomToken = (size: number): string => base64Url(randomBytes(size));
+
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  const part = token.split(".")[1];
+  if (!part) return null;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseEarliest(value: number | string | undefined): number | null {
+  if (value === undefined) return null;
+  const time = typeof value === "number" ? value * 1000 : Date.parse(value);
+  return Number.isFinite(time) ? time : null;
+}
+
+function isTokenResponse(raw: unknown): raw is TokenResponse {
+  if (!raw || typeof raw !== "object") return false;
+  const r = raw as Record<string, unknown>;
+  return (
+    typeof r.access_token === "string" &&
+    r.access_token.length > 0 &&
+    typeof r.token_type === "string" &&
+    typeof r.expires_in === "number" &&
+    r.expires_in > 0
+  );
+}
+
+function parseCredentials(raw: string | null): ChatGptCredentials | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Partial<ChatGptCredentials>;
+    if (typeof v.clientId !== "string" || typeof v.accessToken !== "string") return null;
+    if (typeof v.expiresAt !== "number") return null;
+    return {
+      clientId: v.clientId,
+      accessToken: v.accessToken,
+      refreshToken: typeof v.refreshToken === "string" ? v.refreshToken : null,
+      expiresAt: v.expiresAt,
+      earliestRefreshAt: typeof v.earliestRefreshAt === "number" ? v.earliestRefreshAt : null,
+      email: typeof v.email === "string" ? v.email : null,
+      scopes: Array.isArray(v.scopes) ? v.scopes.filter((s): s is string => typeof s === "string") : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Platform default browser launcher (used only when desktop doesn't inject `openBrowser`). */
+export function openWithPlatformBrowser(url: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const [cmd, args] =
+      process.platform === "win32"
+        ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+        : process.platform === "darwin"
+          ? ["open", [url]]
+          : ["xdg-open", [url]];
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+const CALLBACK_PAGE = (ok: boolean) =>
+  `<!doctype html><meta charset="utf-8"><title>Hayzen</title><body style="font-family:system-ui;padding:48px;text-align:center">` +
+  `<h1>${ok ? "Signed in to ChatGPT" : "Sign-in didn't complete"}</h1>` +
+  `<p>${ok ? "You can close this tab and return to Hayzen." : "Return to Hayzen and try again."}</p></body>`;
+
+export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
+  const fetchImpl = deps.fetch ?? globalThis.fetch;
+  const now = deps.now ?? Date.now;
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const openBrowser = deps.openBrowser ?? openWithPlatformBrowser;
+  let discovery: Discovery | undefined;
+  let inFlight: { controller: AbortController; promise: Promise<ChatGptAuthStatus> } | undefined;
+  let refreshing: Promise<ChatGptCredentials> | undefined;
+
+  const unauthorized = (message: string) => new HayzenRpcError("Unauthorized", message);
+
+  async function discover(): Promise<Discovery> {
+    if (discovery) return discovery;
+    const res = await fetchImpl(deps.discoveryUrl ?? DISCOVERY_URL, {
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) throw new HayzenRpcError("Unavailable", "ChatGPT sign-in is temporarily unavailable.");
+    const raw = (await res.json()) as Partial<Discovery>;
+    if (typeof raw.authorization_endpoint !== "string" || typeof raw.token_endpoint !== "string") {
+      throw new HayzenRpcError("Unavailable", "ChatGPT sign-in returned an invalid configuration.");
+    }
+    discovery = { authorization_endpoint: raw.authorization_endpoint, token_endpoint: raw.token_endpoint };
+    return discovery;
+  }
+
+  async function readCredentials(): Promise<ChatGptCredentials | null> {
+    return parseCredentials(await deps.secrets.get(CHATGPT_SECRET_KEY));
+  }
+
+  async function save(creds: ChatGptCredentials): Promise<void> {
+    await deps.secrets.set(CHATGPT_SECRET_KEY, JSON.stringify(creds));
+  }
+
+  async function exchange(body: URLSearchParams): Promise<TokenResponse> {
+    const endpoints = await discover();
+    let res: Response;
+    try {
+      res = await fetchImpl(endpoints.token_endpoint, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch {
+      throw new HayzenRpcError("Unavailable", "ChatGPT sign-in is temporarily unavailable. Try again.");
+    }
+    const raw: unknown = await res.json().catch(() => null);
+    if (!res.ok) {
+      const error =
+        raw && typeof raw === "object" && typeof (raw as { error?: unknown }).error === "string"
+          ? (raw as { error: string }).error
+          : "unknown";
+      if (body.get("grant_type") === "refresh_token" && FATAL_REFRESH_ERRORS.has(error)) {
+        await deps.secrets.delete(CHATGPT_SECRET_KEY);
+        throw unauthorized("Your ChatGPT connection expired or was disconnected. Sign in again.");
+      }
+      if (error === "access_denied") throw unauthorized("ChatGPT sign-in was declined.");
+      if (error === "invalid_grant") throw unauthorized("This sign-in code expired. Start again.");
+      throw new HayzenRpcError("Unavailable", "ChatGPT could not complete sign-in. Try again.");
+    }
+    if (!isTokenResponse(raw) || raw.token_type.toLowerCase() !== "bearer") {
+      throw new HayzenRpcError("Internal", "ChatGPT returned an invalid token response.");
+    }
+    return raw;
+  }
+
+  async function status(): Promise<ChatGptAuthStatus> {
+    const creds = await readCredentials();
+    const inProgress = inFlight !== undefined;
+    if (!creds) return { signedIn: false, inProgress };
+    const signedIn = creds.refreshToken !== null || creds.expiresAt > now();
+    return {
+      signedIn,
+      ...(creds.email ? { email: creds.email } : {}),
+      expiresAt: new Date(creds.expiresAt).toISOString(),
+      inProgress,
+    };
+  }
+
+  /** Runs the full browser + loopback-callback flow. */
+  async function runSignIn(signal: AbortSignal): Promise<ChatGptAuthStatus> {
+    const endpoints = await discover();
+    const previous = await readCredentials();
+    const savedClientId = previous?.clientId;
+    const state = randomToken(32);
+    const nonce = randomToken(32);
+    const verifier = randomToken(64);
+    const challenge = base64Url(createHash("sha256").update(verifier).digest());
+
+    let settle!: { resolve: (url: URL) => void; reject: (err: Error) => void };
+    const callback = new Promise<URL>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    let used = false;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method !== "GET" || url.pathname !== "/auth/callback") {
+        res.writeHead(404).end();
+        return;
+      }
+      if (used) {
+        res.writeHead(410).end("Sign-in is no longer active.");
+        return;
+      }
+      // Ignore stray requests so the real redirect can still land.
+      if (url.searchParams.get("state") !== state) {
+        res.writeHead(400).end("This response does not belong to the active sign-in.");
+        return;
+      }
+      used = true;
+      const ok = !url.searchParams.has("error") && url.searchParams.has("code");
+      res.writeHead(ok ? 200 : 400, { "content-type": "text/html; charset=utf-8" }).end(CALLBACK_PAGE(ok));
+      settle.resolve(url);
+    });
+
+    const onAbort = () => settle.reject(new HayzenRpcError("Conflict", "ChatGPT sign-in was cancelled."));
+    const timer = setTimeout(
+      () => settle.reject(new HayzenRpcError("Unavailable", "ChatGPT sign-in timed out. Try again.")),
+      timeoutMs,
+    );
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve());
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new HayzenRpcError("Internal", "Could not start the local sign-in callback.");
+      }
+      const redirectUri = `http://127.0.0.1:${address.port}/auth/callback`;
+      const authUrl = new URL(endpoints.authorization_endpoint);
+      authUrl.search = new URLSearchParams({
+        client_id: savedClientId ?? "dynamic_agent_client",
+        ...(savedClientId
+          ? previous?.email
+            ? { login_hint: previous.email }
+            : {}
+          : { agent_name_hint: "Hayzen" }),
+        ext_agent_host_id: `urn:uuid:${randomUUID()}`,
+        response_type: "code",
+        redirect_uri: redirectUri,
+        scope: SCOPE,
+        resource: RESOURCE,
+        state,
+        nonce,
+        code_challenge_method: "S256",
+        code_challenge: challenge,
+      }).toString();
+
+      if (signal.aborted) onAbort();
+      await openBrowser(authUrl.toString());
+      const returned = await callback;
+
+      const error = returned.searchParams.get("error");
+      if (error) {
+        throw unauthorized(
+          error === "access_denied"
+            ? "ChatGPT sign-in was declined. Sign in again when you are ready."
+            : "ChatGPT sign-in could not be completed. Start again.",
+        );
+      }
+      const code = returned.searchParams.get("code");
+      const clientId = savedClientId ?? returned.searchParams.get("client_id");
+      if (!code || !clientId) {
+        throw unauthorized("ChatGPT registration is incomplete. Start sign-in again.");
+      }
+
+      const tokens = await exchange(
+        new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: clientId,
+          code,
+          code_verifier: verifier,
+          redirect_uri: redirectUri,
+          resource: RESOURCE,
+        }),
+      );
+      let email: string | null = null;
+      if (tokens.id_token) {
+        const claims = decodeJwtPayload(tokens.id_token);
+        if (claims && claims.nonce !== undefined && claims.nonce !== nonce) {
+          throw unauthorized("ChatGPT sign-in could not be verified. Start again.");
+        }
+        email = typeof claims?.email === "string" ? claims.email : null;
+      }
+      await save({
+        clientId,
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token ?? null,
+        expiresAt: now() + tokens.expires_in * 1000,
+        earliestRefreshAt: parseEarliest(tokens.earliest_refresh_at),
+        email,
+        scopes: (tokens.scope ?? "").split(/\s+/).filter(Boolean),
+      });
+      return status();
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  async function signIn(signal?: AbortSignal): Promise<ChatGptAuthStatus> {
+    if (inFlight) return inFlight.promise;
+    const controller = new AbortController();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+    const promise = runSignIn(controller.signal).finally(() => {
+      inFlight = undefined;
+    });
+    inFlight = { controller, promise };
+    return promise;
+  }
+
+  function cancelSignIn(): void {
+    inFlight?.controller.abort();
+  }
+
+  async function signOut(): Promise<ChatGptAuthStatus> {
+    cancelSignIn();
+    await deps.secrets.delete(CHATGPT_SECRET_KEY);
+    return { signedIn: false, inProgress: false };
+  }
+
+  async function refresh(creds: ChatGptCredentials): Promise<ChatGptCredentials> {
+    if (!creds.refreshToken) {
+      await deps.secrets.delete(CHATGPT_SECRET_KEY);
+      throw unauthorized("Your ChatGPT connection expired. Sign in again.");
+    }
+    const tokens = await exchange(
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: creds.clientId,
+        refresh_token: creds.refreshToken,
+        resource: RESOURCE,
+      }),
+    );
+    const next: ChatGptCredentials = {
+      ...creds,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token ?? creds.refreshToken,
+      expiresAt: now() + tokens.expires_in * 1000,
+      earliestRefreshAt: parseEarliest(tokens.earliest_refresh_at),
+      scopes: tokens.scope ? tokens.scope.split(/\s+/).filter(Boolean) : creds.scopes,
+    };
+    await save(next);
+    return next;
+  }
+
+  async function getAccessToken(): Promise<string> {
+    const creds = await readCredentials();
+    if (!creds) throw unauthorized("Sign in with ChatGPT in Settings to use this provider.");
+    const t = now();
+    if (creds.expiresAt - t > REFRESH_SKEW_MS) return creds.accessToken;
+    if (creds.earliestRefreshAt !== null && creds.earliestRefreshAt > t) {
+      if (creds.expiresAt > t) return creds.accessToken;
+      throw new HayzenRpcError("Unavailable", "ChatGPT cannot renew this connection yet. Try again shortly.");
+    }
+    refreshing ??= refresh(creds).finally(() => {
+      refreshing = undefined;
+    });
+    return (await refreshing).accessToken;
+  }
+
+  return { status, signIn, cancelSignIn, signOut, getAccessToken, readCredentials };
+}
