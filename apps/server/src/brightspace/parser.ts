@@ -14,10 +14,16 @@ import {
   cleanAssessmentTitle,
   cleanCourseTitle,
   createQuoteAnchor,
+  extractCourseCode,
   getUniversity,
   htmlToPlainText,
   inferAssessmentKind,
+  parseAcademicTerm,
   parseDueAt,
+  selectCurrentTermCourses,
+  type CurrentTermSelectionOptions,
+  type EnrollmentCandidate,
+  type SemesterOrgUnit,
 } from "@hayzen/core";
 
 const COURSE_COLORS: readonly CourseColor[] = ["denim", "moss", "ochre", "plum", "rose"];
@@ -36,7 +42,7 @@ function sha256(input: string): string {
   return createHash("sha256").update(input).digest("hex");
 }
 
-export interface ParsedEnrollment {
+export interface ParsedEnrollment extends EnrollmentCandidate {
   readonly orgId: string;
   readonly code: string;
   readonly name: string;
@@ -44,53 +50,73 @@ export interface ParsedEnrollment {
   readonly canAccess: boolean;
   readonly startDate?: string;
   readonly endDate?: string;
+  readonly rawName?: string;
+  readonly rawCode?: string;
+  readonly orgUnitTypeId?: number;
+  readonly isActive?: boolean;
+  readonly pinDate?: string;
+  readonly semesterId?: string;
+  readonly hasGradebook?: boolean;
 }
+
+const MyEnrollmentsPageSchema = z.object({
+  Items: z
+    .array(
+      z.object({
+        OrgUnit: z.object({
+          Id: D2lIdSchema,
+          Name: z.string(),
+          Code: z.string().nullable().optional(),
+          Type: z
+            .object({
+              Id: z.number().int().optional(),
+              Code: z.string().nullable().optional(),
+              Name: z.string().nullable().optional(),
+            })
+            .nullable()
+            .optional(),
+        }),
+        Access: z.object({
+          CanAccess: z.boolean(),
+          IsActive: z.boolean().optional(),
+          StartDate: z.string().nullable().optional(),
+          EndDate: z.string().nullable().optional(),
+        }),
+        PinDate: z.string().nullable().optional(),
+      }),
+    )
+    .max(1000),
+  PagingInfo: z.object({
+    Bookmark: z.string().nullable().optional(),
+    HasMoreItems: z.boolean(),
+  }),
+});
 
 export function parseBrightspaceEnrollments(raw: unknown): {
   readonly enrollments: ParsedEnrollment[];
   readonly bookmark: string;
   readonly hasMore: boolean;
 } {
-  const page = z
-    .object({
-      Items: z
-        .array(
-          z.object({
-            OrgUnit: z.object({
-              Id: D2lIdSchema,
-              Name: z.string(),
-              Code: z.string().nullable().optional(),
-            }),
-            Access: z.object({
-              CanAccess: z.boolean(),
-              StartDate: z.string().nullable().optional(),
-              EndDate: z.string().nullable().optional(),
-            }),
-          }),
-        )
-        .max(1000),
-      PagingInfo: z.object({
-        Bookmark: z.string().nullable().optional(),
-        HasMoreItems: z.boolean(),
-      }),
-    })
-    .parse(raw);
+  const page = MyEnrollmentsPageSchema.parse(raw);
 
   const enrollments: ParsedEnrollment[] = page.Items.filter((item) => item.Access.CanAccess).map(
-    ({ OrgUnit: o, Access: a }) => {
-      const codeMatch = o.Name.match(/\b([A-Z]{3,4})\s?(\d{4})/);
-      const code = (
-        codeMatch ? `${codeMatch[1]} ${codeMatch[2]}` : o.Code || `COURSE ${o.Id}`
-      ).slice(0, 40);
-      const termMatch = o.Name.match(/\b((?:Fall|Winter|Summer|Spring)\s+20\d{2})\b/i);
+    ({ OrgUnit: o, Access: a, PinDate }) => {
+      const detectedCode = extractCourseCode(o.Name) ?? (o.Code ? extractCourseCode(o.Code) : null);
+      const code = (detectedCode || o.Code || `COURSE ${o.Id}`).slice(0, 40);
+      const parsedTerm = parseAcademicTerm(o.Name) ?? (o.Code ? parseAcademicTerm(o.Code) : null);
       return {
         orgId: o.Id,
         code,
         name: cleanCourseTitle(o.Name, code).slice(0, 180),
-        term: termMatch?.[1] ?? "Current Semester",
+        term: parsedTerm?.label ?? "Current Semester",
         canAccess: true,
+        rawName: o.Name,
+        ...(o.Code ? { rawCode: o.Code } : {}),
+        ...(o.Type?.Id !== undefined ? { orgUnitTypeId: o.Type.Id } : {}),
+        ...(a.IsActive !== undefined ? { isActive: a.IsActive } : {}),
         ...(a.StartDate ? { startDate: a.StartDate } : {}),
         ...(a.EndDate ? { endDate: a.EndDate } : {}),
+        ...(PinDate ? { pinDate: PinDate } : {}),
       };
     },
   );
@@ -100,6 +126,28 @@ export function parseBrightspaceEnrollments(raw: unknown): {
     bookmark: page.PagingInfo.Bookmark || "",
     hasMore: page.PagingInfo.HasMoreItems,
   };
+}
+
+/** Parse D2L parent Semester org units (`/d2l/api/lp/{ver}/enrollments/myenrollments/?orgUnitTypeId=5`). */
+export function parseBrightspaceSemesters(raw: unknown): SemesterOrgUnit[] {
+  const parsed = MyEnrollmentsPageSchema.safeParse(raw);
+  if (!parsed.success) return [];
+  return parsed.data.Items.map(({ OrgUnit: o, Access: a }) => ({
+    orgId: o.Id,
+    name: o.Name,
+    ...(o.Code ? { code: o.Code } : {}),
+    ...(a.StartDate ? { startDate: a.StartDate } : {}),
+    ...(a.EndDate ? { endDate: a.EndDate } : {}),
+    ...(a.IsActive !== undefined ? { isActive: a.IsActive } : {}),
+  }));
+}
+
+/** Select only the current-term academic courses from Brightspace enrollments. */
+export function selectCurrentTermEnrollments(
+  enrollments: ReadonlyArray<ParsedEnrollment>,
+  options?: CurrentTermSelectionOptions,
+): ParsedEnrollment[] {
+  return selectCurrentTermCourses(enrollments, options);
 }
 
 export function enrollmentToCourse(

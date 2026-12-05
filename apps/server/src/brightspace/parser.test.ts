@@ -4,7 +4,9 @@ import {
   enrollmentToCourse,
   parseBrightspaceEnrollments,
   parseBrightspaceGradebook,
+  parseBrightspaceSemesters,
   parseCourseBrightspacePayload,
+  selectCurrentTermEnrollments,
 } from "./parser.js";
 
 describe("Brightspace D2L parser", () => {
@@ -96,5 +98,88 @@ describe("Brightspace D2L parser", () => {
     expect(payload.assessments[0]!.score).toBe(90);
     expect(payload.assessments[0]!.state).toBe("graded");
     expect(payload.sources.length).toBe(3); // announcement + assignment + grade
+  });
+
+  it("parses D2L OrgUnit.Type, IsActive, Semesters, and filters to current-term offerings only", () => {
+    const raw = {
+      Items: [
+        {
+          OrgUnit: {
+            Id: 5001,
+            Name: "CS 201 A Data Structures Fall 2026",
+            Code: "CS201A_202630",
+            Type: { Id: 3, Code: "Course Offering" },
+          },
+          Access: {
+            CanAccess: true,
+            IsActive: true,
+            StartDate: "2026-09-01T04:00:00Z",
+            EndDate: "2026-12-22T04:59:00Z",
+          },
+        },
+        {
+          OrgUnit: {
+            Id: 2001,
+            Name: "CS 201 B Data Structures Fall 2025",
+            Code: "CS201B_202530",
+            Type: { Id: 3, Code: "Course Offering" },
+          },
+          Access: {
+            CanAccess: true,
+            IsActive: true,
+            StartDate: "2025-09-01T04:00:00Z",
+            EndDate: null,
+          },
+        },
+        {
+          OrgUnit: {
+            Id: 8801,
+            Name: "Robotics Club Community Hub",
+            Code: "CLUB_ROBO",
+            Type: { Id: 3, Code: "Course Offering" },
+          },
+          Access: { CanAccess: true, IsActive: true },
+        },
+        {
+          OrgUnit: {
+            Id: 8802,
+            Name: "MATH 210 B Linear Algebra Fall 2026",
+            Code: "MATH210B_202630",
+            Type: { Id: 3, Code: "Course Offering" },
+          },
+          Access: {
+            CanAccess: true,
+            IsActive: false,
+            StartDate: "2026-09-01T04:00:00Z",
+            EndDate: "2026-12-22T04:59:00Z",
+          },
+        },
+      ],
+      PagingInfo: { Bookmark: null, HasMoreItems: false },
+    };
+
+    const parsed = parseBrightspaceEnrollments(raw);
+    expect(parsed.enrollments).toHaveLength(4);
+    const current = selectCurrentTermEnrollments(parsed.enrollments, {
+      now: new Date("2026-12-05T14:00:00-05:00"),
+    });
+    expect(current.map((e) => e.orgId)).toEqual(["5001"]);
+
+    const semesters = parseBrightspaceSemesters({
+      Items: [
+        {
+          OrgUnit: { Id: 901, Name: "Fall 2026", Code: "202630", Type: { Id: 5 } },
+          Access: {
+            CanAccess: true,
+            IsActive: true,
+            StartDate: "2026-09-01T00:00:00Z",
+            EndDate: "2026-12-23T00:00:00Z",
+          },
+        },
+      ],
+      PagingInfo: { Bookmark: null, HasMoreItems: false },
+    });
+    expect(semesters).toHaveLength(1);
+    expect(semesters[0]!.orgId).toBe("901");
   });
 });

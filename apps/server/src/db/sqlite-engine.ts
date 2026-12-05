@@ -687,10 +687,35 @@ export class SqliteEngine {
 
     this.activeDb.exec("BEGIN IMMEDIATE;");
     try {
+      const existingCourses = new Map(
+        this.readAllJson<Course>("courses").map((c) => [c.id, c]),
+      );
+
+      // Prune stale Brightspace-synced courses (old terms, clubs, previous retake attempts)
+      // when a non-empty current-term course set arrives from Brightspace.
+      if (payload.courses.length > 0) {
+        const keepIds = new Set<string>(payload.courses.map((c) => c.id));
+        const delCourse = this.activeDb.prepare("DELETE FROM courses WHERE id = ?");
+        const delCourseAsmts = this.activeDb.prepare(
+          "DELETE FROM assessments WHERE course_id = ? AND id LIKE 'asmt_bs_%'",
+        );
+        for (const [id] of existingCourses) {
+          if (id.startsWith("course_bs_") && !keepIds.has(id)) {
+            delCourseAsmts.run(id);
+            delCourse.run(id);
+          }
+        }
+      }
+
       const insCourse = this.activeDb.prepare(
         "INSERT INTO courses (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
       );
-      for (const c of payload.courses) insCourse.run(c.id, JSON.stringify(c));
+      for (const c of payload.courses) {
+        const prev = existingCourses.get(c.id);
+        const merged: Course =
+          !c.grading && prev?.grading ? { ...c, grading: prev.grading } : c;
+        insCourse.run(merged.id, JSON.stringify(merged));
+      }
 
       const insAsmt = this.activeDb.prepare(
         "INSERT INTO assessments (id, course_id, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
@@ -729,7 +754,10 @@ export class SqliteEngine {
       }
 
       this.setMeta(this.activeDb, "last_synced_at", payload.syncedAt);
-      this.setMeta(this.activeDb, "term_label", "Current Semester");
+      const detectedTerm = payload.courses
+        .map((c) => c.term)
+        .find((t) => t && t !== "Current Semester");
+      this.setMeta(this.activeDb, "term_label", detectedTerm ?? "Current Semester");
 
       const conn: Connection = {
         provider: "brightspace",

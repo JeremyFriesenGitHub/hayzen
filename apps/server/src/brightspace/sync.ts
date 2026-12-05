@@ -8,13 +8,14 @@ import {
   type SyncProgressEvent,
   type UniversityId,
 } from "@hayzen/contracts";
-import { KeyedLock, mapWithConcurrency } from "@hayzen/core";
+import { extractRegisteredCourseCodes, KeyedLock, mapWithConcurrency } from "@hayzen/core";
 import type { BrightspaceBridge, ProposeChangeInput, SemesterStore } from "../interfaces.js";
 import {
   enrollmentToCourse,
   parseBrightspaceEnrollments,
   parseBrightspaceGradebook,
   parseCourseBrightspacePayload,
+  selectCurrentTermEnrollments,
 } from "./parser.js";
 
 class SsoReauthRequiredError extends Error {
@@ -189,28 +190,19 @@ export function createBrightspaceService(deps: {
             bookmark = parsed.bookmark;
           }
 
-          // Deduplicate and sort newest-first (by StartDate/EndDate, then OrgUnit ID desc)
-          // so past semesters never crowd out the student's current courses.
-          const uniqueEnrollments = [...new Map(allEnrollments.map((e) => [e.orgId, e])).values()];
-          const dateMs = (iso?: string) => {
-            if (!iso) return 0;
-            const ms = Date.parse(iso);
-            return Number.isFinite(ms) ? ms : 0;
-          };
-          uniqueEnrollments.sort((a, b) => {
-            const byStart = dateMs(b.startDate) - dateMs(a.startDate);
-            if (byStart !== 0) return byStart;
-            const byEnd = dateMs(b.endDate) - dateMs(a.endDate);
-            if (byEnd !== 0) return byEnd;
-            return Number(b.orgId) - Number(a.orgId);
-          });
-
-          // Keep the newest/accessible courses (cap at 12 per sync for speed & low RAM)
-          const courses: Course[] = uniqueEnrollments
-            .slice(0, 12)
-            .map((e, idx) => enrollmentToCourse(e, idx, universityId));
-
           const existingSemester = await deps.store.getSemester();
+          const syncNowDate = new Date();
+          const registeredCourseCodes = extractRegisteredCourseCodes({
+            meetings: existingSemester.meetings,
+            exams: existingSemester.exams,
+            now: syncNowDate,
+            tz: settings.timezone,
+          });
+          const courses: Course[] = selectCurrentTermEnrollments(allEnrollments, {
+            now: syncNowDate,
+            timezone: settings.timezone,
+            registeredCourseCodes,
+          }).map((e, idx) => enrollmentToCourse(e, idx, universityId));
           const existingById = new Map(existingSemester.assessments.map((a) => [a.id, a]));
           const allAssessments: Assessment[] = [];
           const allSources: Source[] = [];
