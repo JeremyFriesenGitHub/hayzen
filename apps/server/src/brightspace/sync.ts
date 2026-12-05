@@ -185,8 +185,24 @@ export function createBrightspaceService(deps: {
             bookmark = parsed.bookmark;
           }
 
+          // Deduplicate and sort newest-first (by StartDate/EndDate, then OrgUnit ID desc)
+          // so past semesters never crowd out the student's current courses.
+          const uniqueEnrollments = [...new Map(allEnrollments.map((e) => [e.orgId, e])).values()];
+          const dateMs = (iso?: string) => {
+            if (!iso) return 0;
+            const ms = Date.parse(iso);
+            return Number.isFinite(ms) ? ms : 0;
+          };
+          uniqueEnrollments.sort((a, b) => {
+            const byStart = dateMs(b.startDate) - dateMs(a.startDate);
+            if (byStart !== 0) return byStart;
+            const byEnd = dateMs(b.endDate) - dateMs(a.endDate);
+            if (byEnd !== 0) return byEnd;
+            return Number(b.orgId) - Number(a.orgId);
+          });
+
           // Keep the newest/accessible courses (cap at 12 per sync for speed & low RAM)
-          const courses: Course[] = allEnrollments
+          const courses: Course[] = uniqueEnrollments
             .slice(0, 12)
             .map((e, idx) => enrollmentToCourse(e, idx, universityId));
 

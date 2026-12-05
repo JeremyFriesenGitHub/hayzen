@@ -42,6 +42,8 @@ export interface ParsedEnrollment {
   readonly name: string;
   readonly term: string;
   readonly canAccess: boolean;
+  readonly startDate?: string;
+  readonly endDate?: string;
 }
 
 export function parseBrightspaceEnrollments(raw: unknown): {
@@ -75,7 +77,7 @@ export function parseBrightspaceEnrollments(raw: unknown): {
     .parse(raw);
 
   const enrollments: ParsedEnrollment[] = page.Items.filter((item) => item.Access.CanAccess).map(
-    ({ OrgUnit: o }) => {
+    ({ OrgUnit: o, Access: a }) => {
       const codeMatch = o.Name.match(/\b([A-Z]{3,4})\s?(\d{4})/);
       const code = (
         codeMatch ? `${codeMatch[1]} ${codeMatch[2]}` : o.Code || `COURSE ${o.Id}`
@@ -87,6 +89,8 @@ export function parseBrightspaceEnrollments(raw: unknown): {
         name: cleanCourseTitle(o.Name, code).slice(0, 180),
         term: termMatch?.[1] ?? "Current Semester",
         canAccess: true,
+        ...(a.StartDate ? { startDate: a.StartDate } : {}),
+        ...(a.EndDate ? { endDate: a.EndDate } : {}),
       };
     },
   );
