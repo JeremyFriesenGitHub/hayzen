@@ -1,0 +1,155 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { PROTOCOL_VERSION, type ChangeId, type RpcServerFrame } from "@hayzen/contracts";
+import { createSqliteSemesterStore } from "./store/sqlite-store.js";
+import { createBrightspaceService } from "./brightspace/sync.js";
+import { startRpcServer } from "./rpc/ws-server.js";
+import { createDevFileSecretStore } from "./secrets/file-secret-store.js";
+import type { AiService } from "./interfaces.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "hayzen-server-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop()!;
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+const stubAi: AiService = {
+  listProviders: async () => [],
+  saveProvider: async () => {
+    throw new Error("not used");
+  },
+  testProvider: async () => ({ ok: true, message: "ok" }),
+  removeProvider: async () => {
+    throw new Error("not used");
+  },
+  chatGptStatus: async () => ({ signedIn: false, inProgress: false }),
+  chatGptSignIn: async () => ({ signedIn: false, inProgress: false }),
+  chatGptSignOut: async () => ({ signedIn: false, inProgress: false }),
+  async *streamChat() {
+    // noop
+  },
+  cancelChat: () => false,
+};
+
+describe("SqliteSemesterStore", () => {
+  it("isolates demo.db from hayzen.db and supports transactional approve + undo receipts", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+
+    try {
+      const initial = await store.getSemester();
+      expect(initial.origin).toBe("demo");
+      expect(initial.courses.length).toBe(4);
+      expect(initial.changes.filter((c) => c.status === "pending").length).toBe(2);
+
+      // Approve the deadline extension change and verify assessment updated + receipt stored
+      const dueChange = initial.changes.find((c) => c.field === "due")!;
+      const beforeAsmt = initial.assessments.find((a) => a.id === dueChange.entityId)!;
+      const originalDate = beforeAsmt.due?.date;
+
+      const approved = await store.approveChange(dueChange.id as ChangeId);
+      expect(approved.change.status).toBe("approved");
+      expect(approved.receipt.action).toBe("approve");
+
+      const afterApprove = await store.getSemester();
+      const updatedAsmt = afterApprove.assessments.find((a) => a.id === dueChange.entityId)!;
+      expect(updatedAsmt.due?.date).not.toBe(originalDate);
+
+      // Undo reverses the exact snapshot transactionally
+      const undone = await store.undoChange(dueChange.id as ChangeId);
+      expect(undone.change.status).toBe("undone");
+      const afterUndo = await store.getSemester();
+      const restoredAsmt = afterUndo.assessments.find((a) => a.id === dueChange.entityId)!;
+      expect(restoredAsmt.due?.date).toBe(originalDate);
+
+      // Clearing demo switches cleanly to real hayzen.db without losing settings
+      await store.updateSettings({ calmMode: true });
+      const realSem = await store.clearDemo();
+      expect(realSem.origin).toBe("real");
+      expect(realSem.courses.length).toBe(0);
+      expect((await store.getSettings()).calmMode).toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
+});
+
+describe("Loopback WS RPC security & MCP", () => {
+  it("rejects unauthorized tokens and hostile Origins, and serves valid RPC + MCP requests", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const secrets = createDevFileSecretStore(dir);
+    const brightspace = createBrightspaceService({ store, bridge: null });
+    const rpc = await startRpcServer({
+      version: "2.0.0-test",
+      store,
+      secrets,
+      brightspace,
+      bridge: null,
+      ai: stubAi,
+    });
+
+    try {
+      // 1. Wrong token rejected (401)
+      await expect(
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(`${rpc.wsUrl}?token=wrong`);
+          ws.once("open", () => resolve("open"));
+          ws.once("unexpected-response", (_req, res) => reject(res.statusCode));
+          ws.once("error", reject);
+        }),
+      ).rejects.toBe(401);
+
+      // 2. Hostile web Origin rejected (403) even with valid token
+      await expect(
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(`${rpc.wsUrl}?token=${rpc.token}`, {
+            headers: { Origin: "https://evil.example" },
+          });
+          ws.once("open", () => resolve("open"));
+          ws.once("unexpected-response", (_req, res) => reject(res.statusCode));
+          ws.once("error", reject);
+        }),
+      ).rejects.toBe(403);
+
+      // 3. Valid token + app://hayzen Origin succeeds and answers server.hello
+      const hello = await new Promise<RpcServerFrame>((resolve, reject) => {
+        const ws = new WebSocket(`${rpc.wsUrl}?token=${rpc.token}`, {
+          headers: { Origin: "app://hayzen" },
+        });
+        ws.once("error", reject);
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "request", id: "1", method: "server.hello", params: {} }));
+        });
+        ws.once("message", (data) => {
+          ws.close();
+          resolve(JSON.parse(String(data)) as RpcServerFrame);
+        });
+      });
+
+      expect(hello.type).toBe("response");
+      if (hello.type === "response" && hello.ok) {
+        expect((hello.result as { protocolVersion: number }).protocolVersion).toBe(PROTOCOL_VERSION);
+      }
+
+      // 4. MCP is disabled by default (403)
+      const mcpDisabled = await fetch(`${rpc.httpUrl}/mcp`, { method: "POST" });
+      expect(mcpDisabled.status).toBe(403);
+    } finally {
+      await rpc.close();
+      await store.close();
+    }
+  });
+});

@@ -1,0 +1,93 @@
+import type { AiService, BrightspaceBridge, SecretStore, SemesterStore } from "./interfaces.js";
+import { createBrightspaceService } from "./brightspace/sync.js";
+import { createDevFileSecretStore } from "./secrets/file-secret-store.js";
+import { createSqliteSemesterStore } from "./store/sqlite-store.js";
+import { startRpcServer, type StartedRpcServer } from "./rpc/ws-server.js";
+
+export interface CreateServerOptions {
+  readonly dataDir: string;
+  readonly workerScriptPath?: string | undefined;
+  readonly secrets?: SecretStore | undefined;
+  readonly bridge?: BrightspaceBridge | null | undefined;
+  readonly ai?: AiService | undefined;
+  readonly openExternal?: ((url: string) => Promise<void>) | undefined;
+  readonly port?: number | undefined;
+  readonly token?: string | undefined;
+  readonly allowedOrigins?: ReadonlyArray<string> | undefined;
+}
+
+export interface HayzenServerInstance extends StartedRpcServer {
+  readonly store: SemesterStore;
+}
+
+/**
+ * Explicit dependency wiring — zero DI framework, zero Electron imports.
+ * Desktop injects ElectronSafeStorage + ElectronBrightspaceBridge + compiled SQLite worker path.
+ */
+export async function createServer(options: CreateServerOptions): Promise<HayzenServerInstance> {
+  const store = createSqliteSemesterStore({
+    dataDir: options.dataDir,
+    workerScriptPath: options.workerScriptPath,
+  });
+  const secrets = options.secrets ?? createDevFileSecretStore(options.dataDir);
+  const bridge = options.bridge ?? null;
+  const brightspace = createBrightspaceService({ store, bridge });
+
+  let ai: AiService;
+  if (options.ai) {
+    ai = options.ai;
+  } else {
+    // Truly lazy proxy: ai-service.cjs + Vercel AI SDK stay completely unloaded until first AI call!
+    let loaded: Promise<AiService> | null = null;
+    const load = () => {
+      loaded ??= import("./ai/index.js").then(({ createAiService }) =>
+        createAiService({
+          store,
+          secrets,
+          ...(options.openExternal ? { openExternal: options.openExternal } : {}),
+        }),
+      );
+      return loaded;
+    };
+    let resolved: AiService | null = null;
+    const ensure = async () => {
+      resolved ??= await load();
+      return resolved;
+    };
+    ai = {
+      listProviders: async () => (await ensure()).listProviders(),
+      saveProvider: async (input) => (await ensure()).saveProvider(input),
+      testProvider: async (id) => (await ensure()).testProvider(id),
+      removeProvider: async (id) => (await ensure()).removeProvider(id),
+      chatGptStatus: async () => (await ensure()).chatGptStatus(),
+      chatGptSignIn: async () => (await ensure()).chatGptSignIn(),
+      chatGptSignOut: async () => (await ensure()).chatGptSignOut(),
+      async *streamChat(input, signal) {
+        const svc = await ensure();
+        yield* svc.streamChat(input, signal);
+      },
+      cancelChat: (threadId) => resolved?.cancelChat(threadId) ?? false,
+    };
+  }
+
+  const rpc = await startRpcServer({
+    version: "2.0.0-alpha.1",
+    store,
+    secrets,
+    brightspace,
+    bridge,
+    ai,
+    port: options.port,
+    token: options.token,
+    allowedOrigins: options.allowedOrigins,
+  });
+
+  return {
+    ...rpc,
+    store,
+    async close() {
+      await rpc.close();
+      await store.close();
+    },
+  };
+}
