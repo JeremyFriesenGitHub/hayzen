@@ -11,6 +11,8 @@ import type { SecretStore } from "../interfaces.js";
  */
 
 export const CHATGPT_SECRET_KEY = "ai:chatgpt_oauth";
+const CHATGPT_HOST_ID_KEY = "ai:chatgpt_host_id";
+const CHATGPT_REG_KEY = "ai:chatgpt_registration";
 const DISCOVERY_URL = "https://auth.openai.com/.well-known/openid-configuration";
 const RESOURCE = "https://api.openai.com/v1";
 const SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -193,17 +195,30 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
     }
     const raw: unknown = await res.json().catch(() => null);
     if (!res.ok) {
-      const error =
-        raw && typeof raw === "object" && typeof (raw as { error?: unknown }).error === "string"
-          ? (raw as { error: string }).error
-          : "unknown";
+      const errObj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      const error = typeof errObj?.error === "string" ? errObj.error : `http_${res.status}`;
+      const desc =
+        typeof errObj?.error_description === "string" && errObj.error_description.trim()
+          ? errObj.error_description.trim()
+          : undefined;
       if (body.get("grant_type") === "refresh_token" && FATAL_REFRESH_ERRORS.has(error)) {
         await deps.secrets.delete(CHATGPT_SECRET_KEY);
         throw unauthorized("Your ChatGPT connection expired or was disconnected. Sign in again.");
       }
       if (error === "access_denied") throw unauthorized("ChatGPT sign-in was declined.");
-      if (error === "invalid_grant") throw unauthorized("This sign-in code expired. Start again.");
-      throw new HayzenRpcError("Unavailable", "ChatGPT could not complete sign-in. Try again.");
+      if (error === "invalid_grant") {
+        throw unauthorized(
+          desc
+            ? `ChatGPT rejected sign-in (${error}): ${desc}`
+            : "This sign-in code expired or was rejected by OpenAI. Start again.",
+        );
+      }
+      throw new HayzenRpcError(
+        "Unavailable",
+        desc
+          ? `ChatGPT sign-in failed (${error}): ${desc}`
+          : `ChatGPT could not complete sign-in (${error}). Try again.`,
+      );
     }
     if (!isTokenResponse(raw) || raw.token_type.toLowerCase() !== "bearer") {
       throw new HayzenRpcError("Internal", "ChatGPT returned an invalid token response.");
@@ -224,11 +239,35 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
     };
   }
 
+  async function getOrCreateHostId(): Promise<string> {
+    const existing = await deps.secrets.get(CHATGPT_HOST_ID_KEY);
+    if (existing && existing.startsWith("urn:uuid:")) return existing;
+    const fresh = `urn:uuid:${randomUUID()}`;
+    await deps.secrets.set(CHATGPT_HOST_ID_KEY, fresh);
+    return fresh;
+  }
+
+  async function readSavedClientId(): Promise<string | undefined> {
+    const previous = await readCredentials();
+    if (previous?.clientId) return previous.clientId;
+    const regRaw = await deps.secrets.get(CHATGPT_REG_KEY);
+    if (!regRaw) return undefined;
+    try {
+      const parsed = JSON.parse(regRaw) as { clientId?: unknown };
+      return typeof parsed.clientId === "string" && parsed.clientId.startsWith("oaiapp_")
+        ? parsed.clientId
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Runs the full browser + loopback-callback flow. */
   async function runSignIn(signal: AbortSignal): Promise<ChatGptAuthStatus> {
     const endpoints = await discover();
     const previous = await readCredentials();
-    const savedClientId = previous?.clientId;
+    const savedClientId = await readSavedClientId();
+    const hostId = await getOrCreateHostId();
     const state = randomToken(32);
     const nonce = randomToken(32);
     const verifier = randomToken(64);
@@ -285,7 +324,7 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
             ? { login_hint: previous.email }
             : {}
           : { agent_name_hint: "Hayzen" }),
-        ext_agent_host_id: `urn:uuid:${randomUUID()}`,
+        ext_agent_host_id: hostId,
         response_type: "code",
         redirect_uri: redirectUri,
         scope: SCOPE,
@@ -312,6 +351,9 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
       const clientId = savedClientId ?? returned.searchParams.get("client_id");
       if (!code || !clientId) {
         throw unauthorized("ChatGPT registration is incomplete. Start sign-in again.");
+      }
+      if (!savedClientId && clientId.startsWith("oaiapp_")) {
+        await deps.secrets.set(CHATGPT_REG_KEY, JSON.stringify({ clientId, redirectUri }));
       }
 
       const tokens = await exchange(
