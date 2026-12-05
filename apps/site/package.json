@@ -23,6 +23,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@lobehub/icons-static-svg": "1.107.0",
     "@tailwindcss/vite": "^4.1.7",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",

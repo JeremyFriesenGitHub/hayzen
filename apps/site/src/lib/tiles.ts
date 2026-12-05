@@ -1,29 +1,34 @@
+import claudeSvg from "@lobehub/icons-static-svg/icons/claude-color.svg?raw";
+import geminiSvg from "@lobehub/icons-static-svg/icons/gemini-color.svg?raw";
+import groqSvg from "@lobehub/icons-static-svg/icons/groq.svg?raw";
+import ollamaSvg from "@lobehub/icons-static-svg/icons/ollama.svg?raw";
+import openaiSvg from "@lobehub/icons-static-svg/icons/openai.svg?raw";
+import openrouterSvg from "@lobehub/icons-static-svg/icons/openrouter.svg?raw";
 import type { BadgeImage } from "@/components/ui/images-badge";
-import { AI_PROVIDERS } from "./site";
 
 /**
- * Generated provider tiles for the ImagesBadge: a dithered dot field in each provider's hue
- * with a single glyph. No third-party logos are shipped; the provider name lives in `alt`.
+ * Provider tiles for the hero ImagesBadge: each provider's real logo (from LobeHub's MIT-licensed
+ * icon set) centred on a tile in that brand's own colours. Logos are trademarks of their owners
+ * and are used only to say which services Hayzen connects to (see THIRD-PARTY-NOTICES.md).
  */
-function tile(glyph: string, hue: number, seed: number): string {
-  const dots: string[] = [];
-  for (let y = 0; y < 12; y++) {
-    for (let x = 0; x < 12; x++) {
-      // Brighter toward the top-left, ordered-dither style.
-      const v = 1 - (x + y) / 24 + (((x * 7 + y * 13 + seed) % 5) - 2) * 0.06;
-      if (v > 0.35) {
-        const r = (0.35 + v * 0.55).toFixed(2);
-        dots.push(`<circle cx="${x * 8 + 4}" cy="${y * 8 + 4}" r="${r}" />`);
-      }
-    }
-  }
-  const bg = hue === 0 ? "hsl(0 0% 86%)" : `hsl(${hue} 70% 72%)`;
-  const ink = hue === 0 ? "hsl(0 0% 10%)" : `hsl(${hue} 60% 14%)`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${bg}"/><g fill="${ink}" opacity=".28">${dots.join("")}</g><text x="48" y="50" text-anchor="middle" dominant-baseline="central" font-family="Bricolage Grotesque Variable, Geist, system-ui, sans-serif" font-weight="800" font-size="46" fill="${ink}">${glyph}</text></svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+function tile(svg: string, bg: string, fg: string, scale = 0.6): string {
+  const size = 96 * scale;
+  const offset = (96 - size) / 2;
+  const logo = svg
+    .replace(/<title>.*?<\/title>/, "")
+    .replace(/\s(height|width)="1em"/g, "")
+    .replace(/\sstyle="[^"]*"/, "")
+    .replace("<svg ", `<svg x="${offset}" y="${offset}" width="${size}" height="${size}" `)
+    .replaceAll("currentColor", fg);
+  const out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${bg}"/>${logo}</svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(out)}`;
 }
 
-export const PROVIDER_TILES: BadgeImage[] = AI_PROVIDERS.map((p, i) => ({
-  src: tile(p.glyph, p.hue, i * 3),
-  alt: p.name,
-}));
+export const PROVIDER_TILES: BadgeImage[] = [
+  { src: tile(claudeSvg, "#F4EFE6", "#D97757"), alt: "Claude" },
+  { src: tile(openaiSvg, "#FFFFFF", "#0D0D0D"), alt: "ChatGPT" },
+  { src: tile(geminiSvg, "#FFFFFF", "#1F1F1F"), alt: "Gemini" },
+  { src: tile(ollamaSvg, "#FFFFFF", "#000000"), alt: "Ollama" },
+  { src: tile(openrouterSvg, "#6566F1", "#FFFFFF", 0.56), alt: "OpenRouter" },
+  { src: tile(groqSvg, "#F55036", "#FFFFFF", 0.56), alt: "Groq" },
+];

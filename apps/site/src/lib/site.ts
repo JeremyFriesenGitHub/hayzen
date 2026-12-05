@@ -23,13 +23,3 @@ export const UNIVERSITIES = [
     note: "uOttawa grade scale built in. uoZone is next.",
   },
 ] as const;
-
-/** Providers from apps/server/src/ai/providers.ts, grouped the way a student thinks about them. */
-export const AI_PROVIDERS = [
-  { name: "Claude", how: "Claude Code subscription or API key", glyph: "C", hue: 22 },
-  { name: "ChatGPT", how: "Sign in with ChatGPT or Codex CLI", glyph: "G", hue: 160 },
-  { name: "Gemini", how: "Antigravity subscription or API key", glyph: "✦", hue: 220 },
-  { name: "Ollama", how: "Runs fully offline, free", glyph: "O", hue: 0 },
-  { name: "OpenRouter", how: "Any OpenAI-compatible key", glyph: "R", hue: 265 },
-  { name: "Groq", how: "OpenAI-compatible key", glyph: "Q", hue: 12 },
-] as const;

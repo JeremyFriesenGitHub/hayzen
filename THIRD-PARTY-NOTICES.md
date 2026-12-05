@@ -36,3 +36,9 @@ Parts of Hayzen are copied or adapted from `pingdotgg/t3code`, licensed under th
 Hayzen is an independent open-source project and is not affiliated with, endorsed by, or
 sponsored by T3 Tools Inc. or T3 Code. The T3 Code name, logos and icons are T3 Tools Inc.
 trademarks and are not used by Hayzen; Hayzen's name, logo and icons are its own.
+
+The hayzen.ca landing page (`apps/site`) shows the logos of AI providers Hayzen can connect to
+(Anthropic Claude, OpenAI ChatGPT, Google Gemini, Ollama, OpenRouter, Groq). The SVGs come from
+[`@lobehub/icons-static-svg`](https://github.com/lobehub/lobe-icons) (MIT). The logos and names are
+trademarks of their respective owners, are used only to identify those services, and do not imply
+affiliation or endorsement.
