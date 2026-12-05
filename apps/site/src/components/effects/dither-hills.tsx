@@ -1,11 +1,10 @@
 import { useRef } from "react";
-import { BAYER8, NIGHT_RAMP, clamp, fbm1, hash1, lerp, useCanvasLoop } from "@/lib/canvas";
+import { BAYER8, NIGHT_RAMP, clamp, fbm1, hash1, useCanvasLoop } from "@/lib/canvas";
 import { cn } from "@/lib/utils";
 
 /**
  * Night ridgelines rendered with ordered (Bayer) dithering into the night ramp:
- * a dark take on a pixel-dithered mountain footer. A prism lens follows the pointer:
- * inside it the dither brightens and its rim splits into a thin rainbow caustic.
+ * a dark take on a pixel-dithered mountain footer.
  */
 
 interface Ridge {
@@ -26,21 +25,11 @@ const RIDGES: readonly Ridge[] = [
 
 const PIXEL = 3; // CSS px per dither cell
 
-function hsl(h: number, s: number, l: number): [number, number, number] {
-  const a = s * Math.min(l, 1 - l);
-  const f = (n: number) => {
-    const k = (n + h / 30) % 12;
-    return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-  };
-  return [f(0) * 255, f(8) * 255, f(4) * 255];
-}
-
-export function DitherHills({ className, lens = true }: { className?: string; lens?: boolean }) {
+export function DitherHills({ className }: { className?: string }) {
   const buf = useRef<{ img: ImageData; off: HTMLCanvasElement; heights: Float32Array[] } | null>(null);
-  const lensState = useRef({ x: 0, y: 0, a: 0 });
 
   const ref = useCanvasLoop(
-    ({ ctx, width, height, t, pointer }) => {
+    ({ ctx, width, height, t }) => {
       const w = Math.ceil(width / PIXEL);
       const h = Math.ceil(height / PIXEL);
       let b = buf.current;
@@ -72,15 +61,6 @@ export function DitherHills({ className, lens = true }: { className?: string; le
         }
       }
 
-      // Lens follows the pointer with easing.
-      const L = lensState.current;
-      const target = lens && pointer.inside ? 1 : 0;
-      L.a = lerp(L.a, target, 0.08);
-      if (pointer.inside) {
-        L.x = L.a < 0.02 ? pointer.x / PIXEL : lerp(L.x, pointer.x / PIXEL, 0.16);
-        L.y = L.a < 0.02 ? pointer.y / PIXEL : lerp(L.y, pointer.y / PIXEL, 0.16);
-      }
-      const lensR = Math.min(70, w * 0.09);
       const ramp = NIGHT_RAMP;
       const levels = ramp.length - 1;
 
@@ -119,30 +99,9 @@ export function DitherHills({ className, lens = true }: { className?: string; le
             }
           }
 
-          // Prism lens.
-          let rim = 0;
-          if (L.a > 0.01) {
-            const dx = x - L.x;
-            const dy = (y - L.y) * 1.25;
-            const d = Math.sqrt(dx * dx + dy * dy);
-            if (d < lensR * 1.25) {
-              const inside = clamp(1 - d / lensR, 0, 1);
-              lum += inside * 0.22 * L.a;
-              const band = Math.abs(d - lensR);
-              rim = Math.max(0, 1 - band / 2.2) * L.a;
-            }
-          }
-
           const thr = BAYER8[by + (x & 7)]!;
           const q = clamp(Math.floor(clamp(lum, 0, 1) * levels + thr), 0, levels);
-          let [cr, cg, cb] = ramp[q]!;
-          if (rim > 0.05) {
-            const ang = Math.atan2(y - L.y, x - L.x);
-            const [hr, hg, hb] = hsl(((ang / Math.PI) * 180 + 360 + t * 40) % 360, 0.85, 0.7);
-            cr = lerp(cr, hr, rim);
-            cg = lerp(cg, hg, rim);
-            cb = lerp(cb, hb, rim);
-          }
+          const [cr, cg, cb] = ramp[q]!;
           const i = (y * w + x) * 4;
           data[i] = cr;
           data[i + 1] = cg;
