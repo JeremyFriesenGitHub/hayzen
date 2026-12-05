@@ -8,7 +8,7 @@ import {
   type SyncProgressEvent,
   type UniversityId,
 } from "@hayzen/contracts";
-import { KeyedLock } from "@hayzen/core";
+import { KeyedLock, mapWithConcurrency } from "@hayzen/core";
 import type { BrightspaceBridge, ProposeChangeInput, SemesterStore } from "../interfaces.js";
 import {
   enrollmentToCourse,
@@ -227,15 +227,16 @@ export function createBrightspaceService(deps: {
               total: courses.length,
             });
 
+            const coursePaths = [
+              `/d2l/api/le/${le}/${orgId}/news/`,
+              `/d2l/api/le/${le}/${orgId}/dropbox/folders/`,
+              `/d2l/api/le/${le}/${orgId}/quizzes/`,
+              `/d2l/api/le/${le}/${orgId}/grades/values/myGradeValues/`,
+              `/d2l/api/le/${le}/${orgId}/grades/setup/`,
+              `/d2l/api/le/${le}/${orgId}/grades/categories/`,
+            ] as const;
             const [announcementsRaw, assignmentsRaw, quizzesRaw, gradesRaw, gradeSetup, gradeCats] =
-              await Promise.all([
-                getD2l(`/d2l/api/le/${le}/${orgId}/news/`, true),
-                getD2l(`/d2l/api/le/${le}/${orgId}/dropbox/folders/`, true),
-                getD2l(`/d2l/api/le/${le}/${orgId}/quizzes/`, true),
-                getD2l(`/d2l/api/le/${le}/${orgId}/grades/values/myGradeValues/`, true),
-                getD2l(`/d2l/api/le/${le}/${orgId}/grades/setup/`, true),
-                getD2l(`/d2l/api/le/${le}/${orgId}/grades/categories/`, true),
-              ]);
+              await mapWithConcurrency(coursePaths, 2, (path) => getD2l(path, true));
 
             const gradebook = parseBrightspaceGradebook(gradeSetup, gradeCats);
             const parsed = parseCourseBrightspacePayload({

@@ -1,6 +1,6 @@
 import { app, BrowserWindow, session, type Session } from "electron";
 import type { UniversityId } from "@hayzen/contracts";
-import { getUniversity, isBrightspaceHomeUrl } from "@hayzen/core";
+import { getUniversity, isBrightspaceHomeUrl, KeyedLock } from "@hayzen/core";
 import type { BrightspaceBridge, BrightspaceFetchResult, PortalFetchOptions, PortalFetchResult } from "@hayzen/server";
 
 const PARTITION_PREFIX = "persist:hayzen-brightspace-";
@@ -33,22 +33,39 @@ function chromeUserAgent(nativeUserAgent: string, chromeVersion: string): string
 
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
 
+interface AcquireWindowResult {
+  readonly win: BrowserWindow | null;
+  readonly redirectedToSso: boolean;
+  readonly landedUrl: string;
+}
+
+interface OriginWindowSlot {
+  readonly key: string;
+  readonly universityId: UniversityId;
+  readonly origin: string;
+  win: BrowserWindow | null;
+  acquiring: Promise<AcquireWindowResult> | null;
+  inFlight: number;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  generation: number;
+}
+
 /**
  * Persistent Electron BrowserSession + low-RAM BrightspaceBridge.
  *
- * Why same-origin execution inside a short-lived hidden BrowserWindow during sync:
+ * Why same-origin execution inside short-lived hidden BrowserWindows during sync:
  * Brightspace sets SameSite=Lax/Strict session cookies (d2lSessionVal / d2lSecureSessionVal)
  * that Chromium omits on out-of-page `session.fetch()` calls from Electron main, causing HTTP 403.
- * Running `fetch(apiPath, { credentials: "include" })` inside a hidden same-origin Brightspace
- * window makes every call a 100% genuine same-origin Chromium request, and destroying that hidden
- * window immediately in `endSync()` keeps idle RAM overhead at 0 MB.
+ * Running `fetch(apiPath, { credentials: "include" })` inside a dedicated hidden same-origin window
+ * per origin (never shared between Brightspace, SIS, and Audit) makes every call a genuine
+ * same-origin Chromium request without concurrent callers clobbering each other's navigation.
+ * Destroying all hidden windows in `endSync()` keeps idle RAM overhead at 0 MB.
  */
 export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWindow | null): BrightspaceBridge {
   const configuredPartitions = new Map<string, Session>();
+  const windowSlots = new Map<string, OriginWindowSlot>();
+  const slotLocks = new KeyedLock();
   let activeSignInWindow: BrowserWindow | null = null;
-  let syncWindow: BrowserWindow | null = null;
-  let syncUniversityId: UniversityId | null = null;
-  let syncIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
   const getPersistentSession = (universityId: UniversityId): Session => {
     const partition = `${PARTITION_PREFIX}${universityId}`;
@@ -91,19 +108,79 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     return bsSession;
   };
 
-  const destroySyncWindow = () => {
-    clearTimeout(syncIdleTimer);
-    syncIdleTimer = undefined;
-    const w = syncWindow;
-    syncWindow = null;
-    syncUniversityId = null;
+  const brightspaceSlotKey = (universityId: UniversityId) => `brightspace:${universityId}`;
+  const portalSlotKey = (universityId: UniversityId, origin: string) => `portal:${universityId}:${origin}`;
+
+  const getOrCreateSlot = (key: string, universityId: UniversityId, origin: string): OriginWindowSlot => {
+    let slot = windowSlots.get(key);
+    if (!slot) {
+      slot = {
+        key,
+        universityId,
+        origin,
+        win: null,
+        acquiring: null,
+        inFlight: 0,
+        idleTimer: undefined,
+        generation: 0,
+      };
+      windowSlots.set(key, slot);
+    }
+    return slot;
+  };
+
+  const destroySlot = (slot: OriginWindowSlot) => {
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = undefined;
+    slot.generation += 1;
+    slot.acquiring = null;
+    const w = slot.win;
+    slot.win = null;
     if (w && !w.isDestroyed()) w.destroy();
   };
+
+  const destroyAllSyncWindows = (onlyUniversityId?: UniversityId) => {
+    for (const [key, slot] of [...windowSlots.entries()]) {
+      if (onlyUniversityId && slot.universityId !== onlyUniversityId) continue;
+      destroySlot(slot);
+      windowSlots.delete(key);
+    }
+  };
+
+  const scheduleSlotIdleTeardown = (slot: OriginWindowSlot, delayMs: number) => {
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = undefined;
+    if (slot.inFlight > 0 || slot.acquiring) return;
+    slot.idleTimer = setTimeout(() => {
+      if (slot.inFlight > 0 || slot.acquiring) return;
+      destroySlot(slot);
+      if (windowSlots.get(slot.key) === slot) {
+        windowSlots.delete(slot.key);
+      }
+    }, delayMs);
+  };
+
+  const createHiddenWindow = (bsSession: Session): BrowserWindow =>
+    new BrowserWindow({
+      width: 1024,
+      height: 700,
+      show: false,
+      webPreferences: {
+        session: bsSession,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
 
   const executeSameOriginFetch = async (
     win: BrowserWindow,
     apiPath: string,
   ): Promise<BrightspaceFetchResult> => {
+    if (win.isDestroyed()) {
+      return { status: 0, data: null, isJson: false, redirectedToSso: false };
+    }
     const script = `(async () => {
       try {
         const r = await fetch(${JSON.stringify(apiPath)}, {
@@ -133,92 +210,183 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         return { status: 0, data: null, isJson: false, redirectedToSso: false };
       }
     })()`;
-    return (await win.webContents.executeJavaScript(script, true)) as BrightspaceFetchResult;
+    try {
+      return (await win.webContents.executeJavaScript(script, true)) as BrightspaceFetchResult;
+    } catch {
+      return { status: 0, data: null, isJson: false, redirectedToSso: false };
+    }
   };
 
-  const ensureSyncWindow = async (
+  const acquireBrightspaceWindow = async (
     universityId: UniversityId,
-  ): Promise<{ win: BrowserWindow | null; redirectedToSso: boolean }> => {
-    clearTimeout(syncIdleTimer);
-    if (syncWindow && !syncWindow.isDestroyed() && syncUniversityId === universityId) {
-      if (isBrightspaceHomeUrl(syncWindow.webContents.getURL(), universityId)) {
-        return { win: syncWindow, redirectedToSso: false };
-      }
-      destroySyncWindow();
-    } else if (syncWindow) {
-      destroySyncWindow();
-    }
-
-    const bsSession = getPersistentSession(universityId);
+    forceRecreate = false,
+    failedWin?: BrowserWindow,
+  ): Promise<AcquireWindowResult> => {
     const uni = getUniversity(universityId);
     const origin = uni.brightspaceOrigin;
-    const win = new BrowserWindow({
-      width: 1024,
-      height: 700,
-      show: false,
-      webPreferences: {
-        session: bsSession,
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        backgroundThrottling: false,
-      },
-    });
-    syncWindow = win;
-    syncUniversityId = universityId;
+    const slot = getOrCreateSlot(brightspaceSlotKey(universityId), universityId, origin);
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = undefined;
 
-    try {
-      await win.loadURL(`${origin}/d2l/home`);
-    } catch {
-      // Redirects or aborted subresources can throw on loadURL; check final URL below
+    // If caller wants to retry after a specific window failed, but another caller already
+    // replaced that window with a fresh healthy one, reuse the fresh window.
+    if (
+      forceRecreate &&
+      failedWin &&
+      slot.win &&
+      slot.win !== failedWin &&
+      !slot.win.isDestroyed() &&
+      isBrightspaceHomeUrl(slot.win.webContents.getURL(), universityId)
+    ) {
+      return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
     }
 
-    if (win.isDestroyed()) return { win: null, redirectedToSso: false };
-    // If Brightspace landed on /d2l/login while university SSO (e.g. cufed.carleton.ca) is still valid,
-    // click the university SSO button automatically to complete silent SAML login.
-    const landed = win.webContents.getURL();
-    if (!isBrightspaceHomeUrl(landed, universityId) && uni.lms?.ssoButtonPattern && /\/d2l\/login/i.test(landed)) {
-      const pattern = uni.lms.ssoButtonPattern;
-      const clicked = await win.webContents
-        .executeJavaScript(
-          `(() => {
-            const btn = Array.from(document.querySelectorAll('button, a')).find(el => new RegExp(${JSON.stringify(pattern)}, 'i').test(el.textContent || ''));
-            if (btn) { btn.click(); return true; }
-            return false;
-          })()`,
-          true,
-        )
-        .catch(() => false);
-      if (clicked) {
-        await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 10_000);
-          const onNav = () => {
-            if (!win.isDestroyed() && isBrightspaceHomeUrl(win.webContents.getURL(), universityId)) {
+    if (
+      !forceRecreate &&
+      slot.win &&
+      !slot.win.isDestroyed() &&
+      isBrightspaceHomeUrl(slot.win.webContents.getURL(), universityId)
+    ) {
+      return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
+    }
+
+    // Deduplicate concurrent acquisitions on the same origin so callers never destroy each other's window.
+    if (slot.acquiring) {
+      return slot.acquiring;
+    }
+
+    const acquisition = slotLocks.run(slot.key, async (): Promise<AcquireWindowResult> => {
+      if (
+        !forceRecreate &&
+        slot.win &&
+        !slot.win.isDestroyed() &&
+        isBrightspaceHomeUrl(slot.win.webContents.getURL(), universityId)
+      ) {
+        return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
+      }
+      if (
+        forceRecreate &&
+        failedWin &&
+        slot.win &&
+        slot.win !== failedWin &&
+        !slot.win.isDestroyed() &&
+        isBrightspaceHomeUrl(slot.win.webContents.getURL(), universityId)
+      ) {
+        return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
+      }
+
+      // Only destroy the previous window if no other request is actively executing inside it.
+      if (slot.win) {
+        if (slot.inFlight === 0 || slot.win.isDestroyed()) {
+          const prev = slot.win;
+          slot.win = null;
+          if (!prev.isDestroyed()) prev.destroy();
+        } else {
+          // Another fetch is still in flight on this window; wait until it finishes before replacing.
+          await new Promise<void>((resolve) => {
+            const deadline = Date.now() + 5_000;
+            const check = () => {
+              if (slot.inFlight === 0 || Date.now() >= deadline) resolve();
+              else setTimeout(check, 25);
+            };
+            check();
+          });
+          if (slot.win) {
+            const prev = slot.win;
+            slot.win = null;
+            if (!prev.isDestroyed()) prev.destroy();
+          }
+        }
+      }
+
+      const gen = ++slot.generation;
+      const bsSession = getPersistentSession(universityId);
+      const win = createHiddenWindow(bsSession);
+      slot.win = win;
+
+      try {
+        await win.loadURL(`${origin}/d2l/home`);
+      } catch {
+        // Redirects or aborted subresources can throw on loadURL; check final URL below
+      }
+
+      if (slot.generation !== gen || win.isDestroyed()) {
+        if (!win.isDestroyed()) win.destroy();
+        return { win: null, redirectedToSso: false, landedUrl: "" };
+      }
+
+      // If Brightspace landed on /d2l/login while university SSO (e.g. cufed.carleton.ca) is still valid,
+      // click the university SSO button automatically to complete silent SAML login.
+      const landed = win.webContents.getURL();
+      if (!isBrightspaceHomeUrl(landed, universityId) && uni.lms?.ssoButtonPattern && /\/d2l\/login/i.test(landed)) {
+        const pattern = uni.lms.ssoButtonPattern;
+        const clicked = await win.webContents
+          .executeJavaScript(
+            `(() => {
+              const btn = Array.from(document.querySelectorAll('button, a')).find(el => new RegExp(${JSON.stringify(pattern)}, 'i').test(el.textContent || ''));
+              if (btn) { btn.click(); return true; }
+              return false;
+            })()`,
+            true,
+          )
+          .catch(() => false);
+        if (clicked) {
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 10_000);
+            const cleanup = () => {
               clearTimeout(t);
+              if (!win.isDestroyed()) {
+                win.webContents.removeListener("did-finish-load", onNav);
+                win.webContents.removeListener("did-navigate", onNav);
+              }
               resolve();
-            }
-          };
-          win.webContents.on("did-finish-load", onNav);
-          win.webContents.on("did-navigate", onNav);
-        });
+            };
+            const onNav = () => {
+              if (slot.generation !== gen || win.isDestroyed()) {
+                cleanup();
+              } else if (isBrightspaceHomeUrl(win.webContents.getURL(), universityId)) {
+                cleanup();
+              }
+            };
+            win.webContents.on("did-finish-load", onNav);
+            win.webContents.on("did-navigate", onNav);
+          });
+        }
+      }
+
+      if (slot.generation !== gen || win.isDestroyed()) {
+        if (!win.isDestroyed()) win.destroy();
+        return { win: null, redirectedToSso: false, landedUrl: "" };
+      }
+
+      const landedUrl = win.webContents.getURL();
+      if (!isBrightspaceHomeUrl(landedUrl, universityId)) {
+        if (slot.win === win) {
+          destroySlot(slot);
+        } else if (!win.isDestroyed()) {
+          win.destroy();
+        }
+        return { win: null, redirectedToSso: true, landedUrl };
+      }
+      return { win, redirectedToSso: false, landedUrl };
+    });
+
+    slot.acquiring = acquisition;
+    try {
+      return await acquisition;
+    } finally {
+      if (slot.acquiring === acquisition) {
+        slot.acquiring = null;
       }
     }
-
-    if (win.isDestroyed()) return { win: null, redirectedToSso: false };
-    const landedUrl = win.webContents.getURL();
-    if (!isBrightspaceHomeUrl(landedUrl, universityId)) {
-      destroySyncWindow();
-      return { win: null, redirectedToSso: true };
-    }
-    return { win, redirectedToSso: false };
   };
 
   const beginSync = async (universityId: UniversityId): Promise<void> => {
-    await ensureSyncWindow(universityId);
+    await acquireBrightspaceWindow(universityId);
   };
 
   const endSync = async (): Promise<void> => {
-    destroySyncWindow();
+    destroyAllSyncWindows();
   };
 
   const fetchJson = async (
@@ -226,19 +394,43 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     apiPath: string,
     signal?: AbortSignal,
   ): Promise<BrightspaceFetchResult> => {
-    if (signal?.aborted) {
-      return { status: 0, data: null, isJson: false, redirectedToSso: false };
-    }
-    const { win, redirectedToSso } = await ensureSyncWindow(universityId);
-    if (redirectedToSso || !win) {
-      return { status: 401, data: null, isJson: false, redirectedToSso: true };
-    }
+    const runAttempt = async (
+      forceRecreate: boolean,
+      failedWin?: BrowserWindow,
+    ): Promise<{ res: BrightspaceFetchResult; win: BrowserWindow | null }> => {
+      if (signal?.aborted) {
+        return { res: { status: 0, data: null, isJson: false, redirectedToSso: false }, win: null };
+      }
+      const { win, redirectedToSso } = await acquireBrightspaceWindow(universityId, forceRecreate, failedWin);
+      if (redirectedToSso) {
+        return { res: { status: 401, data: null, isJson: false, redirectedToSso: true }, win: null };
+      }
+      if (!win || win.isDestroyed()) {
+        return { res: { status: 0, data: null, isJson: false, redirectedToSso: false }, win: null };
+      }
 
-    // Auto-destroy hidden window if caller didn't wrap in beginSync/endSync
-    clearTimeout(syncIdleTimer);
-    syncIdleTimer = setTimeout(destroySyncWindow, 15_000);
+      const uni = getUniversity(universityId);
+      const slot = getOrCreateSlot(brightspaceSlotKey(universityId), universityId, uni.brightspaceOrigin);
+      slot.inFlight += 1;
+      clearTimeout(slot.idleTimer);
+      slot.idleTimer = undefined;
+      try {
+        const res = await executeSameOriginFetch(win, apiPath);
+        return { res, win };
+      } finally {
+        slot.inFlight = Math.max(0, slot.inFlight - 1);
+        if (slot.inFlight === 0) {
+          scheduleSlotIdleTeardown(slot, 15_000);
+        }
+      }
+    };
 
-    return executeSameOriginFetch(win, apiPath);
+    const first = await runAttempt(false);
+    if (first.res.status === 0 && !first.res.redirectedToSso && !signal?.aborted) {
+      const second = await runAttempt(true, first.win ?? undefined);
+      return second.res;
+    }
+    return first.res;
   };
 
   const verifyAuthenticatedInWindow = async (win: BrowserWindow): Promise<boolean> => {
@@ -253,14 +445,25 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
   };
 
   const checkSession = async (universityId: UniversityId): Promise<boolean> => {
+    const slotKey = brightspaceSlotKey(universityId);
+    const uni = getUniversity(universityId);
+    const slot = getOrCreateSlot(slotKey, universityId, uni.brightspaceOrigin);
     try {
-      const { win, redirectedToSso } = await ensureSyncWindow(universityId);
+      const { win, redirectedToSso } = await acquireBrightspaceWindow(universityId);
       if (redirectedToSso || !win) return false;
-      return await verifyAuthenticatedInWindow(win);
+      slot.inFlight += 1;
+      try {
+        return await verifyAuthenticatedInWindow(win);
+      } finally {
+        slot.inFlight = Math.max(0, slot.inFlight - 1);
+      }
     } catch {
       return false;
     } finally {
-      destroySyncWindow();
+      if (slot.inFlight === 0) {
+        destroySlot(slot);
+        windowSlots.delete(slotKey);
+      }
     }
   };
 
@@ -340,121 +543,28 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
   };
 
   const clearSession = async (universityId: UniversityId): Promise<void> => {
-    destroySyncWindow();
+    destroyAllSyncWindows(universityId);
     const bsSession = getPersistentSession(universityId);
     await bsSession.clearStorageData({
       storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"],
     });
   };
 
-  const fetchPortalPage = async (
-    universityId: UniversityId,
+  const isOnExpectedOrigin = (url: string, expectedOrigin: string): boolean => {
+    try {
+      return new URL(url).origin === expectedOrigin;
+    } catch {
+      return false;
+    }
+  };
+
+  const executePortalFetch = async (
+    win: BrowserWindow,
     opts: PortalFetchOptions,
-    signal?: AbortSignal,
   ): Promise<PortalFetchResult> => {
-    if (signal?.aborted) {
+    if (win.isDestroyed()) {
       return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
     }
-    clearTimeout(syncIdleTimer);
-    const bsSession = getPersistentSession(universityId);
-
-    const sameOriginReady =
-      syncWindow &&
-      !syncWindow.isDestroyed() &&
-      syncUniversityId === universityId &&
-      !opts.clearOriginCookiesBeforeEntry &&
-      (() => {
-        try {
-          return new URL(syncWindow.webContents.getURL()).origin === opts.expectedOrigin;
-        } catch {
-          return false;
-        }
-      })();
-
-    if (!sameOriginReady) {
-      if (opts.clearOriginCookiesBeforeEntry) {
-        // Clear ONLY cookies on expectedOrigin (e.g. stale Banner SESSID on central.carleton.ca)
-        // while keeping the shared SSO IdP session (e.g. cufed.carleton.ca) completely intact!
-        try {
-          const cookies = await bsSession.cookies.get({ url: opts.expectedOrigin });
-          for (const c of cookies) {
-            await bsSession.cookies.remove(opts.expectedOrigin, c.name).catch(() => undefined);
-          }
-        } catch {
-          // Non-fatal
-        }
-      }
-
-      if (!syncWindow || syncWindow.isDestroyed() || syncUniversityId !== universityId) {
-        destroySyncWindow();
-        syncWindow = new BrowserWindow({
-          width: 1024,
-          height: 700,
-          show: false,
-          webPreferences: {
-            session: bsSession,
-            contextIsolation: true,
-            sandbox: true,
-            nodeIntegration: false,
-            backgroundThrottling: false,
-          },
-        });
-        syncUniversityId = universityId;
-      }
-
-      const win = syncWindow;
-      // Wait until the SSO redirect chain settles on expectedOrigin (or lands on a login prompt).
-      await new Promise<void>((resolve) => {
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          if (!win.isDestroyed()) {
-            win.webContents.removeListener("did-finish-load", onLoad);
-          }
-          resolve();
-        };
-        const timer = setTimeout(finish, 14_000);
-        const onLoad = () => {
-          if (win.isDestroyed()) return finish();
-          const cur = win.webContents.getURL();
-          try {
-            const u = new URL(cur);
-            if (u.origin === opts.expectedOrigin && !/saml\/login/i.test(u.pathname)) {
-              finish();
-            } else if (/adfs\/ls|microsoftonline|duosecurity|\/login/i.test(cur)) {
-              // Give ADFS auto-POST 1.5s to complete if cookies exist; otherwise settle as SSO prompt.
-              setTimeout(() => {
-                if (win.isDestroyed()) return finish();
-                const after = win.webContents.getURL();
-                if (/adfs\/ls|microsoftonline|duosecurity/i.test(after)) finish();
-              }, 1800);
-            }
-          } catch {
-            // Wait for redirect
-          }
-        };
-        win.webContents.on("did-finish-load", onLoad);
-        win.loadURL(opts.entryUrl).catch(() => undefined);
-      });
-
-      if (!syncWindow || syncWindow.isDestroyed()) {
-        return { status: 0, html: "", finalUrl: "", redirectedToSso: true };
-      }
-      const landedUrl = syncWindow.webContents.getURL();
-      let landedOrigin = "";
-      try {
-        landedOrigin = new URL(landedUrl).origin;
-      } catch {
-        landedOrigin = "";
-      }
-      if (landedOrigin !== opts.expectedOrigin) {
-        return { status: 401, html: "", finalUrl: landedUrl, redirectedToSso: true };
-      }
-    }
-
-    syncIdleTimer = setTimeout(destroySyncWindow, 20_000);
     const method = opts.method ?? "GET";
     const bodyExpr = opts.body !== undefined ? JSON.stringify(opts.body) : "undefined";
     const headersObj =
@@ -480,8 +590,190 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
       }
     })()`;
+    try {
+      return (await win.webContents.executeJavaScript(script, true)) as PortalFetchResult;
+    } catch {
+      return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
+    }
+  };
 
-    return (await syncWindow!.webContents.executeJavaScript(script, true)) as PortalFetchResult;
+  const acquirePortalWindow = async (
+    universityId: UniversityId,
+    opts: PortalFetchOptions,
+    forceRecreate = false,
+    failedWin?: BrowserWindow,
+  ): Promise<AcquireWindowResult> => {
+    const slot = getOrCreateSlot(portalSlotKey(universityId, opts.expectedOrigin), universityId, opts.expectedOrigin);
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = undefined;
+
+    if (
+      !forceRecreate &&
+      !opts.clearOriginCookiesBeforeEntry &&
+      slot.win &&
+      !slot.win.isDestroyed() &&
+      isOnExpectedOrigin(slot.win.webContents.getURL(), opts.expectedOrigin)
+    ) {
+      return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
+    }
+
+    if (slot.acquiring && !forceRecreate && !opts.clearOriginCookiesBeforeEntry) {
+      return slot.acquiring;
+    }
+
+    const acquisition = slotLocks.run(slot.key, async (): Promise<AcquireWindowResult> => {
+      if (
+        !forceRecreate &&
+        !opts.clearOriginCookiesBeforeEntry &&
+        slot.win &&
+        !slot.win.isDestroyed() &&
+        isOnExpectedOrigin(slot.win.webContents.getURL(), opts.expectedOrigin)
+      ) {
+        return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
+      }
+      if (
+        forceRecreate &&
+        failedWin &&
+        slot.win &&
+        slot.win !== failedWin &&
+        !slot.win.isDestroyed() &&
+        isOnExpectedOrigin(slot.win.webContents.getURL(), opts.expectedOrigin)
+      ) {
+        return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
+      }
+
+      const bsSession = getPersistentSession(universityId);
+      if (opts.clearOriginCookiesBeforeEntry) {
+        // Clear ONLY cookies on expectedOrigin (e.g. stale Banner SESSID on central.carleton.ca)
+        // while keeping the shared SSO IdP session (e.g. cufed.carleton.ca) completely intact!
+        try {
+          const cookies = await bsSession.cookies.get({ url: opts.expectedOrigin });
+          for (const c of cookies) {
+            await bsSession.cookies.remove(opts.expectedOrigin, c.name).catch(() => undefined);
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      if (slot.win) {
+        const prev = slot.win;
+        slot.win = null;
+        if (!prev.isDestroyed()) prev.destroy();
+      }
+
+      const gen = ++slot.generation;
+      const win = createHiddenWindow(bsSession);
+      slot.win = win;
+
+      // Wait until the SSO redirect chain settles on expectedOrigin (or lands on a login prompt).
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (!win.isDestroyed()) {
+            win.webContents.removeListener("did-finish-load", onLoad);
+          }
+          resolve();
+        };
+        const timer = setTimeout(finish, 14_000);
+        const onLoad = () => {
+          if (slot.generation !== gen || win.isDestroyed()) return finish();
+          const cur = win.webContents.getURL();
+          try {
+            const u = new URL(cur);
+            if (u.origin === opts.expectedOrigin && !/saml\/login/i.test(u.pathname)) {
+              finish();
+            } else if (/adfs\/ls|microsoftonline|duosecurity|\/login/i.test(cur)) {
+              // Give ADFS auto-POST 1.5s to complete if cookies exist; otherwise settle as SSO prompt.
+              setTimeout(() => {
+                if (slot.generation !== gen || win.isDestroyed()) return finish();
+                const after = win.webContents.getURL();
+                if (/adfs\/ls|microsoftonline|duosecurity/i.test(after)) finish();
+              }, 1800);
+            }
+          } catch {
+            // Wait for redirect
+          }
+        };
+        win.webContents.on("did-finish-load", onLoad);
+        win.loadURL(opts.entryUrl).catch(() => undefined);
+      });
+
+      if (slot.generation !== gen || win.isDestroyed()) {
+        if (!win.isDestroyed()) win.destroy();
+        return { win: null, redirectedToSso: false, landedUrl: "" };
+      }
+      const landedUrl = win.webContents.getURL();
+      if (!isOnExpectedOrigin(landedUrl, opts.expectedOrigin)) {
+        if (slot.win === win) {
+          destroySlot(slot);
+        } else if (!win.isDestroyed()) {
+          win.destroy();
+        }
+        return { win: null, redirectedToSso: true, landedUrl };
+      }
+      return { win, redirectedToSso: false, landedUrl };
+    });
+
+    slot.acquiring = acquisition;
+    try {
+      return await acquisition;
+    } finally {
+      if (slot.acquiring === acquisition) {
+        slot.acquiring = null;
+      }
+    }
+  };
+
+  const fetchPortalPage = async (
+    universityId: UniversityId,
+    opts: PortalFetchOptions,
+    signal?: AbortSignal,
+  ): Promise<PortalFetchResult> => {
+    const runAttempt = async (
+      forceRecreate: boolean,
+      failedWin?: BrowserWindow,
+    ): Promise<{ res: PortalFetchResult; win: BrowserWindow | null }> => {
+      if (signal?.aborted) {
+        return { res: { status: 0, html: "", finalUrl: "", redirectedToSso: false }, win: null };
+      }
+      const { win, redirectedToSso, landedUrl } = await acquirePortalWindow(
+        universityId,
+        opts,
+        forceRecreate,
+        failedWin,
+      );
+      if (redirectedToSso) {
+        return { res: { status: 401, html: "", finalUrl: landedUrl, redirectedToSso: true }, win: null };
+      }
+      if (!win || win.isDestroyed()) {
+        return { res: { status: 0, html: "", finalUrl: "", redirectedToSso: false }, win: null };
+      }
+
+      const slot = getOrCreateSlot(portalSlotKey(universityId, opts.expectedOrigin), universityId, opts.expectedOrigin);
+      slot.inFlight += 1;
+      clearTimeout(slot.idleTimer);
+      slot.idleTimer = undefined;
+      try {
+        const res = await executePortalFetch(win, opts);
+        return { res, win };
+      } finally {
+        slot.inFlight = Math.max(0, slot.inFlight - 1);
+        if (slot.inFlight === 0) {
+          scheduleSlotIdleTeardown(slot, 20_000);
+        }
+      }
+    };
+
+    const first = await runAttempt(false);
+    if (first.res.status === 0 && !first.res.redirectedToSso && !signal?.aborted) {
+      const second = await runAttempt(true, first.win ?? undefined);
+      return second.res;
+    }
+    return first.res;
   };
 
   return {

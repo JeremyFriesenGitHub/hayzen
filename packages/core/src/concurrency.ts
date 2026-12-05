@@ -29,3 +29,28 @@ export class KeyedLock {
     return this.tails.has(key);
   }
 }
+
+/**
+ * Runs async work over `items` with at most `limit` concurrent tasks in flight,
+ * preserving result order and short-circuiting on first rejection.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: ReadonlyArray<T>,
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const cap = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const worker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await fn(items[idx]!, idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: cap }, () => worker()));
+  return results;
+}
