@@ -427,6 +427,7 @@ export const ConnectionSchema = z.object({
 export type Connection = z.infer<typeof ConnectionSchema>;
 
 export const SyncProgressEventSchema = z.object({
+  platform: ConnectionProviderSchema.optional(),
   phase: z.enum(["connecting", "discovering", "fetching", "reconciling", "done", "error", "needs_reauth"]),
   message: z.string(),
   done: z.number().int().min(0),

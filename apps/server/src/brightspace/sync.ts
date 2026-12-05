@@ -16,6 +16,7 @@ import {
   isBannerSessionExpired,
   KeyedLock,
   mapWithConcurrency,
+  markConnectionSyncing,
   transitionConnection,
 } from "@hayzen/core";
 import type { BrightspaceBridge, ProposeChangeInput, SemesterStore } from "../interfaces.js";
@@ -282,13 +283,16 @@ export function createBrightspaceService(deps: {
         const prevConn = await deps.store.getConnection();
         const attemptAt = new Date().toISOString();
 
-        await deps.store.saveConnection({
-          ...prevConn,
-          universityId,
-          state: "syncing",
-          lastAttemptAt: attemptAt,
+        await deps.store.saveConnection(
+          markConnectionSyncing(prevConn, "brightspace", universityId, attemptAt),
+        );
+        emit({
+          platform: "brightspace",
+          phase: "connecting",
+          message: "Checking Brightspace session…",
+          done: 0,
+          total: 1,
         });
-        emit({ phase: "connecting", message: "Checking Brightspace session…", done: 0, total: 1 });
 
         let requestCount = 0;
         const getD2l = async (path: string, optional = false): Promise<unknown> => {
@@ -334,7 +338,13 @@ export function createBrightspaceService(deps: {
             throw new HayzenRpcError("Unavailable", "Brightspace API versions unavailable.");
           }
 
-          emit({ phase: "discovering", message: "Discovering enrolled courses…", done: 0, total: 1 });
+          emit({
+            platform: "brightspace",
+            phase: "discovering",
+            message: "Discovering enrolled courses…",
+            done: 0,
+            total: 1,
+          });
           const allEnrollments = [];
           let bookmark = "";
           const seenBookmarks = new Set<string>();
@@ -374,6 +384,7 @@ export function createBrightspaceService(deps: {
             const course = courses[i]!;
             const orgId = course.brightspaceOrgId!;
             emit({
+              platform: "brightspace",
               phase: "fetching",
               message: `Reading ${course.code}…`,
               done: i,
@@ -440,6 +451,7 @@ export function createBrightspaceService(deps: {
           }
 
           emit({
+            platform: "brightspace",
             phase: "reconciling",
             message: "Saving organized semester…",
             done: courses.length,
@@ -457,6 +469,7 @@ export function createBrightspaceService(deps: {
 
           const connection = await deps.store.getConnection();
           emit({
+            platform: "brightspace",
             phase: "done",
             message: `Synced ${saved.coursesSynced} courses (${saved.changesProposed} new changes).`,
             done: courses.length,
@@ -469,29 +482,45 @@ export function createBrightspaceService(deps: {
           };
         } catch (err) {
           if (err instanceof SsoReauthRequiredError) {
-            const reauthConn: Connection = {
-              ...prevConn,
-              universityId,
-              state: "needs_reauth",
-              lastAttemptAt: attemptAt,
+            const reauthConn = transitionConnection(prevConn, "brightspace", universityId, {
+              kind: "needs_reauth",
+              attemptAt,
               error: err.message,
-            };
+            })!;
             await deps.store.saveConnection(reauthConn);
-            emit({ phase: "needs_reauth", message: err.message, done: 0, total: 1 });
+            emit({
+              platform: "brightspace",
+              phase: "needs_reauth",
+              message: err.message,
+              done: 0,
+              total: 1,
+            });
             throw new HayzenRpcError("Unauthorized", err.message);
           }
           const msg = err instanceof Error ? err.message : "Brightspace sync failed.";
-          await deps.store.saveConnection({
-            ...prevConn,
-            universityId,
-            state: "error",
-            lastAttemptAt: attemptAt,
-            error: msg,
-          });
-          emit({ phase: "error", message: msg, done: 0, total: 1 });
+          await deps.store.saveConnection(
+            transitionConnection(prevConn, "brightspace", universityId, {
+              kind: "error",
+              attemptAt,
+              error: msg,
+            })!,
+          );
+          emit({ platform: "brightspace", phase: "error", message: msg, done: 0, total: 1 });
           throw err;
         } finally {
           await deps.bridge.endSync?.().catch(() => undefined);
+          const current = await deps.store.getConnection().catch(() => null);
+          if (current && current.state === "syncing") {
+            await deps.store
+              .saveConnection(
+                finalizeInterruptedConnection(
+                  current,
+                  new Date().toISOString(),
+                  signal?.aborted ? "Brightspace sync cancelled." : "Brightspace sync did not complete.",
+                ),
+              )
+              .catch(() => undefined);
+          }
         }
       });
     },

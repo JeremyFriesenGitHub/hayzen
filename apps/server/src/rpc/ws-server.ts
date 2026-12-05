@@ -2,10 +2,12 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  ConnectionProviderSchema,
   HayzenRpcError,
   PROTOCOL_VERSION,
   RPC_METHODS,
   RpcClientFrameSchema,
+  type ConnectionProvider,
   type RpcMethodName,
   type RpcServerFrame,
 } from "@hayzen/contracts";
@@ -181,6 +183,33 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       }
 
       const input = parsedInput.data as Record<string, unknown>;
+      // Reuse `brightspace.connect` for per-platform sign-in without changing RPC_METHODS contracts:
+      // if the caller supplies `platform: "brightspace" | "banner_sis" | "uachieve_audit"`, validate and forward it.
+      if (
+        methodName === "brightspace.connect" &&
+        frame.params &&
+        typeof frame.params === "object" &&
+        "platform" in frame.params &&
+        (frame.params as Record<string, unknown>).platform !== undefined
+      ) {
+        const parsedPlatform = ConnectionProviderSchema.safeParse(
+          (frame.params as Record<string, unknown>).platform,
+        );
+        if (!parsedPlatform.success) {
+          sendFrame(ws, {
+            type: "response",
+            id: frame.id,
+            ok: false,
+            error: {
+              code: "Invalid",
+              message: `Invalid platform for ${methodName}`,
+              details: parsedPlatform.error.issues,
+            },
+          });
+          return;
+        }
+        input.platform = parsedPlatform.data;
+      }
 
       // ── Streaming Methods ──────────────────────────────────────────────────
       if (def.kind === "stream") {
@@ -356,7 +385,10 @@ async function dispatchUnary(
     case "brightspace.status":
       return brightspace.status();
     case "brightspace.connect":
-      return brightspace.connect(input.universityId as never);
+      return brightspace.connect(
+        input.universityId as never,
+        input.platform as ConnectionProvider | undefined,
+      );
     case "brightspace.syncNow":
       return brightspace.syncNow(input.universityId as never);
     case "brightspace.disconnect":
