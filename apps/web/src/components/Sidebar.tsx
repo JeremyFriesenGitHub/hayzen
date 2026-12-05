@@ -226,7 +226,7 @@ export function Sidebar() {
           sidebarOpen ? "translate-x-0" : "-translate-x-full md:hidden",
         )}
       >
-        <div className="flex h-12 flex-none items-center gap-2 px-3">
+        <div className="drag-region flex h-(--titlebar-h) flex-none items-center gap-2 pl-(--titlebar-pad-left) pr-3">
           <img src="./icon.png" alt="" width={22} height={22} className="size-[22px] rounded-[6px]" />
           <span className="text-[0.9rem] font-semibold tracking-tight">Hayzen</span>
           <button type="button" className="btn btn-ghost btn-icon ml-auto" onClick={() => setSidebarOpen(false)} aria-label="Collapse sidebar" title={`Collapse sidebar (${MOD_KEY}+B)`}>

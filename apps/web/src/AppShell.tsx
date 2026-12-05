@@ -85,7 +85,12 @@ function TopBar() {
   }
 
   return (
-    <header className="flex h-12 flex-none items-center gap-2 border-b border-line px-3">
+    <header
+      className={cx(
+        "drag-region flex h-(--titlebar-h) flex-none items-center gap-2 border-b border-line pl-3 pr-(--titlebar-pad-right)",
+        !sidebarOpen && "pl-(--titlebar-pad-left)",
+      )}
+    >
       {!sidebarOpen && (
         <button type="button" className="btn btn-ghost btn-icon" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar" title={`Open sidebar (${MOD_KEY}+B)`}>
           <PanelLeftOpen size={15} />

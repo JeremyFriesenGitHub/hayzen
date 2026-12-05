@@ -42,6 +42,36 @@
   --scroll-thumb: rgb(0 0 0 / 0.16);
 }
 
+/* ── Frameless desktop title bar (t3code apps/web/src/index.css .wco / .drag-region) ── */
+:root {
+  --titlebar-h: 3rem;
+  --titlebar-pad-left: 0.75rem;
+  --titlebar-pad-right: 0.75rem;
+}
+html.desktop-overlay {
+  --titlebar-h: max(40px, env(titlebar-area-height, 40px));
+  --titlebar-pad-right: calc(100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) + 0.75rem);
+}
+html.desktop-mac {
+  --titlebar-h: 48px;
+  --titlebar-pad-left: 78px;
+}
+.drag-region {
+  -webkit-app-region: drag;
+}
+@layer base {
+  .drag-region > * {
+    -webkit-app-region: initial;
+  }
+}
+.drag-region button,
+.drag-region input,
+.drag-region textarea,
+.drag-region select,
+.drag-region a {
+  -webkit-app-region: no-drag;
+}
+
 /* ── Dark (default) ────────────────────────────────────────────────────────── */
 :root[data-theme="dark"] {
   color-scheme: dark;

@@ -83,6 +83,7 @@ function systemTheme(): ResolvedTheme {
 export function applyTheme(pref: ThemePreference): ResolvedTheme {
   const resolved = pref === "system" ? systemTheme() : pref;
   document.documentElement.dataset.theme = resolved;
+  void window.hayzen?.setTitleBarTheme?.(resolved === "dark").catch(() => undefined);
   try {
     localStorage.setItem(THEME_CACHE_KEY, pref);
   } catch {
@@ -93,6 +94,11 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
 
 /** Called before first render: paint with the cached preference (dark by default). */
 export function bootTheme(): void {
+  // The desktop window is frameless: the renderer draws the title bar around the native controls.
+  if (window.hayzen) {
+    const mac = /Macintosh|Mac OS X/.test(navigator.userAgent);
+    document.documentElement.classList.add(mac ? "desktop-mac" : "desktop-overlay");
+  }
   let pref: ThemePreference = "dark";
   try {
     const cached = localStorage.getItem(THEME_CACHE_KEY);
