@@ -1,0 +1,520 @@
+import type {
+  Assessment,
+  AssessmentId,
+  CategoryId,
+  Change,
+  ChangeId,
+  ClassMeeting,
+  Course,
+  CourseId,
+  MeetingId,
+  SemesterView,
+  Source,
+  SourceId,
+  Task,
+  TaskId,
+} from "@hayzen/contracts";
+import { createQuoteAnchor } from "./citations.js";
+import { addCalendarDays, DEFAULT_TIMEZONE, getLocalParts } from "./time.js";
+
+/**
+ * Generates a realistic Carleton University demo semester relative to `now` so first-run onboarding
+ * opens directly onto an immediately understandable Today, Courses, Grades, Calendar, and Inbox view.
+ */
+export function createDemoSemester(now: Date = new Date()): SemesterView {
+  const local = getLocalParts(now, DEFAULT_TIMEZONE);
+  const today = local.date;
+  const isoNow = now.toISOString();
+
+  const dueAt = (offsetDays: number, hour = 23, minute = 59) => {
+    const date = addCalendarDays(today, offsetDays);
+    // Construct approximate local instant in America/Toronto (-05:00 winter / -04:00 summer)
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const instant = new Date(`${date}T${pad(hour)}:${pad(minute)}:00-05:00`).toISOString();
+    return { instant, date, tz: DEFAULT_TIMEZONE, dateOnly: false as const };
+  };
+
+  const cComp = "course_demo_comp3005" as CourseId;
+  const cSysc = "course_demo_sysc2310" as CourseId;
+  const cStat = "course_demo_stat2507" as CourseId;
+  const cPhil = "course_demo_phil2001" as CourseId;
+
+  const catAssign = "cat_demo_comp_assign" as CategoryId;
+  const catMid = "cat_demo_comp_mid" as CategoryId;
+  const catProj = "cat_demo_comp_proj" as CategoryId;
+  const catFinal = "cat_demo_comp_final" as CategoryId;
+
+  const courses: Course[] = [
+    {
+      id: cComp,
+      code: "COMP 3005",
+      name: "Database Management Systems",
+      color: "denim",
+      term: "Fall 2026",
+      universityId: "carleton",
+      instructor: "Prof. Elena Vance",
+      email: "elena.vance@carleton.ca",
+      grading: {
+        categories: [
+          { id: catAssign, name: "Assignments", weight: 30, dropLowest: 1, itemWeighting: "equal" },
+          { id: catMid, name: "Midterm", weight: 20, dropLowest: 0, itemWeighting: "equal" },
+          { id: catProj, name: "Final Project", weight: 20, dropLowest: 0, itemWeighting: "equal" },
+          { id: catFinal, name: "Final Exam", weight: 30, dropLowest: 0, itemWeighting: "equal" },
+        ],
+        minimumExam: {
+          assessmentId: "asmt_demo_comp_final" as AssessmentId,
+          score: 50,
+        },
+      },
+    },
+    {
+      id: cSysc,
+      code: "SYSC 2310",
+      name: "Introduction to Digital Systems",
+      color: "moss",
+      term: "Fall 2026",
+      universityId: "carleton",
+      instructor: "Prof. Marcus Reid",
+      email: "marcus.reid@carleton.ca",
+    },
+    {
+      id: cStat,
+      code: "STAT 2507",
+      name: "Introduction to Statistical Modeling I",
+      color: "ochre",
+      term: "Fall 2026",
+      universityId: "carleton",
+      instructor: "Prof. Priya Nair",
+      email: "priya.nair@carleton.ca",
+    },
+    {
+      id: cPhil,
+      code: "PHIL 2001",
+      name: "Symbolic Logic",
+      color: "plum",
+      term: "Fall 2026",
+      universityId: "carleton",
+      instructor: "Prof. Daniel Cho",
+      email: "daniel.cho@carleton.ca",
+    },
+  ];
+
+  const srcCompOutlineText =
+    "COMP 3005 Course Outline (Fall 2026)\n\nEvaluation Scheme:\n- 4 Assignments (30% total, lowest assignment dropped)\n- Midterm Exam (20%)\n- Final Project (20%)\n- Final Exam (30% — students must earn at least 50% on the final exam to pass the course).\n\nLate policy: 10% per day up to 48 hours.";
+  const srcCompAnnText =
+    "Hi everyone,\n\nBecause the PostgreSQL lab cluster had maintenance yesterday, I am moving Assignment 3: Query Optimization & Indexing from tomorrow night to Friday at 11:59 PM. No late penalty will apply before Friday 11:59 PM.\n\nBest,\nProf. Vance";
+  const srcSyscAnnText =
+    "Reminder for SYSC 2310 sections A & B:\n\nLab 4: Finite State Machines pre-lab checklist must be uploaded before your scheduled lab slot. Also, Midterm 1 weight has been adjusted from 15% to 20% (with Quiz 4 removed from the schedule) as voted in lecture.";
+  const srcStatSyllabusText =
+    "STAT 2507 Course Outline\nWeekly online quizzes (20% total), Assignment 1 (15%), Assignment 2 (15%), Midterm (20%), Final Exam (30%). Calculator permitted: non-programmable only.";
+
+  const sCompOutline = "src_demo_comp_outline" as SourceId;
+  const sCompAnn = "src_demo_comp_ann_a3" as SourceId;
+  const sSyscAnn = "src_demo_sysc_ann_m1" as SourceId;
+  const sStatOutline = "src_demo_stat_outline" as SourceId;
+
+  const sources: Source[] = [
+    {
+      id: sCompOutline,
+      courseId: cComp,
+      kind: "syllabus",
+      title: "COMP 3005 Course Outline — Fall 2026",
+      quote: "4 Assignments (30% total, lowest assignment dropped) ... students must earn at least 50% on the final exam to pass the course.",
+      fullText: srcCompOutlineText,
+      anchor: createQuoteAnchor(
+        srcCompOutlineText,
+        "students must earn at least 50% on the final exam to pass the course.",
+      ),
+      location: "Brightspace · Course Information · Outline PDF",
+      url: "https://brightspace.carleton.ca/d2l/home",
+      observedAt: isoNow,
+      authority: "official",
+    },
+    {
+      id: sCompAnn,
+      courseId: cComp,
+      kind: "brightspace_announcement",
+      title: "Assignment 3 deadline extended to Friday",
+      quote: "I am moving Assignment 3: Query Optimization & Indexing from tomorrow night to Friday at 11:59 PM.",
+      fullText: srcCompAnnText,
+      anchor: createQuoteAnchor(
+        srcCompAnnText,
+        "I am moving Assignment 3: Query Optimization & Indexing from tomorrow night to Friday at 11:59 PM.",
+      ),
+      location: "Brightspace · COMP 3005 · Announcements",
+      url: "https://brightspace.carleton.ca/d2l/home",
+      observedAt: isoNow,
+      authority: "official",
+    },
+    {
+      id: sSyscAnn,
+      courseId: cSysc,
+      kind: "brightspace_announcement",
+      title: "Lab 4 pre-lab & Midterm 1 weight update",
+      quote: "Midterm 1 weight has been adjusted from 15% to 20% (with Quiz 4 removed from the schedule) as voted in lecture.",
+      fullText: srcSyscAnnText,
+      anchor: createQuoteAnchor(
+        srcSyscAnnText,
+        "Midterm 1 weight has been adjusted from 15% to 20% (with Quiz 4 removed from the schedule) as voted in lecture.",
+      ),
+      location: "Brightspace · SYSC 2310 · Announcements",
+      url: "https://brightspace.carleton.ca/d2l/home",
+      observedAt: isoNow,
+      authority: "official",
+    },
+    {
+      id: sStatOutline,
+      courseId: cStat,
+      kind: "syllabus",
+      title: "STAT 2507 Course Outline",
+      quote: "Weekly online quizzes (20% total), Assignment 1 (15%), Assignment 2 (15%), Midterm (20%), Final Exam (30%).",
+      fullText: srcStatSyllabusText,
+      anchor: createQuoteAnchor(
+        srcStatSyllabusText,
+        "Weekly online quizzes (20% total), Assignment 1 (15%), Assignment 2 (15%), Midterm (20%), Final Exam (30%).",
+      ),
+      location: "Brightspace · STAT 2507 · Syllabus",
+      url: "https://brightspace.carleton.ca/d2l/home",
+      observedAt: isoNow,
+      authority: "official",
+    },
+  ];
+
+  const aCompA3 = "asmt_demo_comp_a3" as AssessmentId;
+  const aSyscM1 = "asmt_demo_sysc_m1" as AssessmentId;
+
+  const assessments: Assessment[] = [
+    // COMP 3005 (category mode + drop lowest + 50% min final)
+    {
+      id: "asmt_demo_comp_a1" as AssessmentId,
+      courseId: cComp,
+      title: "Assignment 1: Relational Algebra",
+      kind: "Assignment",
+      due: dueAt(-21),
+      weight: 10,
+      categoryId: catAssign,
+      score: 92,
+      displayedGrade: "92%",
+      state: "graded",
+      sourceIds: [sCompOutline],
+    },
+    {
+      id: "asmt_demo_comp_a2" as AssessmentId,
+      courseId: cComp,
+      title: "Assignment 2: SQL Normalization",
+      kind: "Assignment",
+      due: dueAt(-10),
+      weight: 10,
+      categoryId: catAssign,
+      score: 74,
+      displayedGrade: "74%",
+      state: "graded",
+      sourceIds: [sCompOutline],
+    },
+    {
+      id: aCompA3,
+      courseId: cComp,
+      title: "Assignment 3: Query Optimization & Indexing",
+      kind: "Assignment",
+      due: dueAt(1),
+      weight: 10,
+      categoryId: catAssign,
+      score: null,
+      state: "upcoming",
+      notes: "Announcement proposes moving due date +3 days (pending your approval in Inbox).",
+      sourceIds: [sCompOutline, sCompAnn],
+    },
+    {
+      id: "asmt_demo_comp_a4" as AssessmentId,
+      courseId: cComp,
+      title: "Assignment 4: Transactions & Locking",
+      kind: "Assignment",
+      due: dueAt(14),
+      weight: 10,
+      categoryId: catAssign,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sCompOutline],
+    },
+    {
+      id: "asmt_demo_comp_mid" as AssessmentId,
+      courseId: cComp,
+      title: "Midterm Exam",
+      kind: "Exam",
+      due: dueAt(-5, 14, 30),
+      weight: 20,
+      categoryId: catMid,
+      score: 84,
+      displayedGrade: "84%",
+      state: "graded",
+      sourceIds: [sCompOutline],
+    },
+    {
+      id: "asmt_demo_comp_proj" as AssessmentId,
+      courseId: cComp,
+      title: "Final Project: Schema & Query Engine",
+      kind: "Project",
+      due: dueAt(24),
+      weight: 20,
+      categoryId: catProj,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sCompOutline],
+    },
+    {
+      id: "asmt_demo_comp_final" as AssessmentId,
+      courseId: cComp,
+      title: "Final Exam",
+      kind: "Exam",
+      due: dueAt(35, 9, 0),
+      weight: 30,
+      categoryId: catFinal,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sCompOutline],
+    },
+
+    // SYSC 2310 (flat weighted)
+    {
+      id: "asmt_demo_sysc_lab3" as AssessmentId,
+      courseId: cSysc,
+      title: "Lab 3: Combinational Decoders",
+      kind: "Lab",
+      due: dueAt(-7, 17, 0),
+      weight: 10,
+      score: 95,
+      displayedGrade: "19 / 20",
+      state: "graded",
+      sourceIds: [],
+    },
+    {
+      id: "asmt_demo_sysc_lab4" as AssessmentId,
+      courseId: cSysc,
+      title: "Lab 4: Finite State Machines",
+      kind: "Lab",
+      due: dueAt(0, 17, 30),
+      weight: 10,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sSyscAnn],
+    },
+    {
+      id: aSyscM1,
+      courseId: cSysc,
+      title: "Midterm 1",
+      kind: "Exam",
+      due: dueAt(5, 11, 30),
+      weight: 15,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sSyscAnn],
+    },
+    {
+      id: "asmt_demo_sysc_final" as AssessmentId,
+      courseId: cSysc,
+      title: "Final Exam",
+      kind: "Exam",
+      due: dueAt(38, 14, 0),
+      weight: 65,
+      score: null,
+      state: "upcoming",
+      sourceIds: [],
+    },
+
+    // STAT 2507
+    {
+      id: "asmt_demo_stat_a1" as AssessmentId,
+      courseId: cStat,
+      title: "Assignment 1: Probability & Distributions",
+      kind: "Assignment",
+      due: dueAt(-12),
+      weight: 15,
+      score: 88,
+      displayedGrade: "88%",
+      state: "graded",
+      sourceIds: [sStatOutline],
+    },
+    {
+      id: "asmt_demo_stat_q5" as AssessmentId,
+      courseId: cStat,
+      title: "Quiz 5: Normal Approximation",
+      kind: "Quiz",
+      due: dueAt(2, 23, 59),
+      weight: 20,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sStatOutline],
+    },
+    {
+      id: "asmt_demo_stat_mid" as AssessmentId,
+      courseId: cStat,
+      title: "Midterm Exam",
+      kind: "Exam",
+      due: dueAt(8, 18, 0),
+      weight: 20,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sStatOutline],
+    },
+    {
+      id: "asmt_demo_stat_a2" as AssessmentId,
+      courseId: cStat,
+      title: "Assignment 2: Hypothesis Testing",
+      kind: "Assignment",
+      due: dueAt(19),
+      weight: 15,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sStatOutline],
+    },
+    {
+      id: "asmt_demo_stat_final" as AssessmentId,
+      courseId: cStat,
+      title: "Final Exam",
+      kind: "Exam",
+      due: dueAt(36, 9, 0),
+      weight: 30,
+      score: null,
+      state: "upcoming",
+      sourceIds: [sStatOutline],
+    },
+
+    // PHIL 2001
+    {
+      id: "asmt_demo_phil_pset2" as AssessmentId,
+      courseId: cPhil,
+      title: "Problem Set 2: Natural Deduction",
+      kind: "Assignment",
+      due: dueAt(3, 17, 0),
+      weight: 25,
+      score: null,
+      state: "upcoming",
+      sourceIds: [],
+    },
+    {
+      id: "asmt_demo_phil_mid" as AssessmentId,
+      courseId: cPhil,
+      title: "In-Class Test",
+      kind: "Exam",
+      due: dueAt(-3, 13, 0),
+      weight: 35,
+      score: 91,
+      displayedGrade: "91%",
+      state: "graded",
+      sourceIds: [],
+    },
+    {
+      id: "asmt_demo_phil_final" as AssessmentId,
+      courseId: cPhil,
+      title: "Final Exam",
+      kind: "Exam",
+      due: dueAt(40, 14, 0),
+      weight: 40,
+      score: null,
+      state: "upcoming",
+      sourceIds: [],
+    },
+  ];
+
+  const meetings: ClassMeeting[] = [
+    { id: "mtg_1" as MeetingId, courseId: cComp, kind: "Lecture", day: "Mon", startTime: "10:05", endTime: "11:25", location: "Southam Hall 306" },
+    { id: "mtg_2" as MeetingId, courseId: cComp, kind: "Lecture", day: "Wed", startTime: "10:05", endTime: "11:25", location: "Southam Hall 306" },
+    { id: "mtg_3" as MeetingId, courseId: cSysc, kind: "Lecture", day: "Tue", startTime: "11:35", endTime: "12:55", location: "Mackenzie 3275" },
+    { id: "mtg_4" as MeetingId, courseId: cSysc, kind: "Lecture", day: "Thu", startTime: "11:35", endTime: "12:55", location: "Mackenzie 3275" },
+    { id: "mtg_5" as MeetingId, courseId: cSysc, kind: "Lab", day: "Fri", startTime: "14:35", endTime: "17:25", location: "Mackenzie 4377" },
+    { id: "mtg_6" as MeetingId, courseId: cStat, kind: "Lecture", day: "Mon", startTime: "13:05", endTime: "14:25", location: "Tory 360" },
+    { id: "mtg_7" as MeetingId, courseId: cStat, kind: "Lecture", day: "Wed", startTime: "13:05", endTime: "14:25", location: "Tory 360" },
+    { id: "mtg_8" as MeetingId, courseId: cStat, kind: "Tutorial", day: "Fri", startTime: "10:35", endTime: "11:25", location: "Herzberg 4351" },
+    { id: "mtg_9" as MeetingId, courseId: cPhil, kind: "Lecture", day: "Tue", startTime: "14:35", endTime: "15:55", location: "Paterson Hall 303" },
+    { id: "mtg_10" as MeetingId, courseId: cPhil, kind: "Lecture", day: "Thu", startTime: "14:35", endTime: "15:55", location: "Paterson Hall 303" },
+  ];
+
+  const tasks: Task[] = [
+    {
+      id: "task_demo_1" as TaskId,
+      title: "Finish pre-lab truth table for SYSC 2310 Lab 4",
+      courseId: cSysc,
+      assessmentId: "asmt_demo_sysc_lab4" as AssessmentId,
+      due: dueAt(0, 16, 0),
+      done: false,
+      createdAt: isoNow,
+    },
+    {
+      id: "task_demo_2" as TaskId,
+      title: "Run EXPLAIN ANALYZE screenshots for COMP 3005 Assignment 3",
+      courseId: cComp,
+      assessmentId: aCompA3,
+      due: dueAt(2, 18, 0),
+      done: false,
+      createdAt: isoNow,
+    },
+    {
+      id: "task_demo_3" as TaskId,
+      title: "Review z-table formula sheet before STAT 2507 Quiz 5",
+      courseId: cStat,
+      assessmentId: "asmt_demo_stat_q5" as AssessmentId,
+      due: dueAt(2, 20, 0),
+      done: false,
+      createdAt: isoNow,
+    },
+  ];
+
+  const newA3Due = dueAt(4);
+  const changes: Change[] = [
+    {
+      id: "chg_demo_comp_a3_due" as ChangeId,
+      courseId: cComp,
+      entityType: "assessment",
+      entityId: aCompA3,
+      entityTitle: "Assignment 3: Query Optimization & Indexing",
+      field: "due",
+      oldValue: dueAt(1),
+      newValue: newA3Due,
+      oldDisplay: `${addCalendarDays(today, 1)} · 11:59 PM`,
+      newDisplay: `${newA3Due.date} · 11:59 PM`,
+      reason: "Prof. Vance extended the deadline in a Brightspace announcement due to PostgreSQL lab cluster maintenance.",
+      proposedBy: "brightspace_sync",
+      sourceIds: [sCompAnn],
+      status: "pending",
+      createdAt: isoNow,
+    },
+    {
+      id: "chg_demo_sysc_m1_weight" as ChangeId,
+      courseId: cSysc,
+      entityType: "assessment",
+      entityId: aSyscM1,
+      entityTitle: "Midterm 1",
+      field: "weight",
+      oldValue: 15,
+      newValue: 20,
+      oldDisplay: "15%",
+      newDisplay: "20%",
+      reason: "SYSC 2310 announcement adjusted Midterm 1 from 15% to 20% after Quiz 4 was removed.",
+      proposedBy: "brightspace_sync",
+      sourceIds: [sSyscAnn],
+      status: "pending",
+      createdAt: isoNow,
+    },
+  ];
+
+  return {
+    revision: 1,
+    origin: "demo",
+    universityId: "carleton",
+    termLabel: "Fall 2026 (Demo)",
+    courses,
+    assessments,
+    meetings,
+    tasks,
+    changes,
+    sources,
+    connections: [
+      {
+        provider: "brightspace",
+        universityId: "carleton",
+        state: "disconnected",
+        courseCount: 0,
+      },
+    ],
+  };
+}
