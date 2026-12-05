@@ -1,0 +1,55 @@
+# Adding Your University to Hayzen
+
+Hayzen is designed so any student from any university can add first-class support for their school — often in **under 40 lines of TypeScript** — because most universities run on a small set of shared platforms:
+
+| Layer | Supported Reusable Drivers | Examples |
+| --- | --- | --- |
+| **LMS** (courses, live grades, assignments, quizzes, syllabi) | `brightspace_d2l` *(Canvas & Moodle drivers welcome!)* | Carleton, uOttawa, Waterloo, McGill, TMU, Queen's |
+| **SIS** (weekly timetable, rooms, official grades, CGPA, holds, exams) | `ellucian_banner_ssb` | Carleton Central, McGill Minerva, Dalhousie, MUN, hundreds of Banner schools |
+| **Degree Audit** (remaining graduation requirements, major CGPA) | `uachieve_audit` | Carleton myAudit, uOttawa, dozens of uAchieve schools |
+
+## How Single-SSO Works
+When your university uses one shared Identity Provider (Microsoft Entra, ADFS, Shibboleth, CAS), Hayzen stores cookies in one isolated Electron partition per school. Signing in **once** automatically authenticates your LMS, SIS, and Degree Audit with zero passwords stored in Hayzen and zero IT admin registration required.
+
+## Step-by-Step: Add Your School
+
+1. Open [packages/core/src/universities.ts](packages/core/src/universities.ts).
+2. Add an entry to `BUILTIN_UNIVERSITIES` with your school's slug (e.g. `mcgill`, `waterloo`, `dalhousie`):
+
+```ts
+mcgill: {
+  id: "mcgill",
+  name: "McGill University",
+  shortName: "McGill",
+  domain: "mcgill.ca",
+  brightspaceOrigin: "https://mycourses2.mcgill.ca",
+  portalName: "Minerva",
+  portalUrl: "https://horizon.mcgill.ca/",
+  gpaMaximum: 4.0,
+  courseExample: "COMP 251",
+  ssoIdpHost: "login.microsoftonline.com",
+  letterGrades: [
+    ["A", 85], ["A-", 80], ["B+", 75], ["B", 70],
+    ["B-", 65], ["C+", 60], ["C", 55], ["D", 50],
+  ],
+  gradePoints: { A: 4.0, "A-": 3.7, "B+": 3.3, B: 3.0, "B-": 2.7, "C+": 2.3, C: 2.0, D: 1.0, F: 0 },
+  lms: {
+    driver: "brightspace_d2l",
+    origin: "https://mycourses2.mcgill.ca",
+  },
+  sis: {
+    driver: "ellucian_banner_ssb",
+    origin: "https://horizon.mcgill.ca",
+    ssoEntryUrl: "https://horizon.mcgill.ca/pban1/twbkwbis.P_WWWLogin",
+    basePath: "/pban1",
+  },
+},
+```
+
+3. Run tests and typecheck:
+   ```bash
+   pnpm typecheck
+   pnpm test
+   ```
+4. **Never commit personal student data** (student IDs, real grades, names, cookies, or tokens). If you add a custom parser (e.g. for your school's exam schedule page), write unit tests using anonymized fixture HTML in `packages/core/src/`.
+5. Open a Pull Request!
