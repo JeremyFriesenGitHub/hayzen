@@ -52,18 +52,10 @@ const SHAPE: Record<string, string> = {
 
 const SPRING = { type: "spring" as const, stiffness: 280, damping: 24 };
 
-// ── Rotation table — gives each card a unique hand-placed feel ────────────────
-// Index 0 = back of stack (lowest z), higher index = front
+// ── Rotation table — gives each card a unique hand-placed feel at rest ─────────
+// Index 0 = back of stack (lowest z), higher index = front.
+// When opened, the cards lay out in a straight, level row (no arc, no tilt).
 const REST_ROT = [-14, -7, -2, 5, 11, -9, 3, -5] as const;
-const HOVER_ROT = [-8, -4, -1, 2, 6, -6, 2, -3] as const;
-
-// ── Arc Y-offset in the spread state (outer cards drop, center stays high) ────
-function arcY(i: number, total: number): number {
-  if (total <= 1) return 0;
-  const mid = (total - 1) / 2;
-  const t = (i - mid) / mid; // -1 … 0 … +1
-  return t * t * (CFG.md.px * 0.22); // parabola: 0 at centre, ~9px at edges
-}
 
 // ── Component ─────────────────────────────────────────────────────────────────
 export function ImagesBadge({
@@ -136,7 +128,7 @@ export function ImagesBadge({
       {/* ── Image strip ──────────────────────────────────────── */}
       <motion.div
         className="relative shrink-0"
-        style={{ height: px + 12 }} // extra height for arc + rotation overflow
+        style={{ height: px + 12 }} // headroom for the resting tilt
         animate={{
           width: reduced ? collapsedW : hovered ? spreadW : collapsedW,
         }}
@@ -147,12 +139,8 @@ export function ImagesBadge({
           const isOverflow = slot === null;
 
           const tx = hovered ? spreadX(i) : collapsedX(i);
-          const ty = hovered ? arcY(i, total) : 0;
-          const rotate = reduced
-            ? 0
-            : hovered
-              ? (HOVER_ROT[i] ?? 0)
-              : (REST_ROT[i] ?? 0);
+          const ty = 0;
+          const rotate = reduced || hovered ? 0 : (REST_ROT[i] ?? 0);
           const opacity = isHidden ? (hovered ? 1 : 0) : 1;
           const scale = isHidden ? (hovered ? 1 : 0.6) : 1;
           // Front-most card has highest z when collapsed; all equal when spread
@@ -162,7 +150,7 @@ export function ImagesBadge({
             <motion.div
               key={i}
               className={cn(
-                "absolute top-0 left-0 flex shrink-0 items-center justify-center",
+                "absolute top-1.5 left-0 flex shrink-0 items-center justify-center", // centred in the strip's 12px rotation headroom
                 !isOverflow && "overflow-hidden",
                 SHAPE[isOverflow ? "circle" : shape],
                 "border-2 border-background dark:border-zinc-900",
