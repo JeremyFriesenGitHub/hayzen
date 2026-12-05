@@ -134,7 +134,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
     minHeight: 580,
     show: false,
     title: "Hayzen",
-    backgroundColor: "#f6f2e9",
+    backgroundColor: "#0c0c0e",
     ...(icon ? { icon } : {}),
     webPreferences: {
       preload: join(currentDir, "preload.cjs"),

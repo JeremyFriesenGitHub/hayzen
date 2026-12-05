@@ -1,7 +1,7 @@
 import { app, BrowserWindow, session, type Session } from "electron";
 import type { UniversityId } from "@hayzen/contracts";
-import { isBrightspaceHomeUrl, UNIVERSITIES } from "@hayzen/core";
-import type { BrightspaceBridge, BrightspaceFetchResult } from "@hayzen/server";
+import { getUniversity, isBrightspaceHomeUrl } from "@hayzen/core";
+import type { BrightspaceBridge, BrightspaceFetchResult, PortalFetchOptions, PortalFetchResult } from "@hayzen/server";
 
 const PARTITION_PREFIX = "persist:hayzen-brightspace-";
 
@@ -150,7 +150,8 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     }
 
     const bsSession = getPersistentSession(universityId);
-    const origin = UNIVERSITIES[universityId].brightspaceOrigin;
+    const uni = getUniversity(universityId);
+    const origin = uni.brightspaceOrigin;
     const win = new BrowserWindow({
       width: 1024,
       height: 700,
@@ -170,6 +171,37 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       await win.loadURL(`${origin}/d2l/home`);
     } catch {
       // Redirects or aborted subresources can throw on loadURL; check final URL below
+    }
+
+    if (win.isDestroyed()) return { win: null, redirectedToSso: false };
+    // If Brightspace landed on /d2l/login while university SSO (e.g. cufed.carleton.ca) is still valid,
+    // click the university SSO button automatically to complete silent SAML login.
+    const landed = win.webContents.getURL();
+    if (!isBrightspaceHomeUrl(landed, universityId) && uni.lms?.ssoButtonPattern && /\/d2l\/login/i.test(landed)) {
+      const pattern = uni.lms.ssoButtonPattern;
+      const clicked = await win.webContents
+        .executeJavaScript(
+          `(() => {
+            const btn = Array.from(document.querySelectorAll('button, a')).find(el => new RegExp(${JSON.stringify(pattern)}, 'i').test(el.textContent || ''));
+            if (btn) { btn.click(); return true; }
+            return false;
+          })()`,
+          true,
+        )
+        .catch(() => false);
+      if (clicked) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 10_000);
+          const onNav = () => {
+            if (!win.isDestroyed() && isBrightspaceHomeUrl(win.webContents.getURL(), universityId)) {
+              clearTimeout(t);
+              resolve();
+            }
+          };
+          win.webContents.on("did-finish-load", onNav);
+          win.webContents.on("did-navigate", onNav);
+        });
+      }
     }
 
     if (win.isDestroyed()) return { win: null, redirectedToSso: false };
@@ -239,17 +271,18 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     }
 
     const bsSession = getPersistentSession(universityId);
-    const origin = UNIVERSITIES[universityId].brightspaceOrigin;
+    const uni = getUniversity(universityId);
+    const origin = uni.brightspaceOrigin;
     const parent = getParentWindow();
 
     await new Promise<void>((resolve) => {
       const win = new BrowserWindow({
         width: 1040,
         height: 760,
-        title: `Sign in to ${UNIVERSITIES[universityId].shortName} Brightspace — Hayzen`,
+        title: `Sign in to ${uni.shortName} — Hayzen`,
         ...(parent ? { parent } : {}),
         autoHideMenuBar: true,
-        backgroundColor: "#f6f2e9",
+        backgroundColor: "#0c0c0e",
         webPreferences: {
           session: bsSession,
           contextIsolation: true,
@@ -314,12 +347,150 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     });
   };
 
+  const fetchPortalPage = async (
+    universityId: UniversityId,
+    opts: PortalFetchOptions,
+    signal?: AbortSignal,
+  ): Promise<PortalFetchResult> => {
+    if (signal?.aborted) {
+      return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
+    }
+    clearTimeout(syncIdleTimer);
+    const bsSession = getPersistentSession(universityId);
+
+    const sameOriginReady =
+      syncWindow &&
+      !syncWindow.isDestroyed() &&
+      syncUniversityId === universityId &&
+      !opts.clearOriginCookiesBeforeEntry &&
+      (() => {
+        try {
+          return new URL(syncWindow.webContents.getURL()).origin === opts.expectedOrigin;
+        } catch {
+          return false;
+        }
+      })();
+
+    if (!sameOriginReady) {
+      if (opts.clearOriginCookiesBeforeEntry) {
+        // Clear ONLY cookies on expectedOrigin (e.g. stale Banner SESSID on central.carleton.ca)
+        // while keeping the shared SSO IdP session (e.g. cufed.carleton.ca) completely intact!
+        try {
+          const cookies = await bsSession.cookies.get({ url: opts.expectedOrigin });
+          for (const c of cookies) {
+            await bsSession.cookies.remove(opts.expectedOrigin, c.name).catch(() => undefined);
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      if (!syncWindow || syncWindow.isDestroyed() || syncUniversityId !== universityId) {
+        destroySyncWindow();
+        syncWindow = new BrowserWindow({
+          width: 1024,
+          height: 700,
+          show: false,
+          webPreferences: {
+            session: bsSession,
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+            backgroundThrottling: false,
+          },
+        });
+        syncUniversityId = universityId;
+      }
+
+      const win = syncWindow;
+      // Wait until the SSO redirect chain settles on expectedOrigin (or lands on a login prompt).
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (!win.isDestroyed()) {
+            win.webContents.removeListener("did-finish-load", onLoad);
+          }
+          resolve();
+        };
+        const timer = setTimeout(finish, 14_000);
+        const onLoad = () => {
+          if (win.isDestroyed()) return finish();
+          const cur = win.webContents.getURL();
+          try {
+            const u = new URL(cur);
+            if (u.origin === opts.expectedOrigin && !/saml\/login/i.test(u.pathname)) {
+              finish();
+            } else if (/adfs\/ls|microsoftonline|duosecurity|\/login/i.test(cur)) {
+              // Give ADFS auto-POST 1.5s to complete if cookies exist; otherwise settle as SSO prompt.
+              setTimeout(() => {
+                if (win.isDestroyed()) return finish();
+                const after = win.webContents.getURL();
+                if (/adfs\/ls|microsoftonline|duosecurity/i.test(after)) finish();
+              }, 1800);
+            }
+          } catch {
+            // Wait for redirect
+          }
+        };
+        win.webContents.on("did-finish-load", onLoad);
+        win.loadURL(opts.entryUrl).catch(() => undefined);
+      });
+
+      if (!syncWindow || syncWindow.isDestroyed()) {
+        return { status: 0, html: "", finalUrl: "", redirectedToSso: true };
+      }
+      const landedUrl = syncWindow.webContents.getURL();
+      let landedOrigin = "";
+      try {
+        landedOrigin = new URL(landedUrl).origin;
+      } catch {
+        landedOrigin = "";
+      }
+      if (landedOrigin !== opts.expectedOrigin) {
+        return { status: 401, html: "", finalUrl: landedUrl, redirectedToSso: true };
+      }
+    }
+
+    syncIdleTimer = setTimeout(destroySyncWindow, 20_000);
+    const method = opts.method ?? "GET";
+    const bodyExpr = opts.body !== undefined ? JSON.stringify(opts.body) : "undefined";
+    const headersObj =
+      method === "POST"
+        ? { "content-type": "application/x-www-form-urlencoded", accept: "text/html,*/*" }
+        : { accept: "text/html,*/*" };
+
+    const script = `(async () => {
+      try {
+        const init = {
+          method: ${JSON.stringify(method)},
+          credentials: "include",
+          headers: ${JSON.stringify(headersObj)},
+        };
+        const b = ${bodyExpr};
+        if (b !== undefined) init.body = b;
+        const r = await fetch(${JSON.stringify(opts.path)}, init);
+        const html = await r.text();
+        const finalUrl = r.url || location.href;
+        const redirectedToSso = /adfs\\/ls|microsoftonline|duosecurity|twbkwbis\\.p_idm_logout|wsignout1\\.0/i.test(finalUrl + "\\n" + html.slice(0, 1200));
+        return { status: r.status, html, finalUrl, redirectedToSso };
+      } catch (e) {
+        return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
+      }
+    })()`;
+
+    return (await syncWindow!.webContents.executeJavaScript(script, true)) as PortalFetchResult;
+  };
+
   return {
     openSignInWindow,
     checkSession,
     beginSync,
     endSync,
     fetchJson,
+    fetchPortalPage,
     clearSession,
   };
 }
