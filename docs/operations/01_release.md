@@ -9,22 +9,30 @@
 
 Before cutting a release or tagging `main`:
 
-1. **Full workspace check:**
+1. **Full workspace check & desktop bundle sync:**
    ```bash
    pnpm typecheck
    pnpm test
+   pnpm --filter @hayzen/desktop build
    pnpm build
    ```
-2. **Real Electron smoke & memory check:**
+   Confirm `apps/desktop/dist-electron/{main,preload,sqlite-worker,ai-service}.cjs` builds cleanly whenever `apps/server`, `apps/desktop`, or `packages/*` changed.
+2. **Startup & memory budget profile:**
+   ```bash
+   node scripts/profile-memory.mjs
+   ```
+   Verify compiled bundle sizes, SQLite worker cold-start latency, and host RSS/heap usage against a temporary directory (never a live student `hayzen-data/` directory).
+3. **Real Electron smoke & memory check:**
    ```bash
    HAYZEN_BENCHMARK_EXIT=1 pnpm --filter @hayzen/desktop start
    ```
    Confirm exit code `0`, `0` renderer console errors, `totalProcessCount <= 4`, and `readyToShowMs < 1000`.
-3. **Security boundary sanity check:**
+4. **Security boundary sanity check:**
    - Confirm `/rpc` rejects missing tokens and untrusted `Origin` headers (covered by `apps/server/src/server.test.ts`).
    - Confirm `/mcp` is disabled by default (`403`).
+   - Confirm the desktop server binds loopback (`127.0.0.1`) by default unless `HAYZEN_ALLOW_LAN=1` or `lan-pairing.enabled` is present, and paired tablet tokens stay restricted to the study-surface RPC allowlist.
    - Confirm no secrets or student PII exist anywhere in git history (`git log --stat`).
-4. **Third-party notices:**
+5. **Third-party notices:**
    - Verify [`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md) accurately credits MIT upstream inspirations and runtime dependencies without using third-party trademarks or branding.
 
 ## Triaging Community University PRs

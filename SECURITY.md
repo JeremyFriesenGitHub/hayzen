@@ -6,29 +6,30 @@ The rest of this file defines Hayzen's trust boundaries for maintainers, contrib
 
 ## Trust model in one paragraph
 
-Hayzen is a local-first Electron desktop application running as the student's OS user. All academic data lives locally in SQLite (`hayzen.db` / `demo.db` / `config.db`) and never touches a Hayzen cloud backend. Secrets (API keys, OAuth tokens) are encrypted via OS `safeStorage` (DPAPI on Windows, Keychain on macOS, Secret Service on Linux) and stay exclusively in the main/server process. University portals are accessed through an isolated persistent Electron partition (`persist:hayzen-brightspace-<universityId>`) with zero university passwords stored by Hayzen.
+Hayzen is a local-first Electron desktop application running as the student's OS user. All academic data lives locally in SQLite (`hayzen.db` / `demo.db` / `config.db`) and never touches a Hayzen cloud backend. The local RPC/HTTP server binds exclusively to loopback (`127.0.0.1`) by default and only binds LAN (`0.0.0.0`) for `/ipad` pairing when the student explicitly opts in (`HAYZEN_ALLOW_LAN=1` or `lan-pairing.enabled` in `hayzen-data/`). Secrets (API keys, OAuth tokens) are encrypted via OS `safeStorage` (DPAPI on Windows, Keychain on macOS, Secret Service on Linux) and stay exclusively in the main/server process. University portals are accessed through an isolated persistent Electron partition (`persist:hayzen-brightspace-<universityId>`) with zero university passwords stored by Hayzen; session-status checks (`hasSessionCookies`) inspect the partition's cookie jar in the main process with zero windows spawned and return only a boolean, never reading or exposing raw cookies to the renderer or LLM.
 
 ## Principals
 
 | Principal | How it connects | What it may do |
 | --- | --- | --- |
 | Desktop renderer (`app://hayzen`) | Loopback WebSocket (`127.0.0.1`) with per-launch 256-bit token + `Origin` check | Call typed RPC methods in `RPC_METHODS`. Never receives raw API keys, OAuth tokens, or university cookies. |
-| Arbitrary local web page / browser tab | Network to `127.0.0.1` | Rejected on `/rpc` (missing launch token and disallowed `Origin`). Rejected on `/mcp` unless enabled and presenting the MCP bearer token. |
+| Arbitrary local web page / browser tab | Network to `127.0.0.1` | Rejected on `/rpc` (missing launch token and disallowed `Origin`). Rejected on `/mcp` unless enabled and presenting the MCP bearer token. Rejected on pairing/device routes by `Origin` and auth checks. |
 | External MCP client (e.g. Claude Desktop) | Opt-in HTTP `/mcp` with bearer token | Read-only tools declared with `readOnly: true` in `HAYZEN_TOOLS`. Disabled by default (`403`). Cannot call write RPCs or read secrets. |
-| Paired tablet / iPad companion (`/ipad` PWA or native client) | Opt-in LAN/Tailscale pairing via 5-minute single-use QR grant (`POST /pair/grant` → `POST /pair/redeem`), authenticated with a device token stored only as SHA-256 hash (`paired-devices.json`, `0o600`) | Scoped RPC allowlist only: `server.hello`, semester read/subscribe, `materials.*`, `annotations.*`, `flashcards.*`, byte-range `GET /files/:sha256`, and Follow-Me `/cursors`. Blocked (`Unauthorized`) from `data.wipeAll`, `mcp.revealConfig`, `settings.*`, and `ai.*`. Revoking immediately closes open sockets (`4401`). |
+| Paired tablet / iPad companion (`/ipad` PWA or native client) | Loopback-only by default; binds LAN (`0.0.0.0`) only when explicitly opted in (`HAYZEN_ALLOW_LAN=1` or `lan-pairing.enabled`). Paired via desktop-minted 5-minute single-use QR grant (`POST /pair/grant` → `POST /pair/redeem`), authenticated with a device token stored only as SHA-256 hash (`paired-devices.json`, `0o600`, `timingSafeEqual`) | Scoped study-surface allowlist only: `server.hello`, read-only semester (`semester.get`, `semester.subscribe`), `materials.*`, `annotations.*`, `flashcards.*`, byte-range `GET /files/:sha256`, and Follow-Me `/cursors`. Blocked (`Unauthorized`) from AI keys/providers (`ai.*`), university cookies/sync (`university.*`, `brightspace.*`), grade/academic mutations (`change.*`), `settings.*`, `mcp.*`, and `data.*` (wipe/export). Revoking (`DELETE /devices/:id`) immediately closes open sockets (`4401`). |
 | AI model / provider output | Tool calls & streamed text | Can call declared tools in `HAYZEN_TOOLS`. Cannot mutate academic records directly; edits must go through `propose_change` into the student's Inbox. Citations `[S:id]` are server-verified against tool results from that turn. |
-| University portal HTML (Brightspace, Banner, uAchieve) | Fetched inside isolated partition `BrowserWindow` | Untrusted remote content. Parsed as data only; never injected as raw HTML into the Hayzen renderer or given Node/Electron IPC access (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`). |
+| University portal HTML (Brightspace, Banner, uAchieve) | Fetched inside isolated partition `BrowserWindow` (session presence checked via main-process `hasSessionCookies` without opening a window) | Untrusted remote content. Parsed as data only; never injected as raw HTML into the Hayzen renderer or given Node/Electron IPC access (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`). Raw cookies are never returned to the renderer or LLM. |
 | Demo data (`demo.db`) | Separate SQLite file | Strictly isolated from real student records (`hayzen.db`). Clearing demo data deletes `demo.db` without touching `hayzen.db`. |
 
 ## What constitutes a real vulnerability
 
-1. **Loopback RPC auth or Origin bypass.** Any request reaching `/rpc` without the per-launch token or from an unauthorized `Origin`.
-2. **MCP privilege escalation.** Reaching `/mcp` while disabled, without its bearer token, or invoking a write operation through MCP.
-3. **Credential or token exposure.** API keys, ChatGPT OAuth tokens, refresh tokens, PKCE verifiers, MCP tokens, or university session cookies leaking to the renderer, LLM context, error messages, logs, or `data.export`.
-4. **Renderer XSS or preload/IPC escape.** Untrusted Brightspace/Banner/AI content executing script in `app://hayzen` or reaching Node/Electron APIs outside `preload.ts`.
-5. **AI direct-mutation bypass.** An AI tool or prompt injection mutating courses, assessments, grades, or settings without explicit student approval in the Inbox.
-6. **Cross-origin cookie leakage or SSRF.** University portal fetches sending session cookies to arbitrary third-party hosts, or following unintended logout/external redirects.
-7. **OS-keychain bypass on desktop.** Storing API keys or OAuth tokens in plaintext when `safeStorage.isEncryptionAvailable()` is true.
+1. **Loopback RPC auth or Origin bypass.** Any request reaching `/rpc` without the per-launch token (or a valid paired device token for allowlisted study methods) or from an unauthorized `Origin`.
+2. **Paired-device privilege escalation or unopted LAN exposure.** Binding to `0.0.0.0` without explicit opt-in (`HAYZEN_ALLOW_LAN=1` or `lan-pairing.enabled`), redeeming an expired or already-used QR pairing grant, a paired device accessing AI keys, university cookies/sync, settings, MCP config, wipe/export, or grade mutations, or a revoked device staying connected after `DELETE /devices/:id`.
+3. **MCP privilege escalation.** Reaching `/mcp` while disabled, without its bearer token, or invoking a write operation through MCP.
+4. **Credential, token, or cookie exposure.** API keys, ChatGPT OAuth tokens, refresh tokens, PKCE verifiers, MCP tokens, paired device tokens, or university session cookies leaking to the renderer, LLM context, error messages, logs, or `data.export`.
+5. **Renderer XSS or preload/IPC escape.** Untrusted Brightspace/Banner/AI content executing script in `app://hayzen` or reaching Node/Electron APIs outside `preload.ts`.
+6. **AI direct-mutation bypass.** An AI tool or prompt injection mutating courses, assessments, grades, or settings without explicit student approval in the Inbox.
+7. **Cross-origin cookie leakage or SSRF.** University portal fetches sending session cookies to arbitrary third-party hosts, or following unintended logout/external redirects.
+8. **OS-keychain bypass on desktop.** Storing API keys or OAuth tokens in plaintext when `safeStorage.isEncryptionAvailable()` is true.
 
 ## Intended behavior (not vulnerabilities)
 
@@ -38,11 +39,11 @@ Hayzen is a local-first Electron desktop application running as the student's OS
 
 ## Where enforcement lives
 
-- **App protocol, CSP, window sandbox, external URL allowlist:** [`apps/desktop/src/main.ts`](apps/desktop/src/main.ts)
+- **App protocol, CSP, window sandbox, external URL allowlist, & explicit LAN pairing opt-in (`HAYZEN_ALLOW_LAN=1` / `lan-pairing.enabled`):** [`apps/desktop/src/main.ts`](apps/desktop/src/main.ts)
 - **OS secret encryption:** [`apps/desktop/src/safe-storage.ts`](apps/desktop/src/safe-storage.ts)
-- **Isolated university browser partition & permission deny-list:** [`apps/desktop/src/browser-session.ts`](apps/desktop/src/browser-session.ts)
-- **Loopback WS token & strict Origin validation:** [`apps/server/src/rpc/ws-server.ts`](apps/server/src/rpc/ws-server.ts)
-- **Paired tablet QR grants, SHA-256 device tokens, & Follow-Me presence:** [`apps/server/src/sync/pairing.ts`](apps/server/src/sync/pairing.ts) & [`apps/server/src/sync/ipad-pwa.ts`](apps/server/src/sync/ipad-pwa.ts)
+- **Isolated university browser partition, permission deny-list, & zero-window `hasSessionCookies` check:** [`apps/desktop/src/browser-session.ts`](apps/desktop/src/browser-session.ts)
+- **Loopback WS token, paired-device RPC allowlist, & strict Origin validation:** [`apps/server/src/rpc/ws-server.ts`](apps/server/src/rpc/ws-server.ts)
+- **Paired tablet 5-minute single-use QR grants, SHA-256 `paired-devices.json` (`0o600`), & Follow-Me presence:** [`apps/server/src/sync/pairing.ts`](apps/server/src/sync/pairing.ts) & [`apps/server/src/sync/ipad-pwa.ts`](apps/server/src/sync/ipad-pwa.ts)
 - **Opt-in read-only MCP authentication:** [`apps/server/src/mcp/mcp-http.ts`](apps/server/src/mcp/mcp-http.ts)
 - **Secret redaction, write-only provider reads, & citation verification:** [`apps/server/src/ai/service.ts`](apps/server/src/ai/service.ts)
 - **Read-only tool boundaries & Inbox proposal gating:** [`apps/server/src/tools/registry.ts`](apps/server/src/tools/registry.ts)

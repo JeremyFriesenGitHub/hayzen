@@ -1,19 +1,48 @@
 # Using Hayzen
 
-Hayzen is a free, local-first AI desktop companion for university students. All of your courses, grades, timetable, exam schedule, transcript, and chats stay on your own computer.
+Hayzen is a 100% free, open-source, local-first AI desktop workspace for university students. All of your courses, grades, course materials, flashcards, timetable, exam schedule, transcript, and chats stay on your own computer.
 
-## 1. Connect Your University (One Sign-In)
+## 1. Connect Your University (1-Click Sign in & Sync)
 
 1. Open **Settings → University** (or click the **University** status pill at the bottom of the sidebar) and choose your school.
-2. Click **Sign in** to open your university's official login page (including Duo / MFA). Hayzen never sees or stores your university password.
-3. Click **Sync all**. On single-SSO schools like **Carleton University**, that one login automatically syncs:
-   - **Brightspace** — active courses, assignments, quizzes, live gradebook, announcements, and syllabus excerpts
+2. Click **Sign in & sync** to open your university's official login page (including Duo / MFA) and immediately run a sync once authenticated. Hayzen never sees or stores your university password.
+3. On single-SSO schools like **Carleton University**, that one login automatically syncs:
+   - **Brightspace** — active courses, assignments, quizzes, live gradebook, announcements, course content files, and syllabus excerpts
    - **Carleton Central** — weekly class timetable (buildings, rooms, instructors, CRNs), official exam schedule (including seat rows), official final grades & CGPA, academic standing, and holds
    - **myAudit** — degree audit progress and remaining graduation requirements
 
+**How Hayzen keeps your course list honest and clean:**
+- **Honest session checks:** Hayzen checks whether a live session cookie exists in its isolated browser partition without spawning hidden windows or exposing cookies. If your university SSO expires, Hayzen marks the connection as needing sign-in rather than faking a successful sync.
+- **Automatic Lab / Tutorial merging:** Companion Brightspace shells (such as separate Lab or Tutorial sections) are automatically merged into their parent course so deadlines, files, and grades stay in one place.
+
 Don't see your university yet? Anyone can add a school in under 40 lines — see [CONTRIBUTING-UNIVERSITIES.md](../../CONTRIBUTING-UNIVERSITIES.md) or file a [University integration request](../../.github/ISSUE_TEMPLATE/university_request.yml).
 
-## 2. Choose Any AI Provider (Zero API Key Needed)
+## 2. Study with Side View, Drag-and-Drop Materials & FSRS Flashcards
+
+Hayzen pairs your AI workspace with a resizable **Side View** (`Ctrl+J` / `⌘+J`) so you can read slides, inspect cited evidence, and review flashcards alongside chat:
+
+- **Supported course materials:** Import local **PDF, PPTX, DOCX, and Markdown** files—or open materials synced from Brightspace. Every document is indexed locally with **BM25 full-text search** so both you and your AI can find exact pages in milliseconds.
+- **Universal drag-and-drop:** Drag any supported file from your computer (or a course's files list) onto the Hayzen window or chat composer to import it, open it in the Side View, and attach it directly as an AI context chip.
+- **Semantic highlights & FSRS flashcards:** Highlight key passages while reading in the Side View, turn concepts into **FSRS spaced-repetition flashcards**, and review due cards directly in the Side View without leaving your workspace.
+- **Page-linked citations:** Click `[S:...]` or `[M:...:pN]` pills in any AI reply to jump straight to the exact source or document page in the Side View.
+
+## 3. Pair an iPad over Local Wi-Fi (Zero App Store Needed)
+
+Use your iPad as a fullscreen **Apple Pencil** companion synced live over your local Wi-Fi—no App Store, Mac, or Apple Developer account required.
+
+For security, Hayzen listens on loopback (`127.0.0.1`) only by default. To pair an iPad:
+
+1. **Enable local Wi-Fi pairing** (choose either method, then restart Hayzen):
+   - Launch Hayzen with the environment variable `HAYZEN_ALLOW_LAN=1`, **or**
+   - Create an empty file named `lan-pairing.enabled` inside your `hayzen-data/` folder.
+2. Make sure your laptop and iPad are on the same local Wi-Fi (or Tailscale) network.
+3. On your laptop, open **Settings → iPad & Tablets** (Devices) and click **Generate pairing link** to mint a 5-minute single-use pairing code and QR link.
+4. On your iPad, scan the QR code (or open the `/ipad` link) in **Safari**, then tap **Share → Add to Home Screen** to launch the fullscreen companion.
+5. Annotate lecture slides with **Apple Pencil** and use **Follow-Me** sync to mirror your active page between iPad and laptop in real time.
+
+Paired devices only receive scoped study access (materials, annotations, and flashcards—never AI keys, university cookies, or grade edits). You can revoke any paired device immediately from **Settings → iPad & Tablets**.
+
+## 4. Choose Any AI Provider (Zero API Key Needed)
 
 Open **Settings → AI providers** and pick whichever option you prefer—you can also switch models right inside the chat composer:
 - **Local subscriptions (no API key):** Use your existing **Claude Code (`claude`)**, **Antigravity / Gemini (`agy`)**, or **Codex (`codex`)** CLI login on your laptop.
@@ -21,17 +50,18 @@ Open **Settings → AI providers** and pick whichever option you prefer—you ca
 - **Ollama (100% offline & free):** Run local models on your own machine (`http://127.0.0.1:11434`).
 - **API keys:** Bring your own Anthropic, Google Gemini, OpenAI, OpenRouter, or Groq key (stored encrypted in your OS keychain/DPAPI).
 
-## 3. What You Can Ask Hayzen
+## 5. What You Can Ask Hayzen
 
 - *"What's my exam schedule and where are my seat rows? Build a study plan around my classes."*
 - *"What do I need on the COMP 3005 final to finish with an A?"*
 - *"If I get two A's and two B+'s this term, what happens to my CGPA?"*
 - *"Check my degree audit — what requirements and electives do I still need?"*
+- *"Quiz me from the Lecture 7 PDF I just dropped in and create FSRS flashcards for the topics I miss."*
 - *"Summarize the latest Brightspace announcements and propose any deadline updates to my Inbox."*
 
 Every grade and CGPA number is calculated deterministically by code, every citation `[S:...]` links straight to the archived source, and every proposed edit lands in your **Inbox** for one-click Approve, Dismiss, or Undo.
 
-## 4. Privacy, Export & Wipe
+## 6. Privacy, Export & Wipe
 
 - Everything is stored locally on your computer (`hayzen-data/`).
 - Demo mode runs in a separate `demo.db` file and never touches your real semester.

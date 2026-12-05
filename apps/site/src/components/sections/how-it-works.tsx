@@ -37,11 +37,11 @@ export function HowItWorks() {
           </div>
         </Step>
 
-        <Step n="02" title="Sign in once" body="Use your university's own sign-in page inside Hayzen. Hayzen never sees or stores your password.">
+        <Step n="02" title="Sign in & sync" body="One click opens your university's login page inside Hayzen. Brightspace, SIS, and degree audit sync together—with companion labs and tutorials merged automatically.">
           <ul className="space-y-2.5 text-[13px]">
             {[
               { s: "Brightspace", d: "courses, grades, content", done: true },
-              { s: "Carleton Central", d: "timetable, exams, holds", done: true },
+              { s: "Carleton Central", d: "timetable, exams, CGPA", done: true },
               { s: "myAudit", d: "degree audit", done: false },
             ].map((r) => (
               <li key={r.s} className="flex items-center gap-2.5">
@@ -59,7 +59,7 @@ export function HowItWorks() {
           </ul>
         </Step>
 
-        <Step n="03" title="Ask anything" body="Pick Claude, ChatGPT, Gemini, or a model that runs offline. Every answer cites where it came from.">
+        <Step n="03" title="Study & ask anything" body="Drop PDFs or slides into the Side View, build FSRS flashcards, or ask Claude, ChatGPT, Gemini, or Ollama—every answer cites where it came from.">
           <div className="space-y-2.5 text-[12.5px]">
             <div className="ml-auto w-fit rounded-2xl rounded-br-md bg-white/[0.08] px-3 py-1.5 text-white/85">When can I study for STAT this week?</div>
             <div className="w-fit max-w-[95%] rounded-2xl rounded-bl-md border border-white/10 px-3 py-1.5 leading-relaxed text-white/70">

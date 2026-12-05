@@ -139,9 +139,16 @@ export function AppWindow({ className }: { className?: string }) {
                 <span className="rounded-md border border-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white/50">[S] Course outline p.3</span>
               </div>
             </div>
-            <div className="mt-auto flex items-center gap-2 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[11.5px] text-white/35">
-              Ask about your semester…
-              <ArrowRight className="ml-auto size-3.5" />
+            <div className="mt-auto space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-md border border-highlight/25 bg-highlight/10 px-2 py-0.5 font-mono text-[10px] text-highlight">
+                  <FileText className="size-2.5" /> Lecture 7 · Indexing.pdf
+                </span>
+              </div>
+              <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[11.5px] text-white/35">
+                Ask or drop a PDF…
+                <ArrowRight className="ml-auto size-3.5" />
+              </div>
             </div>
           </div>
         </div>

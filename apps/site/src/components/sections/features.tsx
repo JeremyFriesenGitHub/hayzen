@@ -1,4 +1,4 @@
-import { Check, HardDrive, KeyRound, Layers, PenLine, Plug, RotateCcw, Tablet, X } from "lucide-react";
+import { Check, GraduationCap, HardDrive, KeyRound, Layers, PenLine, Plug, RotateCcw, Tablet, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +37,72 @@ export function Features() {
         <div className="mt-12 grid gap-4 md:grid-cols-6">
           <Tile
             className="md:col-span-4"
+            icon={<GraduationCap className="size-4" />}
+            title="One sign-in, whole semester"
+            body="One click signs in and syncs Brightspace courses, grades, and content alongside Banner SIS timetables, exams, CGPA, and uAchieve degree audits—automatically merging companion Lab and Tutorial shells into their parent course."
+          >
+            <div className="grid gap-2 sm:grid-cols-3">
+              {[
+                { name: "Brightspace", detail: "Courses, grades & files" },
+                { name: "Banner SIS", detail: "Timetable, exams & CGPA" },
+                { name: "uAchieve", detail: "Degree audit progress" },
+              ].map((s) => (
+                <div key={s.name} className="rounded-xl border border-white/[0.07] bg-black/30 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2 text-[12.5px] font-medium text-white/85">
+                    <span className="size-1.5 rounded-full bg-ok" />
+                    {s.name}
+                  </div>
+                  <div className="mt-1 text-[11.5px] text-white/45">{s.detail}</div>
+                </div>
+              ))}
+            </div>
+          </Tile>
+
+          <Tile
+            className="md:col-span-2"
+            icon={<HardDrive className="size-4" />}
+            title="Local-first, 100% free"
+            body="Open source and stored in SQLite on your own disk. Nothing leaves your computer unless you send a question to a cloud AI."
+          >
+            <div className="font-mono text-[11.5px] leading-6 text-white/45">
+              <div>~/hayzen-data/</div>
+              <div className="pl-4 text-white/75">hayzen.db</div>
+              <div className="pl-4">files/</div>
+            </div>
+          </Tile>
+
+          <Tile
+            className="md:col-span-3"
+            icon={<PenLine className="size-4" />}
+            title="Resizable Side View & flashcards"
+            body="Read PDF, PPTX, DOCX, and Markdown materials beside your chat with BM25 full-text search, semantic highlights, FSRS spaced-repetition flashcards, and drag-and-drop into AI context chips."
+          >
+            <div className="flex flex-wrap gap-2 font-mono text-[11px] text-white/60">
+              {["PDF · PPTX · DOCX · MD", "BM25 search", "Semantic highlights", "FSRS flashcards", "Drag into chat"].map((tag) => (
+                <span key={tag} className="rounded-lg border border-white/[0.08] bg-black/30 px-2.5 py-1">
+                  {tag}
+                </span>
+              ))}
+            </div>
+          </Tile>
+
+          <Tile
+            className="md:col-span-3"
+            icon={<Tablet className="size-4" />}
+            title="Zero-App-Store iPad companion"
+            body="Scan a QR code over local Wi-Fi and tap Add to Home Screen in Safari for live Apple Pencil ink and Follow-Me page sync. No App Store, Mac, or Apple Developer account needed."
+          >
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-white/60">
+              <span className="rounded-lg border border-white/[0.08] bg-black/30 px-2.5 py-1 text-highlight">QR pair on Wi-Fi</span>
+              <span className="text-white/25">→</span>
+              <span className="rounded-lg border border-white/[0.08] bg-black/30 px-2.5 py-1">Safari · Add to Home Screen</span>
+              <span className="text-white/25">→</span>
+              <span className="rounded-lg border border-white/[0.08] bg-black/30 px-2.5 py-1 text-ok">Live Apple Pencil sync</span>
+            </div>
+          </Tile>
+
+          <Tile
+            className="md:col-span-4"
             icon={<RotateCcw className="size-4" />}
             title="Nothing changes without your OK"
             body="When an announcement moves a deadline or the AI suggests an edit, it lands in your Inbox as a change. Approve it, dismiss it, or undo it later."
@@ -68,36 +134,9 @@ export function Features() {
 
           <Tile
             className="md:col-span-2"
-            icon={<HardDrive className="size-4" />}
-            title="Local-first"
-            body="Your semester is a SQLite file on your own disk. Nothing leaves it unless you send a question to a cloud AI."
-          >
-            <div className="font-mono text-[11.5px] leading-6 text-white/45">
-              <div>~/hayzen-data/</div>
-              <div className="pl-4 text-white/75">hayzen.db</div>
-              <div className="pl-4">files/</div>
-            </div>
-          </Tile>
-
-          <Tile
-            className="md:col-span-2"
             icon={<KeyRound className="size-4" />}
             title="Secrets stay locked"
             body="API keys and sign-in tokens are encrypted with your operating system's keychain and never shown to the AI."
-          />
-
-          <Tile
-            className="md:col-span-2"
-            icon={<PenLine className="size-4" />}
-            title="Study from your materials"
-            body="Open lecture PDFs next to your chat, highlight them, and turn them into flashcards that are scheduled for review."
-          />
-
-          <Tile
-            className="md:col-span-2"
-            icon={<Tablet className="size-4" />}
-            title="iPad companion"
-            body="Scan a QR code to pair your iPad. Notes you write with an Apple Pencil appear on your laptop. No App Store needed."
           />
 
           <Tile
