@@ -15,6 +15,7 @@ import {
   AssessmentStateSchema,
   ChangeIdSchema,
   ChangeSchema,
+  ConnectionProviderSchema,
   ConnectionSchema,
   CourseColorSchema,
   CourseGradingRulesSchema,
@@ -257,6 +258,7 @@ export const RPC_METHODS = {
     kind: "unary",
     input: z.object({
       universityId: UniversityIdSchema.optional(),
+      platform: ConnectionProviderSchema.optional(),
     }),
     output: ConnectionSchema,
   }),

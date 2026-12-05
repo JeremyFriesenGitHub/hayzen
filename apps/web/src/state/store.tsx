@@ -3,6 +3,7 @@ import type {
   AppSettings,
   AppSettingsPatch,
   ChatThread,
+  Connection,
   RpcInput,
   RpcOutput,
   SemesterView,
@@ -60,6 +61,7 @@ export interface SyncSummary {
   readonly examsSynced: number | null;
   readonly changesProposed: number;
   readonly scope: "university" | "brightspace";
+  readonly connections?: ReadonlyArray<Connection>;
 }
 
 export type SyncOutcome = { readonly ok: true; readonly summary: SyncSummary; readonly at: number } | { readonly ok: false; readonly message: string; readonly at: number };
@@ -297,6 +299,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   const [lastSync, setLastSync] = useState<SyncOutcome | null>(null);
   const syncAll = useCallback(async (): Promise<SyncSummary> => {
     setSyncing(true);
+    setSyncProgress(null);
     try {
       let summary: SyncSummary;
       try {
@@ -307,6 +310,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
           examsSynced: res.examsSynced,
           changesProposed: res.changesProposed,
           scope: "university",
+          connections: res.connections,
         };
       } catch (err) {
         // Older servers don't know `university.syncAll` yet: fall back to Brightspace-only sync.
@@ -322,15 +326,27 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
           examsSynced: null,
           changesProposed: res.changesProposed,
           scope: "brightspace",
+          connections: [res.connection],
         };
       }
-      setLastSync({ ok: true, summary, at: Date.now() });
+      const failed = (summary.connections ?? []).filter((c) => c.state === "error" || c.state === "needs_reauth");
+      const succeeded = (summary.connections ?? []).some((c) => c.state === "connected");
+      if (failed.length > 0 && !succeeded) {
+        setLastSync({
+          ok: false,
+          message: failed[0]?.error ?? "Sign in again to finish syncing.",
+          at: Date.now(),
+        });
+      } else {
+        setLastSync({ ok: true, summary, at: Date.now() });
+      }
       return summary;
     } catch (err) {
       setLastSync({ ok: false, message: errorMessage(err), at: Date.now() });
       throw err;
     } finally {
       setSyncing(false);
+      setSyncProgress(null);
       void refresh();
     }
   }, [transport, refresh]);

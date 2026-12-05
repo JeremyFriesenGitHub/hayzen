@@ -135,8 +135,10 @@ function UniversityBar() {
 
   let line: string;
   if (state === "syncing") line = progress ? `Syncing ${progress}` : "Syncing…";
-  else if (lastSync && !lastSync.ok && now.getTime() - lastSync.at < 120_000) line = "Last sync failed";
-  else if (state === "needs_reauth") line = "Sign-in expired";
+  else if (state === "waiting_for_signin") line = "Waiting for sign-in…";
+  else if (state === "needs_reauth") line = "Sign-in needed";
+  else if (state === "error") line = "Sync problem";
+  else if (lastSync && !lastSync.ok && now.getTime() - lastSync.at < 120_000) line = "Sync incomplete";
   else if (last && state !== "disconnected") line = `Synced ${relativeTime(last, now)}`;
   else line = CONNECTION_WORD[state];
 
