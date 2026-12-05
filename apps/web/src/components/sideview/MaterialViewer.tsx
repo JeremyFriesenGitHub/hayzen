@@ -14,6 +14,7 @@ import {
   ChevronRight,
   CloudDownload,
   FileText,
+  Layers,
   Loader2,
   MessageSquarePlus,
   Paperclip,
@@ -237,6 +238,7 @@ function AnnotationCard({
   focused,
   onFocus,
   onDelete,
+  onMakeCard,
 }: {
   readonly ann: MaterialAnnotation;
   readonly material: CourseMaterial;
@@ -244,6 +246,7 @@ function AnnotationCard({
   readonly focused: boolean;
   readonly onFocus: () => void;
   readonly onDelete: () => void;
+  readonly onMakeCard?: (() => void) | undefined;
 }) {
   const attach = useAttachToAi();
   const now = useNow();
@@ -285,6 +288,20 @@ function AnnotationCard({
           >
             {attached ? <Check className="text-success" /> : <Paperclip />}
           </Button>
+          {onMakeCard && (
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label="Make flashcard"
+              title="Make flashcard"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMakeCard();
+              }}
+            >
+              <Layers />
+            </Button>
+          )}
           <Button
             size="icon-xs"
             variant="ghost-destructive"
@@ -310,6 +327,14 @@ function AnnotationCard({
 // ═════════════════════════════════════════════════════════════════════════════
 // Viewer
 // ═════════════════════════════════════════════════════════════════════════════
+interface CardDraft {
+  readonly front: string;
+  readonly back: string;
+  readonly pageNumber: number;
+  readonly annotationId?: MaterialAnnotation["id"];
+  readonly tag?: AnnotationTag;
+}
+
 interface SelectionDraft {
   readonly text: string;
   readonly rects: ReadonlyArray<NormalizedRect>;
@@ -321,7 +346,7 @@ type PageState = { readonly status: "loading" } | { readonly status: "ready"; re
 
 export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   const { transport, semester, mode } = useHayzen();
-  const { materials, reloadMaterials, fileUrl, setTabPage, onAnnotationOp, annotationEpoch } = useStudy();
+  const { materials, reloadMaterials, fileUrl, setTabPage, onAnnotationOp, annotationEpoch, openFlashcardsTab } = useStudy();
   const attach = useAttachToAi();
   const materialId = tab.materialId;
 
@@ -429,6 +454,8 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   const [selection, setSelection] = useState<SelectionDraft | null>(null);
   const [note, setNote] = useState<{ readonly text: string; readonly tag: AnnotationTag; readonly quote?: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [card, setCard] = useState<CardDraft | null>(null);
+  const [cardSaved, setCardSaved] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [attachedPage, setAttachedPage] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -441,6 +468,11 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
     setSelection(null);
     docScroller.current?.scrollTo({ top: 0 });
   }, [page]);
+  useEffect(() => {
+    if (!cardSaved) return;
+    const t = setTimeout(() => setCardSaved(false), 2600);
+    return () => clearTimeout(t);
+  }, [cardSaved]);
   useEffect(() => {
     if (!attachedPage) return;
     const t = setTimeout(() => setAttachedPage(false), 1400);
@@ -528,6 +560,54 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
     } catch (err) {
       setAnnotations(prev);
       setActionError(errorMessage(err));
+    }
+  };
+
+  /** Opens the inline card editor with sensible defaults: the passage is the answer, the student's note (or a recall prompt) the question. */
+  const draftCard = (source: { readonly text: string; readonly pageNumber: number; readonly comment?: string | undefined; readonly annotation?: MaterialAnnotation | undefined }) => {
+    if (!material) return;
+    const passage = source.text.replace(/\s+/g, " ").trim();
+    const comment = source.comment?.trim();
+    const front = comment && passage ? comment : `What's the key idea on p.${source.pageNumber} of “${material.title}”?`;
+    setNote(null);
+    setSelection(null);
+    window.getSelection()?.removeAllRanges();
+    setCardSaved(false);
+    setCard({
+      front: front.slice(0, 2000),
+      back: (passage || comment || "").slice(0, 4000),
+      pageNumber: source.pageNumber,
+      ...(source.annotation ? { annotationId: source.annotation.id, tag: source.annotation.tag } : {}),
+    });
+  };
+
+  const saveCard = async (draft: CardDraft) => {
+    if (!material) return;
+    const front = draft.front.trim();
+    const back = draft.back.trim();
+    if (!front || !back) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await transport.call("flashcards.create", {
+        cards: [
+          {
+            materialId: material.id,
+            pageNumber: draft.pageNumber,
+            front,
+            back,
+            ...(material.courseId ? { courseId: material.courseId } : {}),
+            ...(draft.annotationId ? { annotationId: draft.annotationId } : {}),
+            ...(draft.tag && draft.tag !== "note" ? { tags: [draft.tag] } : {}),
+          },
+        ],
+      });
+      setCard(null);
+      setCardSaved(true);
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -722,6 +802,15 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
               </button>
               <button
                 type="button"
+                onClick={() => draftCard({ text: selection.text, pageNumber: page })}
+                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Make flashcard"
+                aria-label="Make a flashcard from this selection"
+              >
+                <Layers className="size-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   if (!attach(materialPageContextItem(material, page, course, selection.text))) setActionError("A message can carry up to 12 attachments.");
                   setSelection(null);
@@ -908,6 +997,62 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
             </form>
           )}
 
+          {card && (
+            <form
+              aria-label="New flashcard"
+              className="mx-2.5 mb-2 flex-none space-y-1.5 rounded-lg border border-border bg-card p-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveCard(card);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setCard(null);
+              }}
+            >
+              <p className="flex items-center gap-1.5 text-[0.68rem] font-medium text-muted-foreground">
+                <Layers className="size-3" /> New flashcard · p.{card.pageNumber}
+              </p>
+              <input
+                autoFocus
+                onFocus={(e) => e.currentTarget.select()}
+                value={card.front}
+                maxLength={2000}
+                onChange={(e) => setCard({ ...card, front: e.target.value })}
+                placeholder="Front — the question"
+                aria-label="Flashcard front"
+                className="block w-full rounded-md bg-muted/50 px-2 py-1 text-xs font-medium outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              />
+              <textarea
+                rows={3}
+                value={card.back}
+                maxLength={4000}
+                onChange={(e) => setCard({ ...card, back: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
+                }}
+                placeholder="Back — the answer"
+                aria-label="Flashcard back"
+                className="block w-full resize-none rounded-md bg-muted/50 px-2 py-1 text-xs leading-relaxed outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              />
+              <div className="flex items-center gap-1">
+                <Button type="button" size="xs" variant="ghost-muted" className="ml-auto" onClick={() => setCard(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="xs" disabled={busy || !card.front.trim() || !card.back.trim()}>
+                  {busy ? <Loader2 className="animate-spin" /> : <Layers />} Add card
+                </Button>
+              </div>
+            </form>
+          )}
+          {cardSaved && (
+            <p role="status" className="mx-2.5 mb-2 flex flex-none items-center gap-1.5 rounded-md bg-success/10 px-2 py-1 text-xs text-success">
+              <Check className="size-3.5 shrink-0" /> Flashcard added
+              <button type="button" onClick={() => openFlashcardsTab(material.courseId)} className="ml-auto cursor-pointer font-medium underline-offset-2 hover:underline">
+                Open deck
+              </button>
+            </p>
+          )}
+
           <ul ref={listRef} className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2.5 pb-3">
             {listItems.length === 0 ? (
               <li className="flex items-start gap-2 rounded-lg border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">
@@ -930,6 +1075,11 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
                   focused={focusedId === ann.id}
                   onFocus={() => focusAnnotation(ann.id)}
                   onDelete={() => void remove(ann.id)}
+                  onMakeCard={
+                    ann.quote || ann.comment || ann.ocrText
+                      ? () => draftCard({ text: ann.quote ?? ann.ocrText ?? "", pageNumber: ann.pageNumber, comment: ann.comment, annotation: ann })
+                      : undefined
+                  }
                 />
               ))
             )}

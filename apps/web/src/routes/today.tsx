@@ -1,15 +1,25 @@
-import type { TaskId } from "@hayzen/contracts";
-import { formatClock12h, formatDueLabel, getLocalParts, selectToday, type RankedAssessment } from "@hayzen/core";
+import type { Course, IsoDate, TaskId } from "@hayzen/contracts";
+import {
+  checkExamConflicts,
+  formatClock12h,
+  formatDueLabel,
+  getLocalParts,
+  rankStudyRoi,
+  selectToday,
+  type AssessmentUrgencyStatus,
+  type ExamConflictFinding,
+  type RankedAssessment,
+} from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
-import { CalendarClock, Clock, Inbox, ListChecks, MapPin, Plus, Sparkles, Timer, Trash2, User } from "lucide-react";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { AlertTriangle, CalendarClock, ChevronRight, Clock, Inbox, Layers, ListChecks, MapPin, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { CourseTag, EmptyNote, InlineError, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { DiffBlock } from "~/components/ChangeCard";
 import { countdownLabel, cx, durationLabel, formatDay, MEETING_KIND_SHORT, pct } from "~/lib/format";
 import { findNextClass, minutesLabel, upcomingExams, type UpcomingExam } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
-import { useHayzen, useNow, useSemester, useUi } from "~/state/store";
+import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
 
 function NextClassCard() {
   const semester = useSemester();
@@ -124,6 +134,196 @@ export function ExamCard({ item, className }: { readonly item: UpcomingExam; rea
   );
 }
 
+// ── Exam conflicts (shared with the Calendar crunch strip) ──────────────────
+export interface ExamConflictView {
+  readonly key: string;
+  readonly kind: ExamConflictFinding["kind"] | "same_day";
+  readonly severity: "high" | "medium";
+  readonly date: IsoDate;
+  readonly courseCodes: ReadonlyArray<string>;
+  readonly label: string;
+  readonly detail: string;
+}
+
+const CONFLICT_LABEL: Readonly<Record<ExamConflictView["kind"], string>> = {
+  direct_overlap: "Overlapping exams",
+  three_in_24h: "3 exams in 24 hours",
+  back_to_back: "Back-to-back exams",
+  same_day: "Two exams, one day",
+};
+
+/**
+ * Upcoming official-exam conflicts from `checkExamConflicts`, plus a quieter same-day note for
+ * days carrying two or more exams that are not already flagged as overlapping or back-to-back.
+ */
+export function useUpcomingExamConflicts(): ReadonlyArray<ExamConflictView> {
+  const semester = useSemester();
+  const now = useNow();
+  const { settings } = useHayzen();
+  const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
+  return useMemo(() => {
+    const upcoming = (semester.exams ?? []).filter((e) => e.date >= today);
+    if (upcoming.length < 2) return [];
+    const findings = checkExamConflicts(upcoming);
+    const flaggedDays = new Set(findings.filter((f) => f.kind !== "three_in_24h").map((f) => f.exams[0]?.date));
+    const views: ExamConflictView[] = findings.map((f) => {
+      const first = f.exams[0]!;
+      const day = formatDay(first.date, { weekday: "short", month: "short", day: "numeric" });
+      const detail =
+        f.kind === "three_in_24h"
+          ? `${f.exams.map((e) => e.courseCode).join(", ")} starting ${day} — often eligible for an official deferral.`
+          : f.kind === "direct_overlap"
+            ? `${day}: ${f.exams.map((e) => `${e.courseCode} ${formatClock12h(e.startTime)}–${formatClock12h(e.endTime)}`).join(" and ")}.`
+            : `${day}: ${f.exams[0]?.courseCode} ends ${formatClock12h(f.exams[0]?.endTime ?? "")}, ${f.exams[1]?.courseCode} starts ${formatClock12h(f.exams[1]?.startTime ?? "")}.`;
+      return {
+        key: `${f.kind}:${f.exams.map((e) => e.id).join("+")}`,
+        kind: f.kind,
+        severity: f.severity,
+        date: first.date,
+        courseCodes: f.exams.map((e) => e.courseCode),
+        label: CONFLICT_LABEL[f.kind],
+        detail,
+      };
+    });
+    const byDay = new Map<IsoDate, typeof upcoming>();
+    for (const e of upcoming) byDay.set(e.date, [...(byDay.get(e.date) ?? []), e]);
+    for (const [date, list] of byDay) {
+      if (list.length < 2 || flaggedDays.has(date)) continue;
+      const sorted = [...list].sort((a, b) => a.startTime.localeCompare(b.startTime));
+      views.push({
+        key: `same_day:${date}`,
+        kind: "same_day",
+        severity: "medium",
+        date,
+        courseCodes: sorted.map((e) => e.courseCode),
+        label: CONFLICT_LABEL.same_day,
+        detail: `${formatDay(date, { weekday: "short", month: "short", day: "numeric" })}: ${sorted.map((e) => `${e.courseCode} ${formatClock12h(e.startTime)}`).join(", ")}.`,
+      });
+    }
+    return views.sort((a, b) => a.date.localeCompare(b.date) || (a.severity === b.severity ? 0 : a.severity === "high" ? -1 : 1));
+  }, [semester.exams, today]);
+}
+
+/** One compact line per conflict; high severity reads red, the rest amber. */
+export function ExamConflictList({ conflicts, className }: { readonly conflicts: ReadonlyArray<ExamConflictView>; readonly className?: string }) {
+  return (
+    <ul className={cx("space-y-1", className)}>
+      {conflicts.map((c) => (
+        <li key={c.key} className="flex items-start gap-2 text-[0.75rem] leading-snug">
+          <span aria-hidden className={cx("mt-[0.4rem] size-1.5 flex-none rounded-full", c.severity === "high" ? "bg-bad" : "bg-warn")} />
+          <span className="min-w-0">
+            <span className={cx("font-medium", c.severity === "high" ? "text-bad" : "text-warn")}>{c.label}</span>
+            <span className="nums text-fg-muted"> · {c.detail}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ExamConflictAlert() {
+  const conflicts = useUpcomingExamConflicts();
+  if (conflicts.length === 0) return null;
+  const high = conflicts.some((c) => c.severity === "high");
+  return (
+    <div role="alert" className={cx("mb-2.5 flex items-start gap-2.5 rounded-[10px] border px-3.5 py-2.5", high ? "border-bad/30 bg-bad-soft" : "border-warn/25 bg-warn-soft")}>
+      <AlertTriangle size={14} className={cx("mt-0.5 flex-none", high ? "text-bad" : "text-warn")} />
+      <div className="min-w-0 flex-1">
+        <p className="text-[0.78rem] font-semibold text-fg">
+          {conflicts.length === 1 ? "Exam conflict to check" : `${conflicts.length} exam conflicts to check`}
+        </p>
+        <ExamConflictList conflicts={conflicts.slice(0, 3)} className="mt-1" />
+      </div>
+      <Link to="/calendar" className="flex-none text-[0.75rem] font-medium text-brand-ink hover:underline">
+        Review
+      </Link>
+    </div>
+  );
+}
+
+// ── Study focus: grade leverage + due flashcards ─────────────────────────────
+/** Due FSRS cards, or null when the deck can't be reached (older server, reconnecting). */
+function useDueFlashcardCount(): number | null {
+  const { transport, status, mode, semester } = useHayzen();
+  const [due, setDue] = useState<number | null>(null);
+  const connected = mode === "offline" || status.kind === "open";
+  const revision = semester?.revision;
+  useEffect(() => {
+    if (!connected) return;
+    let alive = true;
+    const load = () =>
+      transport.call("flashcards.list", { dueOnly: true }).then(
+        (cards) => alive && setDue(cards.length),
+        () => alive && setDue(null),
+      );
+    void load();
+    // Reviews happen in the Side View; recount when the student comes back to the window.
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      alive = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [transport, connected, revision]);
+  return connected ? due : null;
+}
+
+function StudyFocus() {
+  const semester = useSemester();
+  const now = useNow();
+  const { settings } = useHayzen();
+  const { openFlashcardsTab } = useStudy();
+  const tz = settings?.timezone ?? "America/Toronto";
+  const top = useMemo(() => rankStudyRoi(semester, now, tz).slice(0, 3), [semester, now, tz]);
+  const due = useDueFlashcardCount();
+  const courses = useMemo(() => new Map<string, Course>(semester.courses.map((c) => [c.id, c])), [semester.courses]);
+
+  if (top.length === 0 && !due) return null;
+  return (
+    <Section title="Study focus" icon={<Target size={13} />} aside={top.length > 0 ? <span>ranked by grade leverage</span> : undefined}>
+      <div className="card divided overflow-hidden">
+        {due !== null && due > 0 && (
+          <div className="flex items-center gap-3 px-3.5 py-2">
+            <span className="grid size-7 flex-none place-items-center rounded-md bg-brand-soft text-brand-ink">
+              <Layers size={14} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[0.8125rem] font-medium">
+                <span className="nums">{due}</span> flashcard{due === 1 ? "" : "s"} due
+              </p>
+              <p className="text-[0.7rem] text-fg-subtle">Spaced repetition · a few minutes keeps them from piling up</p>
+            </div>
+            <Button size="xs" onClick={() => openFlashcardsTab()}>
+              Review now
+            </Button>
+          </div>
+        )}
+        {top.map((item, i) => (
+          <Link
+            key={item.assessmentId}
+            to="/courses/$courseId"
+            params={{ courseId: item.courseId }}
+            className="group flex items-center gap-3 px-3.5 py-2 transition-colors hover:bg-hover"
+          >
+            <span className="nums w-7 flex-none text-center font-mono text-[0.72rem] font-semibold text-fg-subtle">{i + 1}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <CourseTag course={courses.get(item.courseId)} code={item.courseCode} className="flex-none" />
+                <span className="truncate text-[0.8125rem] font-medium group-hover:text-brand-ink">{item.title}</span>
+              </div>
+              <p className="nums mt-0.5 truncate text-[0.7rem] text-fg-subtle">{item.rationale}</p>
+            </div>
+            <span className="hidden flex-none sm:inline-flex">
+              <UrgencyTag urgency={item.urgency as AssessmentUrgencyStatus} daysUntil={item.daysUntil} />
+            </span>
+            <ChevronRight size={14} className="flex-none text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100" />
+          </Link>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
 function ExamStrip() {
   const semester = useSemester();
   const now = useNow();
@@ -141,6 +341,7 @@ function ExamStrip() {
         </Link>
       }
     >
+      <ExamConflictAlert />
       <div className="-mx-1 flex snap-x gap-2.5 overflow-x-auto px-1 pb-1">
         {exams.slice(0, 6).map((e) => (
           <ExamCard key={e.exam.id} item={e} className="w-[15.5rem] flex-none snap-start" />
@@ -335,6 +536,7 @@ export default function TodayPage() {
       ) : (
         <div className="grid gap-x-8 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0">
+            <StudyFocus />
             <ExamStrip />
             <Section title="Due soon" icon={<Clock size={13} />} aside={<span className="nums">next 3 days</span>}>
               {snap.urgentAssessments.length > 0 ? (

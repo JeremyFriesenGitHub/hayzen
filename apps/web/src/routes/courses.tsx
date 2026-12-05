@@ -1,13 +1,135 @@
 import { classifyUrgency, dueSortKeyMs, evaluateCourseGrades, formatClock12h, formatDueLabel, getLocalParts, universityLetterGrade } from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
-import { MapPin, Plus, Timer } from "lucide-react";
-import { useMemo } from "react";
+import type { MaterialSearchHit } from "@hayzen/contracts";
+import { Loader2, MapPin, Plus, Search, Timer, X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CourseTag, EmptyNote, PageHeader, Progress, UrgencyTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, formatDay, MEETING_KIND_SHORT, pct, WEEK_ORDER } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { courseContextItem, setDragContext } from "~/lib/studyContext";
-import { useHayzen, useNow, useSemester, useUi } from "~/state/store";
+import { errorMessage } from "~/rpc/client";
+import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
+
+/** FTS5 snippets mark matched terms with [brackets]; render them as highlights. */
+function Snippet({ text }: { readonly text: string }): ReactNode {
+  const parts = text.split(/\[([^\]\n]{1,120})\]/g);
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <mark key={i} className="rounded-[3px] bg-brand-soft px-0.5 text-brand-ink">
+        {part}
+      </mark>
+    ) : (
+      <Fragment key={i}>{part}</Fragment>
+    ),
+  );
+}
+
+type SearchState =
+  | { readonly status: "idle" }
+  | { readonly status: "loading"; readonly query: string }
+  | { readonly status: "done"; readonly query: string; readonly hits: ReadonlyArray<MaterialSearchHit> }
+  | { readonly status: "error"; readonly query: string; readonly message: string };
+
+/** Full-text search over every synced or imported slide deck, PDF and note; a hit opens that exact page. */
+function MaterialsSearch() {
+  const semester = useSemester();
+  const { transport } = useHayzen();
+  const { materials, materialsLoaded, openMaterialTab } = useStudy();
+  const [query, setQuery] = useState("");
+  const [state, setState] = useState<SearchState>({ status: "idle" });
+  const seq = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const courses = useMemo(() => new Map(semester.courses.map((c) => [c.id, c])), [semester.courses]);
+  const materialById = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+
+  useEffect(() => {
+    const q = query.trim();
+    const id = ++seq.current;
+    if (q.length < 2) {
+      setState({ status: "idle" });
+      return;
+    }
+    const timer = setTimeout(() => {
+      setState({ status: "loading", query: q });
+      transport.call("materials.search", { query: q.slice(0, 300), limit: 8 }).then(
+        (hits) => id === seq.current && setState({ status: "done", query: q, hits }),
+        (e) => id === seq.current && setState({ status: "error", query: q, message: errorMessage(e) }),
+      );
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query, transport]);
+
+  if (!materialsLoaded || materials.length === 0) return null;
+  const hits = state.status === "done" ? state.hits : [];
+
+  return (
+    <div className="mb-6">
+      <div className="card flex items-center gap-2 px-3 focus-within:border-line-strong">
+        {state.status === "loading" ? <Loader2 size={14} className="flex-none animate-spin text-fg-subtle" /> : <Search size={14} className="flex-none text-fg-subtle" />}
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          maxLength={300}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setQuery("");
+          }}
+          placeholder="Search across all slides, PDFs & notes…"
+          aria-label="Search course materials"
+          className="h-9 min-w-0 flex-1 bg-transparent text-[0.8125rem] outline-none placeholder:text-fg-subtle focus-visible:outline-none [&::-webkit-search-cancel-button]:hidden"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => {
+              setQuery("");
+              inputRef.current?.focus();
+            }}
+            className="btn btn-ghost btn-icon size-6 flex-none"
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+      {state.status === "error" && <p className="mt-2 text-[0.75rem] text-bad">{state.message}</p>}
+      {state.status === "done" && hits.length === 0 && (
+        <p className="mt-2 px-1 text-[0.75rem] text-fg-subtle">
+          No passages match “{state.query}”. Files that are only listed (not downloaded yet) aren't searchable until you open them once.
+        </p>
+      )}
+      {hits.length > 0 && (
+        <ul className="card divided mt-2 overflow-hidden" aria-label="Material search results">
+          {hits.map((hit) => {
+            const course = hit.courseId ? courses.get(hit.courseId) : undefined;
+            return (
+              <li key={`${hit.materialId}:${hit.pageNumber}`}>
+                <button
+                  type="button"
+                  onClick={() => openMaterialTab(hit.materialId, hit.pageNumber)}
+                  title="Open this page in the Side View"
+                  className="group block w-full cursor-pointer px-3.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <CourseTag course={course} className="flex-none" />
+                    <span className="min-w-0 truncate text-[0.8125rem] font-medium group-hover:text-brand-ink">{hit.title || materialById.get(hit.materialId)?.fileName}</span>
+                    <span className="nums ml-auto flex-none font-mono text-[0.68rem] text-fg-subtle">p.{hit.pageNumber}</span>
+                  </div>
+                  {hit.heading && <p className="mt-0.5 truncate text-[0.72rem] font-medium text-fg-muted">{hit.heading}</p>}
+                  <p className="mt-0.5 line-clamp-2 text-[0.75rem] leading-relaxed text-fg-muted">
+                    <Snippet text={hit.snippet} />
+                  </p>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export default function CoursesPage() {
   const semester = useSemester();
@@ -54,6 +176,7 @@ export default function CoursesPage() {
           ) : undefined
         }
       />
+      <MaterialsSearch />
       {cards.length === 0 ? (
         <EmptyNote
           action={

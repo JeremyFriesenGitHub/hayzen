@@ -1,11 +1,12 @@
-import type { CourseMaterial, SourceId } from "@hayzen/contracts";
+import type { CourseMaterial, MaterialId, SourceId } from "@hayzen/contracts";
 import { isFlashcardDue } from "@hayzen/core";
 import { FileSearch, Layers, Maximize2, Minimize2, PanelRightClose, Plus, Upload } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { EvidencePanel } from "~/components/EvidenceMargin";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
+import { Switch } from "~/components/ui/switch";
 import { COURSE_COLOR, cx } from "~/lib/format";
 import { clampSideViewWidth, SIDE_VIEW_DEFAULT_WIDTH, useHayzen, useStudy, type SideTab } from "~/state/store";
 import { FlashcardsTab } from "./FlashcardsTab";
@@ -198,6 +199,125 @@ function Launcher() {
   );
 }
 
+// ── Live iPad presence + Follow-Me ───────────────────────────────────────────
+/** Mirrors the server's `DeviceCursor` (`GET /cursors`): the page each paired device has open. */
+interface DeviceCursorView {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly materialId: string;
+  readonly pageNumber: number;
+  readonly updatedAt: string;
+}
+
+const CURSOR_POLL_MS = 3500;
+const CURSOR_FRESH_MS = 15 * 60 * 1000;
+const FOLLOW_KEY = "hayzen.sideView.followIpad";
+
+function readFollow(): boolean {
+  try {
+    return localStorage.getItem(FOLLOW_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The most recently active paired device's page, polled while the Side View is open in live mode
+ * (and re-checked whenever an annotation op arrives). With Follow on, the Side View jumps to it.
+ */
+function useIpadFollow(active: boolean) {
+  const { transport } = useHayzen();
+  const { onAnnotationOp, openMaterialTab } = useStudy();
+  const [cursor, setCursor] = useState<DeviceCursorView | null>(null);
+  const [follow, setFollowState] = useState(readFollow);
+  const lastApplied = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!active || !transport.httpJson) {
+      setCursor(null);
+      return;
+    }
+    const httpJson = transport.httpJson;
+    let alive = true;
+    let inFlight = false;
+    const poll = () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      httpJson<{ cursors?: ReadonlyArray<DeviceCursorView> }>("/cursors")
+        .then(
+          (res) => {
+            if (!alive) return;
+            const now = Date.now();
+            const fresh = (res.cursors ?? [])
+              .filter((c) => c.deviceId !== "desktop" && c.materialId && Number.isFinite(c.pageNumber) && now - Date.parse(c.updatedAt) < CURSOR_FRESH_MS)
+              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+            setCursor((prev) =>
+              prev && fresh && prev.deviceId === fresh.deviceId && prev.materialId === fresh.materialId && prev.pageNumber === fresh.pageNumber ? prev : (fresh ?? null),
+            );
+          },
+          () => alive && setCursor(null),
+        )
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    poll();
+    const timer = setInterval(poll, CURSOR_POLL_MS);
+    let opTimer: ReturnType<typeof setTimeout> | undefined;
+    const off = onAnnotationOp(() => {
+      clearTimeout(opTimer);
+      opTimer = setTimeout(poll, 250);
+    });
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      clearTimeout(opTimer);
+      off();
+    };
+  }, [active, transport, onAnnotationOp]);
+
+  const setFollow = useCallback((next: boolean) => {
+    setFollowState(next);
+    if (!next) lastApplied.current = null;
+    try {
+      localStorage.setItem(FOLLOW_KEY, next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!follow || !cursor) return;
+    const key = `${cursor.materialId}#${cursor.pageNumber}`;
+    if (lastApplied.current === key) return;
+    lastApplied.current = key;
+    openMaterialTab(cursor.materialId as MaterialId, Math.max(1, cursor.pageNumber || 1));
+  }, [follow, cursor, openMaterialTab]);
+
+  return { cursor, follow, setFollow };
+}
+
+function LiveDeviceControl({ cursor, follow, onFollow }: { readonly cursor: DeviceCursorView; readonly follow: boolean; readonly onFollow: (next: boolean) => void }) {
+  const { materials } = useStudy();
+  const mat = materials.find((m) => m.id === cursor.materialId);
+  const where = `${mat?.title ?? "a material"} · p.${cursor.pageNumber}`;
+  return (
+    <div className="flex shrink-0 items-center gap-1.5 pr-1" title={`${cursor.deviceName} is on ${where}`}>
+      <span className="flex items-center gap-1 text-[0.68rem] font-medium text-success">
+        <span aria-hidden className="relative flex size-1.5">
+          <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60 motion-reduce:hidden" />
+          <span className="relative inline-flex size-1.5 rounded-full bg-success" />
+        </span>
+        <span className="max-w-24 truncate max-sm:hidden">Live on {cursor.deviceName || "iPad"}</span>
+      </span>
+      <label className="flex cursor-pointer items-center gap-1 text-[0.68rem] text-muted-foreground hover:text-foreground">
+        Follow
+        <Switch size="sm" checked={follow} onCheckedChange={onFollow} aria-label={`Follow ${cursor.deviceName || "iPad"}`} />
+      </label>
+    </div>
+  );
+}
+
 /** Pointer + keyboard resize on the panel's left edge (RightPanelResizeHandle, t3code MIT). */
 function ResizeHandle({ width, onLive, onCommit }: { readonly width: number; readonly onLive: (w: number | null) => void; readonly onCommit: (w: number) => void }) {
   const drag = useRef<{ readonly x: number; readonly w: number; last: number } | null>(null);
@@ -269,7 +389,9 @@ function TabContent({ tab, active }: { readonly tab: SideTab; readonly active: b
  */
 export function SideView() {
   const { sideView, setSideViewOpen, setSideViewMaximized, setSideViewWidth } = useStudy();
+  const { mode } = useHayzen();
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
+  const ipad = useIpadFollow(mode === "live" && sideView.open);
   const stripRef = useRef<HTMLDivElement>(null);
 
   // Keep the stored width inside the window when it shrinks.
@@ -316,6 +438,7 @@ export function SideView() {
           <AddTabMenu />
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {ipad.cursor && <LiveDeviceControl cursor={ipad.cursor} follow={ipad.follow} onFollow={ipad.setFollow} />}
           <Button
             size="icon-xs"
             variant="ghost-muted"
