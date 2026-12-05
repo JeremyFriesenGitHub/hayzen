@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { evaluateCourseGrades } from "@hayzen/core";
 import {
   computeTrustedWeights,
   enrollmentToCourse,
@@ -251,5 +252,123 @@ describe("Brightspace D2L parser", () => {
 
     expect(byTitle.get("Quiz 1")?.state).toBe("missed");
     expect(byTitle.get("Quiz 1")?.submittable).toBe(false);
+  });
+
+  it("extracts category NumberOfLowestToDrop from Brightspace grade setup and drops an unattempted missed lab", () => {
+    const course = enrollmentToCourse(
+      { orgId: "810", code: "ECE 220", name: "Circuits", term: "Fall 2026", canAccess: true },
+      0,
+      "carleton",
+    );
+    const gradebook = parseBrightspaceGradebook(
+      { GradingSystem: "Weighted" },
+      [
+        {
+          Id: 11,
+          Name: "Labs",
+          Weight: 20,
+          WeightDistributionType: 2,
+          ExcludeFromFinalGrade: false,
+          NumberOfLowestToDrop: 1,
+          NumberOfHighestToDrop: 0,
+          Grades: [
+            { Id: 201, Name: "Lab 1", Weight: 25, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 202, Name: "Lab 2", Weight: 25, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 203, Name: "Lab 3", Weight: 25, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 204, Name: "Lab 4", Weight: 25, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 205, Name: "Lab 5", Weight: 25, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+          ],
+        },
+      ],
+    );
+
+    const payload = parseCourseBrightspacePayload({
+      course,
+      universityId: "carleton",
+      timezone: "America/Toronto",
+      observedAt: "2026-12-05T19:00:00.000Z",
+      assignmentsRaw: [
+        { Id: 1, Name: "Lab 1", DueDate: "2026-09-18T03:59:00Z", Availability: { EndDate: "2026-09-20T03:59:00Z" } },
+        { Id: 2, Name: "Lab 2", DueDate: "2026-10-02T03:59:00Z", Availability: { EndDate: "2026-10-04T03:59:00Z" } },
+        { Id: 3, Name: "Lab 3", DueDate: "2026-10-16T03:59:00Z", Availability: { EndDate: "2026-10-18T03:59:00Z" } },
+        { Id: 4, Name: "Lab 4", DueDate: "2026-11-06T04:59:00Z", Availability: { EndDate: "2026-11-08T04:59:00Z" } },
+        { Id: 5, Name: "Lab 5", DueDate: "2026-11-20T04:59:00Z", Availability: { EndDate: "2026-11-22T04:59:00Z" } },
+      ],
+      gradesRaw: [
+        { GradeObjectType: 1, GradeObjectIdentifier: "202", GradeObjectName: "Lab 2", PointsNumerator: 9, PointsDenominator: 10, DisplayedGrade: "90%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "203", GradeObjectName: "Lab 3", PointsNumerator: 8.5, PointsDenominator: 10, DisplayedGrade: "85%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "204", GradeObjectName: "Lab 4", PointsNumerator: 9.5, PointsDenominator: 10, DisplayedGrade: "95%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "205", GradeObjectName: "Lab 5", PointsNumerator: 9, PointsDenominator: 10, DisplayedGrade: "90%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "301", GradeObjectName: "Midterm", PointsNumerator: 24, PointsDenominator: 30, WeightedDenominator: 30, DisplayedGrade: "80%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "302", GradeObjectName: "Final Exam", PointsNumerator: null, PointsDenominator: 50, WeightedDenominator: 50, DisplayedGrade: "" },
+      ],
+      gradebook,
+    });
+
+    expect(payload.grading?.categories).toHaveLength(1);
+    expect(payload.grading?.categories[0]).toMatchObject({ name: "Labs", weight: 20, dropLowest: 1 });
+    expect(course.grading?.categories[0]?.dropLowest).toBe(1);
+
+    const lab1 = payload.assessments.find((a) => a.title === "Lab 1")!;
+    expect(lab1.state).toBe("missed");
+    expect(lab1.categoryId).toBe(payload.grading?.categories[0]?.id);
+
+    const grades = evaluateCourseGrades(course, payload.assessments, 85);
+    expect(grades.summary.complete).toBe(true);
+    expect(grades.droppedAssessmentIds).toEqual([lab1.id]);
+    expect(grades.summary.earned).toBeCloseTo(42, 5);
+    expect(grades.summary.currentPercent).toBeCloseTo(84, 5);
+  });
+
+  it("applies syllabus drop-lowest rules when Brightspace gradebook does not set NumberOfLowestToDrop", () => {
+    const course = enrollmentToCourse(
+      { orgId: "811", code: "ECE 221", name: "Signals", term: "Fall 2026", canAccess: true },
+      0,
+      "carleton",
+    );
+    const gradebook = parseBrightspaceGradebook(
+      { GradingSystem: "Weighted" },
+      [
+        {
+          Id: 12,
+          Name: "Labs",
+          Weight: 20,
+          ExcludeFromFinalGrade: false,
+          NumberOfLowestToDrop: 0,
+          NumberOfHighestToDrop: 0,
+          Grades: [
+            { Id: 1, Name: "Lab 1", Weight: 20, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 2, Name: "Lab 2", Weight: 20, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 3, Name: "Lab 3", Weight: 20, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 4, Name: "Lab 4", Weight: 20, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+            { Id: 5, Name: "Lab 5", Weight: 20, IsBonus: false, ExcludeFromFinalGradeCalculation: false },
+          ],
+        },
+      ],
+    );
+
+    const payload = parseCourseBrightspacePayload({
+      course,
+      universityId: "carleton",
+      timezone: "America/Toronto",
+      observedAt: "2026-12-05T19:00:00.000Z",
+      syllabusText: "Course Evaluation: 5 Labs (20% total, worst lab dropped). Final Exam: 80%.",
+      gradesRaw: [
+        { GradeObjectType: 1, GradeObjectIdentifier: "1", GradeObjectName: "Lab 1", PointsNumerator: 2, PointsDenominator: 10, DisplayedGrade: "20%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "2", GradeObjectName: "Lab 2", PointsNumerator: 10, PointsDenominator: 10, DisplayedGrade: "100%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "3", GradeObjectName: "Lab 3", PointsNumerator: 10, PointsDenominator: 10, DisplayedGrade: "100%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "4", GradeObjectName: "Lab 4", PointsNumerator: 10, PointsDenominator: 10, DisplayedGrade: "100%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "5", GradeObjectName: "Lab 5", PointsNumerator: 10, PointsDenominator: 10, DisplayedGrade: "100%" },
+        { GradeObjectType: 1, GradeObjectIdentifier: "6", GradeObjectName: "Final Exam", PointsNumerator: 80, PointsDenominator: 100, WeightedDenominator: 80, DisplayedGrade: "80%" },
+      ],
+      gradebook,
+    });
+
+    expect(payload.grading?.categories[0]?.dropLowest).toBe(1);
+    const grades = evaluateCourseGrades(course, payload.assessments, 80);
+    expect(grades.summary.complete).toBe(true);
+    expect(grades.droppedAssessmentIds).toEqual(["asmt_bs_811_grade_1"]);
+    // Labs: 100% * 20% = 20; Final: 80% * 80% = 64 -> 84%
+    expect(grades.summary.earned).toBeCloseTo(84, 5);
   });
 });

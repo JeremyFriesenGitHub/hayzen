@@ -216,6 +216,8 @@ export const HAYZEN_TOOLS = [
           gradeSummary: {
             ...grades.summary,
             currentLetter: universityLetterGrade(grades.summary.currentPercent, course.universityId),
+            droppedAssessmentIds: grades.droppedAssessmentIds,
+            effectiveWeights: grades.effectiveWeights,
             notes: grades.notes,
           },
           sources: sources.map((s) => ({
@@ -316,6 +318,8 @@ export const HAYZEN_TOOLS = [
           targetLetter: universityLetterGrade(targetPercent, course.universityId),
           summary: result.summary,
           simulation: result.simulation,
+          droppedAssessmentIds: result.droppedAssessmentIds,
+          effectiveWeights: result.effectiveWeights,
           examBlocked: result.examBlocked,
           notes: result.notes,
         },

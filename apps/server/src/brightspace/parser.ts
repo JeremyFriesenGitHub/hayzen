@@ -3,14 +3,18 @@ import { z } from "zod";
 import type {
   Assessment,
   AssessmentId,
+  CategoryId,
   Course,
   CourseColor,
+  CourseGradingRules,
   CourseId,
+  GradeCategory,
   Source,
   SourceId,
   UniversityId,
 } from "@hayzen/contracts";
 import {
+  applyDropRulesToCourse,
   cleanAssessmentTitle,
   cleanCourseTitle,
   createQuoteAnchor,
@@ -22,6 +26,7 @@ import {
   isDueAtInPast,
   parseAcademicTerm,
   parseDueAt,
+  parseSyllabusDropRules,
   selectCurrentTermCourses,
   type CurrentTermSelectionOptions,
   type EnrollmentCandidate,
@@ -168,24 +173,35 @@ export function enrollmentToCourse(
   };
 }
 
+export interface GradebookCategoryMeta {
+  readonly id?: string;
+  readonly name?: string;
+  readonly weight: number | null;
+  readonly excluded: boolean;
+  readonly drops: number;
+  readonly dropLowest: number;
+  readonly dropHighest: number;
+  readonly weightDistributionType?: number | null;
+  readonly items: ReadonlyArray<{
+    readonly id: string;
+    readonly name?: string;
+    readonly weight: number | null;
+    readonly counts: boolean;
+  }>;
+}
+
 export interface GradebookMeta {
   readonly system: "weighted" | "points" | "formula" | "unknown";
-  readonly categories:
-    | ReadonlyArray<{
-        readonly weight: number | null;
-        readonly excluded: boolean;
-        readonly drops: number;
-        readonly items: ReadonlyArray<{
-          readonly id: string;
-          readonly weight: number | null;
-          readonly counts: boolean;
-        }>;
-      }>
-    | null;
+  readonly categories: ReadonlyArray<GradebookCategoryMeta> | null;
 }
 
 const finiteNum = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
+
+const nonNegInt = (v: unknown): number => {
+  const n = finiteNum(v);
+  return n !== null && n > 0 ? Math.floor(n) : 0;
+};
 
 export function parseBrightspaceGradebook(setup: unknown, categories: unknown): GradebookMeta {
   const rawSystem = (setup as { GradingSystem?: unknown } | null)?.GradingSystem;
@@ -201,20 +217,151 @@ export function parseBrightspaceGradebook(setup: unknown, categories: unknown): 
   return {
     system,
     categories: parsedCats.success
-      ? parsedCats.data.map((c) => ({
-          weight: finiteNum(c.Weight),
-          excluded: c.ExcludeFromFinalGrade === true,
-          drops:
-            (finiteNum(c.NumberOfLowestToDrop) ?? 0) + (finiteNum(c.NumberOfHighestToDrop) ?? 0),
-          items: (Array.isArray(c.Grades) ? (c.Grades as Record<string, unknown>[]) : [])
-            .filter((g) => g && g.Id != null)
-            .map((g) => ({
-              id: String(g.Id),
-              weight: finiteNum(g.Weight),
-              counts: g.IsBonus !== true && g.ExcludeFromFinalGradeCalculation !== true,
-            })),
-        }))
+      ? parsedCats.data.map((c, idx) => {
+          const dropLowest = nonNegInt(
+            c.NumberOfLowestToDrop ?? c.NumberOfLowestNonBonusItemsToDrop ?? c.DropLowest,
+          );
+          const dropHighest = nonNegInt(
+            c.NumberOfHighestToDrop ?? c.NumberOfHighestNonBonusItemsToDrop ?? c.DropHighest,
+          );
+          const rawName =
+            typeof c.Name === "string" && c.Name.trim()
+              ? c.Name.trim()
+              : typeof c.ShortName === "string" && c.ShortName.trim()
+                ? c.ShortName.trim()
+                : undefined;
+          return {
+            id: c.Id != null ? String(c.Id) : String(idx + 1),
+            ...(rawName ? { name: rawName } : {}),
+            weight: finiteNum(c.Weight),
+            excluded: c.ExcludeFromFinalGrade === true,
+            dropLowest,
+            dropHighest,
+            drops: dropLowest + dropHighest,
+            weightDistributionType: finiteNum(c.WeightDistributionType),
+            items: (Array.isArray(c.Grades) ? (c.Grades as Record<string, unknown>[]) : [])
+              .filter((g) => g && g.Id != null)
+              .map((g) => ({
+                id: String(g.Id),
+                ...(typeof g.Name === "string" && g.Name.trim() ? { name: g.Name.trim() } : {}),
+                weight: finiteNum(g.Weight),
+                counts: g.IsBonus !== true && g.ExcludeFromFinalGradeCalculation !== true,
+              })),
+          };
+        })
       : null,
+  };
+}
+
+export interface BrightspaceGradingBuild {
+  readonly grading?: CourseGradingRules;
+  readonly categoryByGradeId: ReadonlyMap<
+    string,
+    { readonly categoryId: CategoryId; readonly categoryWeight?: number; readonly perItemWeight?: number }
+  >;
+  readonly categoryByTitle: ReadonlyMap<
+    string,
+    { readonly categoryId: CategoryId; readonly categoryWeight?: number; readonly perItemWeight?: number }
+  >;
+}
+
+/**
+ * Derive structured `CourseGradingRules` (categories + `dropLowest`) and per-item category links
+ * from a confirmed Brightspace Weighted gradebook setup. Never guesses weights in Points/Formula mode.
+ */
+export function buildBrightspaceGradingRules(
+  book: GradebookMeta,
+  orgId: string,
+): BrightspaceGradingBuild {
+  const categoryByGradeId = new Map<
+    string,
+    { readonly categoryId: CategoryId; readonly categoryWeight?: number; readonly perItemWeight?: number }
+  >();
+  const categoryByTitle = new Map<
+    string,
+    { readonly categoryId: CategoryId; readonly categoryWeight?: number; readonly perItemWeight?: number }
+  >();
+
+  if (book.system !== "weighted" || !book.categories || book.categories.length === 0) {
+    return { categoryByGradeId, categoryByTitle };
+  }
+
+  const categories: GradeCategory[] = [];
+  let totalCategoryWeight = 0;
+
+  for (let idx = 0; idx < book.categories.length; idx++) {
+    const c = book.categories[idx]!;
+    if (c.excluded || c.weight === null || c.weight <= 0 || c.weight > 100) continue;
+    // Skip categories with drop-highest (unsupported by drop-lowest model)
+    if (c.dropHighest > 0) continue;
+
+    const countedItems = c.items.filter((i) => i.counts);
+    if (countedItems.length === 0) continue;
+
+    totalCategoryWeight += c.weight;
+    if (totalCategoryWeight > 100.5) {
+      return { categoryByGradeId: new Map(), categoryByTitle: new Map() };
+    }
+
+    const catId = `cat_bs_${orgId}_${c.id ?? idx + 1}` as CategoryId;
+    const weightedItems = countedItems.filter((i) => i.weight !== null && i.weight > 0);
+    const weightSum = weightedItems.reduce((s, i) => s + (i.weight ?? 0), 0);
+    const allEqual =
+      c.weightDistributionType === 2 ||
+      weightedItems.length === 0 ||
+      weightedItems.every((i) => Math.abs((i.weight ?? 0) - (weightedItems[0]!.weight ?? 0)) < 0.05);
+
+    const useWeighted =
+      c.dropLowest === 0 &&
+      !allEqual &&
+      weightedItems.length === countedItems.length &&
+      (Math.abs(weightSum - 100) < 0.5 || Math.abs(weightSum - c.weight) < 0.5);
+
+    const cat: GradeCategory = {
+      id: catId,
+      name: (c.name || `Category ${idx + 1}`).slice(0, 120),
+      weight: Math.round(c.weight * 100) / 100,
+      dropLowest: c.dropLowest,
+      itemWeighting: useWeighted ? "weighted" : "equal",
+    };
+    categories.push(cat);
+
+    const countedSlots = Math.max(1, countedItems.length - c.dropLowest);
+    const equalPerItem = Math.round((c.weight / countedSlots) * 100) / 100;
+
+    for (const item of countedItems) {
+      const sharePct =
+        useWeighted && item.weight !== null
+          ? Math.abs(weightSum - 100) < 0.5
+            ? Math.round(item.weight * 100) / 100
+            : Math.round(((item.weight / c.weight) * 100) * 100) / 100
+          : undefined;
+      const perItemWeight =
+        useWeighted && sharePct !== undefined
+          ? Math.round(((c.weight * sharePct) / 100) * 100) / 100
+          : equalPerItem;
+      const link = {
+        categoryId: catId,
+        ...(sharePct !== undefined ? { categoryWeight: sharePct } : {}),
+        perItemWeight,
+      };
+      categoryByGradeId.set(item.id, link);
+      if (item.name) {
+        categoryByTitle.set(cleanAssessmentTitle(item.name).toLowerCase(), link);
+      }
+    }
+  }
+
+  // Only emit structured grading rules when at least one category has a drop rule or explicit category structure
+  const hasDropRules = categories.some((c) => c.dropLowest > 0);
+  if (categories.length === 0 || (!hasDropRules && categories.length === 0)) {
+    return { categoryByGradeId, categoryByTitle };
+  }
+
+  return {
+    grading: { categories },
+    categoryByGradeId,
+    categoryByTitle,
   };
 }
 
@@ -284,7 +431,12 @@ export function parseCourseBrightspacePayload(input: {
   readonly quizzesRaw?: unknown;
   readonly gradesRaw?: unknown;
   readonly gradebook?: GradebookMeta;
-}): { readonly assessments: Assessment[]; readonly sources: Source[] } {
+  readonly syllabusText?: string;
+}): {
+  readonly assessments: Assessment[];
+  readonly sources: Source[];
+  readonly grading?: CourseGradingRules;
+} {
   const origin = getUniversity(input.universityId).brightspaceOrigin;
   const orgId = input.course.brightspaceOrgId ?? input.course.id;
   const courseHome = `${origin}/d2l/home/${orgId}`;
@@ -431,10 +583,24 @@ export function parseCourseBrightspacePayload(input: {
 
   // Grades -> merge into matching assessments by normalized title or add as graded assessment
   const gradeRows = unwrapList(input.gradesRaw);
-  const trustedWeights = computeTrustedWeights(
-    gradeRows,
-    input.gradebook ?? { system: "unknown", categories: null },
-  );
+  const effectiveBook: GradebookMeta = input.gradebook ?? { system: "unknown", categories: null };
+  const trustedWeights = computeTrustedWeights(gradeRows, effectiveBook);
+  const builtGrading = buildBrightspaceGradingRules(effectiveBook, orgId);
+
+  // Link any existing dropbox/quiz assessments that match a Brightspace category item by title
+  for (const a of assessments) {
+    const link = builtGrading.categoryByTitle.get(a.title.toLowerCase());
+    if (link) {
+      (a as { categoryId?: CategoryId }).categoryId = link.categoryId;
+      if (link.categoryWeight !== undefined) {
+        (a as { categoryWeight?: number }).categoryWeight = link.categoryWeight;
+      }
+      if (a.weight === null && link.perItemWeight !== undefined) {
+        (a as { weight: number | null }).weight = link.perItemWeight;
+      }
+    }
+  }
+
   for (const r of gradeRows) {
     if (r.GradeObjectIdentifier == null || typeof r.GradeObjectName !== "string") continue;
     const idStr = String(r.GradeObjectIdentifier);
@@ -446,8 +612,11 @@ export function parseCourseBrightspacePayload(input: {
         : null;
     const displayedGrade =
       typeof r.DisplayedGrade === "string" ? htmlToPlainText(r.DisplayedGrade).slice(0, 120) : "";
-    const weight = trustedWeights.get(idStr) ?? null;
     const title = cleanAssessmentTitle(r.GradeObjectName);
+    const catLink =
+      builtGrading.categoryByGradeId.get(idStr) ??
+      builtGrading.categoryByTitle.get(title.toLowerCase());
+    const weight = trustedWeights.get(idStr) ?? catLink?.perItemWeight ?? null;
     const srcId = `src_bs_${orgId}_grade_${idStr}` as SourceId;
     const fullText = `Grade: ${displayedGrade || "Not released"}${
       n !== null && d !== null ? ` (${n} / ${d})` : ""
@@ -476,6 +645,12 @@ export function parseCourseBrightspacePayload(input: {
       }
       if (displayedGrade) (match as { displayedGrade?: string }).displayedGrade = displayedGrade;
       if (weight !== null) (match as { weight: number | null }).weight = weight;
+      if (catLink) {
+        (match as { categoryId?: CategoryId }).categoryId = catLink.categoryId;
+        if (catLink.categoryWeight !== undefined) {
+          (match as { categoryWeight?: number }).categoryWeight = catLink.categoryWeight;
+        }
+      }
       match.sourceIds.push(srcId);
     } else {
       assessments.push({
@@ -485,6 +660,8 @@ export function parseCourseBrightspacePayload(input: {
         rawTitle: r.GradeObjectName.slice(0, 300),
         kind: inferAssessmentKind(title),
         weight,
+        ...(catLink ? { categoryId: catLink.categoryId } : {}),
+        ...(catLink?.categoryWeight !== undefined ? { categoryWeight: catLink.categoryWeight } : {}),
         score,
         ...(displayedGrade ? { displayedGrade } : {}),
         state: score !== null ? "graded" : "upcoming",
@@ -494,5 +671,37 @@ export function parseCourseBrightspacePayload(input: {
     }
   }
 
-  return { assessments, sources };
+  // Combine Brightspace gradebook rules with any drop-lowest rules found in syllabus or announcement text
+  let resolvedCourse: Course =
+    builtGrading.grading && builtGrading.grading.categories.length > 0
+      ? { ...input.course, grading: builtGrading.grading }
+      : input.course;
+  let finalAssessments = assessments;
+
+  const syllabusCorpus = [
+    input.syllabusText ?? "",
+    ...sources
+      .filter((s) => s.kind === "brightspace_announcement" || s.kind === "syllabus")
+      .map((s) => s.fullText ?? s.quote),
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const syllabusDropRules = parseSyllabusDropRules(syllabusCorpus);
+  if (syllabusDropRules.length > 0) {
+    const applied = applyDropRulesToCourse(resolvedCourse, finalAssessments, syllabusDropRules);
+    resolvedCourse = applied.course;
+    finalAssessments = applied.assessments;
+  }
+
+  const finalGrading = resolvedCourse.grading;
+  if (finalGrading && !Object.isFrozen(input.course)) {
+    (input.course as { grading?: CourseGradingRules }).grading = finalGrading;
+  }
+
+  return {
+    assessments: finalAssessments,
+    sources,
+    ...(finalGrading ? { grading: finalGrading } : {}),
+  };
 }

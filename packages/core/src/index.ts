@@ -2,6 +2,7 @@ export * from "./universities.js";
 export * from "./time.js";
 export * from "./clean.js";
 export * from "./courses.js";
+export * from "./syllabus.js";
 export * from "./grades.js";
 export * from "./cgpa.js";
 export * from "./banner.js";

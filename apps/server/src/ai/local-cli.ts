@@ -132,13 +132,15 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
           : `${grades.summary.requiredForTarget.toFixed(1)}% needed on remaining ${grades.summary.remainingWeight.toFixed(0)}% for 85%`
         : "weights incomplete";
     lines.push(`- ${c.code}: ${c.name} | Standing: ${cur} | Graded: ${grades.summary.gradedWeight.toFixed(0)}% | For 85%: ${req}`);
+    const droppedSet = new Set<string>(grades.droppedAssessmentIds);
     for (const a of asmt) {
       const dueStr = formatDueLabel(a.due, now, settings.timezone);
       const effectiveState = resolveEffectiveAssessmentState(a, now, settings.timezone);
       const scoreStr = a.score !== null ? `score=${a.score}%` : effectiveState;
+      const droppedTag = droppedSet.has(a.id) ? " [DROPPED]" : "";
       const wStr = a.weight !== null ? `${a.weight}%` : "unweighted";
       const cites = a.sourceIds.length ? ` sources=[${a.sourceIds.map((s) => `S:${s}`).join(", ")}]` : "";
-      lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr} | weight: ${wStr} | ${scoreStr}${cites}`);
+      lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr} | weight: ${wStr} | ${scoreStr}${droppedTag}${cites}`);
     }
   }
 
