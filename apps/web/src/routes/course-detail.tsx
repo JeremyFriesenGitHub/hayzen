@@ -1,5 +1,6 @@
 import type { Assessment, Course } from "@hayzen/contracts";
 import {
+  classifyUrgency,
   dueSortKeyMs,
   evaluateCourseGrades,
   formatClock12h,
@@ -13,6 +14,8 @@ import { ArrowLeft, Mail, MapPin, RotateCcw, Sparkles, Timer, User } from "lucid
 import { useEffect, useMemo, useState } from "react";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
 import { Slider } from "~/components/controls";
+import { Badge } from "~/components/ui/badge";
+import { Button, buttonVariants } from "~/components/ui/button";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
@@ -86,6 +89,7 @@ function AssessmentTable(props: {
   readonly items: ReadonlyArray<Assessment>;
   readonly course: Course;
   readonly effectiveWeights: Readonly<Record<string, number>>;
+  readonly droppedIds: ReadonlySet<string>;
   readonly categoryMode: boolean;
   readonly onError: (message: string) => void;
 }) {
@@ -119,13 +123,17 @@ function AssessmentTable(props: {
           <tbody>
             {props.items.map((a) => {
               const cat = a.categoryId ? categories.get(a.categoryId) : undefined;
+              const dropped = props.droppedIds.has(a.id);
+              const isMissed = a.state === "missed" || (a.score === null && classifyUrgency(a, now).missed);
               return (
-                <tr key={a.id} className="border-b border-line last:border-b-0 hover:bg-hover">
+                <tr key={a.id} className={cx("border-b border-line last:border-b-0 hover:bg-hover", dropped && "opacity-60")}>
                   <td className="px-4 py-2">
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate font-medium">{a.title}</span>
-                      {a.state === "missing" && <span className="chip bg-bad-soft text-bad">Missing</span>}
-                      {a.state === "excused" && <span className="chip bg-surface-2 text-fg-muted">Excused</span>}
+                      <span className={cx("truncate font-medium", dropped && "line-through decoration-muted-foreground/60")}>{a.title}</span>
+                      {dropped && <Badge variant="secondary" size="sm" title="Dropped under course drop-lowest rule">Dropped</Badge>}
+                      {isMissed && !dropped && <Badge variant="secondary" size="sm">Missed</Badge>}
+                      {a.state === "missing" && !isMissed && <Badge variant="error" size="sm">Missing</Badge>}
+                      {a.state === "excused" && <Badge variant="secondary" size="sm">Excused</Badge>}
                       {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="ml-auto flex-none" />}
                     </div>
                     {cat && <div className="text-xs text-fg-subtle">{cat.name}</div>}
@@ -156,6 +164,7 @@ function AssessmentTable(props: {
 
 // ── Live deterministic grade simulator (runs @hayzen/core on the client) ─────
 function Simulator({ course, items }: { readonly course: Course; readonly items: ReadonlyArray<Assessment> }) {
+  const now = useNow();
   const [target, setTarget] = useState(80);
   const [whatIf, setWhatIf] = useState<Record<string, string>>({});
 
@@ -170,7 +179,7 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
 
   const result = useMemo(() => evaluateCourseGrades(course, items, target, scenario), [course, items, target, scenario]);
   const sim = result.simulation;
-  const open = items.filter((a) => a.score === null && a.state !== "excused");
+  const open = items.filter((a) => a.score === null && a.state !== "excused" && a.state !== "missed" && !classifyUrgency(a, now).missed);
   const letter = universityLetterGrade(target, course.universityId);
   const letters = getUniversity(course.universityId).letterGrades;
   const hasWhatIf = Object.keys(scenario).length > 0;
@@ -250,9 +259,9 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
           <div className="mb-1.5 flex items-center justify-between">
             <span className="eyebrow">Try scores</span>
             {hasWhatIf && (
-              <button type="button" className="btn btn-ghost btn-sm -mr-2 text-fg-subtle" onClick={() => setWhatIf({})}>
-                <RotateCcw size={13} /> Reset
-              </button>
+              <Button size="xs" variant="ghost" className="-mr-2" onClick={() => setWhatIf({})}>
+                <RotateCcw /> Reset
+              </Button>
             )}
           </div>
           <ul className="divided">
@@ -311,16 +320,18 @@ export default function CourseDetailPage() {
     return (
       <div className="enter">
         <PageHeader title="Course not found" />
-        <EmptyNote action={<Link to="/courses" className="btn btn-secondary btn-sm">All courses</Link>}>This course isn't in your semester anymore.</EmptyNote>
+        <EmptyNote action={<Link to="/courses" className={buttonVariants({ size: "sm", variant: "outline" })}>All courses</Link>}>This course isn't in your semester anymore.</EmptyNote>
       </div>
     );
   }
 
   const bySort = (a: Assessment, b: Assessment) => dueSortKeyMs(a.due) - dueSortKeyMs(b.due);
   const graded = items.filter((a) => a.score !== null).sort(bySort);
-  const upcoming = items.filter((a) => a.score === null && (a.state === "upcoming" || a.state === "missing")).sort(bySort);
+  const upcoming = items.filter((a) => a.score === null && (a.state === "upcoming" || a.state === "missing") && !classifyUrgency(a, now).missed).sort(bySort);
   const submitted = items.filter((a) => a.score === null && (a.state === "submitted" || a.state === "graded")).sort(bySort);
+  const missed = items.filter((a) => a.score === null && (a.state === "missed" || ((a.state === "upcoming" || a.state === "missing") && classifyUrgency(a, now).missed))).sort(bySort);
   const excused = items.filter((a) => a.score === null && a.state === "excused");
+  const droppedIds = new Set<string>(grades.droppedAssessmentIds);
   const sources = semester.sources.filter((s) => s.courseId === course.id);
   const meetings = semester.meetings
     .filter((m) => m.courseId === course.id)
@@ -330,7 +341,7 @@ export default function CourseDetailPage() {
     .filter((e) => examCourse(semester, e)?.id === course.id)
     .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
 
-  const tableProps = { course, effectiveWeights: grades.effectiveWeights, categoryMode: grades.categoryMode, onError: setError };
+  const tableProps = { course, effectiveWeights: grades.effectiveWeights, droppedIds, categoryMode: grades.categoryMode, onError: setError };
 
   return (
     <div className="enter">
@@ -352,7 +363,7 @@ export default function CourseDetailPage() {
         }
         actions={
           <div className="flex items-center gap-4">
-          <Link to="/" search={{ q: `Give me a status report on ${course.code}: where I stand, what's next, and what I need on the rest.`, send: true }} className="btn btn-secondary btn-sm">
+          <Link to="/" search={{ q: `Give me a status report on ${course.code}: where I stand, what's next, and what I need on the rest.`, send: true }} className={buttonVariants({ size: "sm", variant: "outline" })}>
             <Sparkles size={13} /> Ask about {course.code}
           </Link>
           {s.currentPercent !== null ? (
@@ -374,6 +385,7 @@ export default function CourseDetailPage() {
           <AssessmentTable title="Coming up" items={upcoming} {...tableProps} />
           <AssessmentTable title="Submitted, awaiting grade" items={submitted} {...tableProps} />
           <AssessmentTable title="Graded" items={graded} {...tableProps} />
+          <AssessmentTable title="Past / Missed" items={missed} {...tableProps} />
           <AssessmentTable title="Excused" items={excused} {...tableProps} />
           {!grades.categoryMode && Math.abs(s.totalWeight - 100) > 0.01 && items.length > 0 && (
             <p className="nums -mt-4 mb-8 text-[0.82rem] text-warn">

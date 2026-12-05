@@ -18,6 +18,7 @@ import {
 import { useMemo, useState, type ReactNode } from "react";
 import { EmptyNote, PageHeader, Progress, Section, SourceChip, Stat } from "~/components/bits";
 import { Select } from "~/components/controls";
+import { Button, buttonVariants } from "~/components/ui/button";
 import { cx } from "~/lib/format";
 import { cgpaOf } from "~/lib/schedule";
 import { useHayzen, useSemester, useUi } from "~/state/store";
@@ -265,9 +266,9 @@ function CgpaSimulator() {
         <h2 className="text-[0.8125rem] font-semibold">CGPA what-if</h2>
         <span className="text-[0.68rem] text-fg-subtle">{uni.shortName} {uni.gpaMaximum}-point scale</span>
         {rows !== null && (
-          <button type="button" className="btn btn-ghost btn-sm ml-auto h-6" onClick={() => setRows(null)}>
-            <RotateCcw size={12} /> Reset
-          </button>
+          <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setRows(null)}>
+            <RotateCcw /> Reset
+          </Button>
         )}
       </div>
 
@@ -337,13 +338,14 @@ function CgpaSimulator() {
             </li>
           ))}
         </ul>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm mt-2"
+        <Button
+          size="xs"
+          variant="ghost"
+          className="mt-2"
           onClick={() => setPlanned([...planned, { key: `row_${Date.now()}`, code: "", credits: defaultCredits, grade: gradeOptions[3]?.value ?? "B+" }])}
         >
-          <Plus size={12} /> Add course
-        </button>
+          <Plus /> Add course
+        </Button>
         {result.unmappedGrades.length > 0 && <p className="mt-2 text-[0.72rem] text-warn">Ignored unknown grades: {result.unmappedGrades.join(", ")}</p>}
         {!hasTranscript && <p className="mt-2 text-[0.72rem] text-fg-subtle">No transcript yet — the projection covers only the courses above.</p>}
       </div>
@@ -473,7 +475,7 @@ export default function DegreePage() {
         title="Degree & Transcript"
         note="Your program, official grades, CGPA and remaining requirements — computed on this computer."
         actions={
-          <Link to="/" search={{ q: "Using my degree audit and transcript, what should I take next term to stay on track?", send: true }} className="btn btn-secondary btn-sm">
+          <Link to="/" search={{ q: "Using my degree audit and transcript, what should I take next term to stay on track?", send: true }} className={buttonVariants({ size: "sm", variant: "outline" })}>
             <Sparkles size={13} /> Plan next term
           </Link>
         }
@@ -484,9 +486,9 @@ export default function DegreePage() {
           className="mb-7"
           action={
             mode === "live" ? (
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => setConnectOpen(true)}>
+              <Button size="sm" onClick={() => setConnectOpen(true)}>
                 Connect your university
-              </button>
+              </Button>
             ) : undefined
           }
         >

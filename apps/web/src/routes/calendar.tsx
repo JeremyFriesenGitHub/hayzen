@@ -13,6 +13,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { CalendarDays, ChevronLeft, ChevronRight, MapPin, Timer } from "lucide-react";
 import { useMemo, useState } from "react";
 import { CourseTag, EmptyNote, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
+import { Button } from "~/components/ui/button";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, meetingOccursOn, WEEK_ORDER, weekdayOf } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { useHayzen, useNow, useSemester } from "~/state/store";
@@ -103,11 +104,13 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
                         "block truncate rounded border-l-2 px-1.5 py-0.5 text-[0.68rem] leading-tight",
                         isDone(a)
                           ? "border-fg-subtle bg-surface-2 text-fg-subtle line-through"
-                          : u.urgency === "overdue" || u.urgency === "due_today"
-                            ? "border-bad bg-bad-soft text-bad"
-                            : u.urgency === "due_soon"
-                              ? "border-warn bg-warn-soft text-warn"
-                              : "border-line-strong bg-surface-2 text-fg-muted",
+                          : u.missed || a.state === "missed"
+                            ? "border-line-strong bg-surface-2 text-fg-subtle opacity-70"
+                            : u.status === "overdue" || u.status === "due_today"
+                              ? "border-bad bg-bad-soft text-bad"
+                              : u.status === "due_soon"
+                                ? "border-warn bg-warn-soft text-warn"
+                                : "border-line-strong bg-surface-2 text-fg-muted",
                       )}
                     >
                       <span className="font-mono font-semibold">{course?.code}</span> {a.title}
@@ -216,7 +219,7 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
             {day.due.map((a) => {
               const u = classifyUrgency(a, now);
               return (
-                <li key={a.id} className={cx("flex items-center gap-3 px-3.5 py-2", isDone(a) && "opacity-50")}>
+                <li key={a.id} className={cx("flex items-center gap-3 px-3.5 py-2", (isDone(a) || u.missed || a.state === "missed") && "opacity-55")}>
                   <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-medium">
                     {a.due && !a.due.dateOnly ? formatDueLabel(a.due, now, a.due.tz).split(" · ")[1] : "Due"}
                   </span>
@@ -224,7 +227,7 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
                     {a.title}
                   </Link>
                   <CourseTag course={courses.get(a.courseId)} />
-                  {isDone(a) ? <span className="chip bg-ok-soft text-ok">Done</span> : <UrgencyTag urgency={u.urgency} daysUntil={u.daysUntil} />}
+                  {isDone(a) ? <span className="chip bg-ok-soft text-ok">Done</span> : <UrgencyTag urgency={u.status} daysUntil={u.daysUntil} />}
                 </li>
               );
             })}
@@ -377,16 +380,16 @@ export default function CalendarPage() {
                 </button>
               ))}
             </div>
-            <div className="flex items-center rounded-md border border-line bg-surface p-0.5">
-              <button type="button" className="btn btn-ghost btn-icon size-6" aria-label="Earlier" onClick={() => setOffset((o) => o - 1)}>
-                <ChevronLeft size={14} />
-              </button>
-              <button type="button" className="btn btn-ghost btn-sm h-6" disabled={offset === 0} onClick={() => setOffset(0)}>
-                <CalendarDays size={12} /> {view === "week" ? "This week" : "Today"}
-              </button>
-              <button type="button" className="btn btn-ghost btn-icon size-6" aria-label="Later" onClick={() => setOffset((o) => o + 1)}>
-                <ChevronRight size={14} />
-              </button>
+            <div className="flex items-center rounded-lg border border-border bg-card p-0.5">
+              <Button size="icon-xs" variant="ghost" aria-label="Earlier" onClick={() => setOffset((o) => o - 1)}>
+                <ChevronLeft />
+              </Button>
+              <Button size="xs" variant="ghost" disabled={offset === 0} onClick={() => setOffset(0)}>
+                <CalendarDays /> {view === "week" ? "This week" : "Today"}
+              </Button>
+              <Button size="icon-xs" variant="ghost" aria-label="Later" onClick={() => setOffset((o) => o + 1)}>
+                <ChevronRight />
+              </Button>
             </div>
           </>
         }

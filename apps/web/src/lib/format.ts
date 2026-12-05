@@ -1,5 +1,5 @@
 import type { ClassMeeting, CourseColor, DueAt, IsoDate, Weekday } from "@hayzen/contracts";
-import { DEFAULT_TIMEZONE, getLocalParts, type UrgencyLevel } from "@hayzen/core";
+import { DEFAULT_TIMEZONE, getLocalParts, type AssessmentUrgencyStatus } from "@hayzen/core";
 
 // ── Course colours: static class strings so Tailwind can see them ─────────────
 export const COURSE_COLOR: Readonly<Record<CourseColor, { readonly chip: string; readonly bar: string; readonly soft: string; readonly text: string }>> = {
@@ -13,8 +13,10 @@ export const COURSE_COLOR: Readonly<Record<CourseColor, { readonly chip: string;
 // ── Urgency: always a word, plus brick/amber. Never a course colour. ─────────
 export type UrgencyTone = "brick" | "amber" | "quiet";
 
-export function urgencyLabel(urgency: UrgencyLevel, daysUntil: number | null): { readonly word: string; readonly tone: UrgencyTone } {
+export function urgencyLabel(urgency: AssessmentUrgencyStatus, daysUntil: number | null): { readonly word: string; readonly tone: UrgencyTone } {
   switch (urgency) {
+    case "missed":
+      return { word: "Missed", tone: "quiet" };
     case "overdue":
       return { word: "Overdue", tone: "brick" };
     case "due_today":

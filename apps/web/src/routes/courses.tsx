@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { MapPin, Plus, Timer } from "lucide-react";
 import { useMemo } from "react";
 import { CourseTag, EmptyNote, PageHeader, Progress, UrgencyTag } from "~/components/bits";
+import { Button } from "~/components/ui/button";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, formatDay, MEETING_KIND_SHORT, pct, WEEK_ORDER } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { useHayzen, useNow, useSemester, useUi } from "~/state/store";
@@ -20,15 +21,23 @@ export default function CoursesPage() {
         const items = semester.assessments.filter((a) => a.courseId === course.id);
         const grades = evaluateCourseGrades(course, items);
         const next = items
-          .filter((a) => (a.state === "upcoming" || a.state === "missing") && a.due)
+          .filter(
+            (a) =>
+              a.score === null &&
+              (a.state === "upcoming" || a.state === "missing") &&
+              Boolean(a.due) &&
+              !classifyUrgency(a, now).missed,
+          )
           .sort((a, b) => dueSortKeyMs(a.due) - dueSortKeyMs(b.due))[0];
-        const exam = (semester.exams ?? []).filter((e) => e.date >= today && examCourse(semester, e)?.id === course.id).sort((a, b) => a.date.localeCompare(b.date))[0];
+        const exam = (semester.exams ?? [])
+          .filter((e) => e.date >= today && examCourse(semester, e)?.id === course.id)
+          .sort((a, b) => a.date.localeCompare(b.date))[0];
         const meetings = semester.meetings
           .filter((m) => m.courseId === course.id)
           .sort((a, b) => WEEK_ORDER.indexOf(a.day) - WEEK_ORDER.indexOf(b.day) || a.startTime.localeCompare(b.startTime));
         return { course, grades, next, exam, meetings, count: items.length };
       }),
-    [semester, today],
+    [semester, today, now],
   );
 
   return (
@@ -38,18 +47,18 @@ export default function CoursesPage() {
         note={semester.termLabel || undefined}
         actions={
           semester.courses.length > 0 ? (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAddDialog("assessment")}>
-              <Plus size={13} /> Assessment
-            </button>
+            <Button size="sm" variant="outline" onClick={() => setAddDialog("assessment")}>
+              <Plus /> Assessment
+            </Button>
           ) : undefined
         }
       />
       {cards.length === 0 ? (
         <EmptyNote
           action={
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setConnectOpen(true)}>
+            <Button size="sm" onClick={() => setConnectOpen(true)}>
               Connect your university
-            </button>
+            </Button>
           }
         >
           Courses appear here after your first sync.
@@ -102,7 +111,7 @@ export default function CoursesPage() {
                   <div className="mt-auto space-y-1.5 px-4 pb-3 pt-3 text-[0.75rem]">
                     {next && urgency ? (
                       <div className="flex items-center gap-2">
-                        <UrgencyTag urgency={urgency.urgency} daysUntil={urgency.daysUntil} />
+                        <UrgencyTag urgency={urgency.status} daysUntil={urgency.daysUntil} />
                         <span className="min-w-0 flex-1 truncate">{next.title}</span>
                         <span className="nums flex-none text-fg-subtle">{formatDueLabel(next.due, now, next.due?.tz)}</span>
                       </div>

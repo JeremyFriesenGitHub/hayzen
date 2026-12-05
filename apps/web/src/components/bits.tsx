@@ -1,5 +1,5 @@
 import type { Course, SourceAuthority, SourceId } from "@hayzen/contracts";
-import type { UrgencyLevel } from "@hayzen/core";
+import type { AssessmentUrgencyStatus } from "@hayzen/core";
 import { FileText } from "lucide-react";
 import type { ReactNode } from "react";
 import { COURSE_COLOR, cx, TONE_CLASS, urgencyLabel } from "~/lib/format";
@@ -17,7 +17,7 @@ export function CourseTag({ course, code, className }: { readonly course: Course
   );
 }
 
-export function UrgencyTag({ urgency, daysUntil }: { readonly urgency: UrgencyLevel; readonly daysUntil: number | null }) {
+export function UrgencyTag({ urgency, daysUntil }: { readonly urgency: AssessmentUrgencyStatus; readonly daysUntil: number | null }) {
   const { word, tone } = urgencyLabel(urgency, daysUntil);
   return <span className={cx("chip", TONE_CLASS[tone])}>{word}</span>;
 }

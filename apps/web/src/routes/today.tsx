@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { CalendarClock, Clock, Inbox, ListChecks, MapPin, Plus, Sparkles, Timer, Trash2, User } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { CourseTag, EmptyNote, InlineError, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
+import { Button, buttonVariants } from "~/components/ui/button";
 import { DiffBlock } from "~/components/ChangeCard";
 import { countdownLabel, cx, durationLabel, formatDay, MEETING_KIND_SHORT, pct } from "~/lib/format";
 import { findNextClass, minutesLabel, upcomingExams, type UpcomingExam } from "~/lib/schedule";
@@ -155,7 +156,7 @@ function DeadlineRow({ item }: { readonly item: RankedAssessment }) {
   return (
     <li className="flex items-center gap-3 px-3.5 py-2">
       <div className="w-[5.4rem] flex-none">
-        <UrgencyTag urgency={item.urgency} daysUntil={item.daysUntil} />
+        <UrgencyTag urgency={item.status} daysUntil={item.daysUntil} />
       </div>
       <div className="min-w-0 flex-1">
         <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="block truncate text-[0.8125rem] font-medium hover:text-brand-ink">
@@ -309,11 +310,11 @@ export default function TodayPage() {
         note={<span className="nums">{formatDay(local.date, { weekday: "long", month: "long", day: "numeric" })}</span>}
         actions={
           <>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAddDialog("task")}>
-              <Plus size={13} /> Task
-            </button>
-            <Link to="/" search={{ q: "What should I focus on today?", send: true }} className="btn btn-primary btn-sm">
-              <Sparkles size={13} /> Plan my day
+            <Button size="sm" variant="outline" onClick={() => setAddDialog("task")}>
+              <Plus /> Task
+            </Button>
+            <Link to="/" search={{ q: "What should I focus on today?", send: true }} className={buttonVariants({ size: "sm" })}>
+              <Sparkles /> Plan my day
             </Link>
           </>
         }
@@ -323,9 +324,9 @@ export default function TodayPage() {
         <EmptyNote
           action={
             mode === "live" ? (
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => setConnectOpen(true)}>
+              <Button size="sm" onClick={() => setConnectOpen(true)}>
                 Connect your university
-              </button>
+              </Button>
             ) : undefined
           }
         >
@@ -367,6 +368,11 @@ export default function TodayPage() {
             {undated.length > 0 && (
               <p className="text-[0.75rem] text-fg-subtle">
                 <span className="nums">{undated.length}</span> assessment{undated.length === 1 ? " has" : "s have"} no due date yet — see each course.
+              </p>
+            )}
+            {snap.missedAssessments.length > 0 && (
+              <p className="mt-1 text-[0.75rem] text-fg-subtle">
+                <span className="nums">{snap.missedAssessments.length}</span> past missed assessment{snap.missedAssessments.length === 1 ? "" : "s"} — see each course.
               </p>
             )}
           </div>
