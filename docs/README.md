@@ -9,6 +9,7 @@
 - [02 · University Connectors & Single-SSO](internals/02_university-connectors.md) — How single-SSO sync works across Brightspace, Ellucian Banner SSB, and uAchieve, Banner traps, and how to add your university or a new platform driver.
 - [03 · AI Providers & Tools](internals/03_ai-and-tools.md) — Model-agnostic provider layer (local CLI subscriptions, ChatGPT OAuth, Ollama, API keys), shared AI/MCP tool registry, and citation verification.
 - [04 · Testing & Performance](internals/04_testing-and-performance.md) — Test strategy, anonymized parser fixtures, and RAM/startup profiling.
+- [05 · Materials, Annotations, Side View & iPad](internals/05_materials-annotations-ipad.md) — Brightspace/local course materials, T3 Code-style multi-tab Side View, universal drag-and-drop, live iPad PencilKit sync, and deferred AI tool engine.
 
 ## Operations & Maintenance (`docs/operations/`)
 - [00 · Development Runbook](operations/00_development.md) — Prerequisites, local dev commands, Windows `ELECTRON_RUN_AS_NODE` gotcha, and data directory locations.
