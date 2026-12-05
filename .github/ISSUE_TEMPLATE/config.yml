@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Add your university (Contributor Guide)
+    url: https://github.com/omaribrahim6/hayzen/blob/main/CONTRIBUTING-UNIVERSITIES.md
+    about: Step-by-step instructions to add a university manifest in under 40 lines.
+  - name: Discussions & Feature Ideas
+    url: https://github.com/omaribrahim6/hayzen/discussions
+    about: Propose new features, ask questions, or share study workflows.

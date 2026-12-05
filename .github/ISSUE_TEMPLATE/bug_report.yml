@@ -1,0 +1,86 @@
+name: Bug report
+description: Report broken behavior, sync issues, parser bugs, crashes, or performance regressions.
+title: "[Bug]: "
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for broken behavior, regressions, crashes, or sync/parser problems.
+        To request support for a new university, use the **University integration request** form instead.
+        **Never paste student IDs, passwords, cookies, API keys, or OAuth tokens.**
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I redacted all personal data (student ID, cookies, API keys, tokens) from logs and screenshots.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - University connector (Brightspace / Banner / myAudit)
+        - AI Assistant & Providers
+        - apps/web (UI)
+        - apps/server (SQLite / RPC / MCP)
+        - apps/desktop (Electron shell / SSO browser)
+        - packages/contracts or packages/core (grades / CGPA / parsers)
+        - Build, CI, or packaging
+        - Docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: university
+    attributes:
+      label: University (if applicable)
+      placeholder: Carleton University, uOttawa, etc.
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Hayzen Desktop
+        2. Click Sync all in the sidebar
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: Timetable, exam schedule, and Brightspace courses sync cleanly.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      placeholder: Sync stops with HTTP 403 / session expired / blank schedule.
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Hayzen version or commit SHA, Node/pnpm version, AI provider if relevant.
+      placeholder: Windows 11, main @ abc1234, Node 22.19, Claude local CLI
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or error message
+      render: shell

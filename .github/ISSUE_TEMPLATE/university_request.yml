@@ -1,0 +1,86 @@
+name: University integration request
+description: Request or coordinate adding support for your university's LMS, SIS, or degree audit.
+title: "[University]: "
+labels:
+  - university
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Want Hayzen to work at your university? Fill out the platforms your school uses below.
+        If your school uses **Brightspace (D2L)**, **Ellucian Banner SSB**, or **uAchieve**, adding it often takes **under 40 lines** in a PR — see [CONTRIBUTING-UNIVERSITIES.md](../../CONTRIBUTING-UNIVERSITIES.md).
+
+  - type: input
+    id: university_name
+    attributes:
+      label: University name & domain
+      placeholder: McGill University (mcgill.ca)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: lms
+    attributes:
+      label: Learning Management System (LMS)
+      options:
+        - Brightspace (D2L)
+        - Canvas
+        - Moodle
+        - Blackboard
+        - Other / Custom
+    validations:
+      required: true
+
+  - type: input
+    id: lms_url
+    attributes:
+      label: LMS URL
+      placeholder: https://mycourses2.mcgill.ca
+
+  - type: dropdown
+    id: sis
+    attributes:
+      label: Student Information System (timetable, exams, official grades)
+      options:
+        - Ellucian Banner Self-Service (SSB)
+        - PeopleSoft / Campus Solutions (e.g. uoZone, Quest)
+        - Workday Student
+        - Acorn / Custom
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: sis_url
+    attributes:
+      label: Portal / SIS URL
+      placeholder: https://horizon.mcgill.ca
+
+  - type: input
+    id: audit
+    attributes:
+      label: Degree Audit system (if any)
+      placeholder: uAchieve, DegreeWorks, custom, or none
+
+  - type: input
+    id: gpa_scale
+    attributes:
+      label: Grading / GPA scale
+      placeholder: 4.0 scale (A=85+, A-=80+, ...), 12.0 scale, 10.0 scale
+
+  - type: dropdown
+    id: single_sso
+    attributes:
+      label: Does one SSO login work across LMS and SIS?
+      options:
+        - Yes (Microsoft Entra / ADFS / Shibboleth / CAS)
+        - No (separate logins)
+        - Not sure
+
+  - type: checkboxes
+    id: contributor
+    attributes:
+      label: Contributing
+      options:
+        - label: I am a student at this university and can help test or open a PR.
