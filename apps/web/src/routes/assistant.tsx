@@ -144,20 +144,18 @@ interface ToolActivity {
 }
 
 const TOOL_LABELS: Readonly<Record<string, string>> = {
-  get_semester: "Read semester",
   get_today: "Checked today",
-  list_assessments: "Listed assessments",
+  search_semester: "Searched semester",
   get_course: "Opened course",
-  get_grades: "Calculated grades",
-  simulate_grades: "Ran grade simulator",
-  simulate_cgpa: "Ran CGPA simulator",
-  get_transcript: "Read transcript",
-  get_degree_audit: "Read degree audit",
-  get_exams: "Read exam schedule",
-  get_timetable: "Read timetable",
-  find_study_slots: "Found free study slots",
-  search_sources: "Searched sources",
+  get_assessment: "Read assessment",
   get_source: "Read source",
+  simulate_grade: "Ran grade simulator",
+  simulate_cgpa: "Ran CGPA simulator",
+  get_class_schedule: "Read class timetable",
+  get_exam_schedule: "Read exam schedule",
+  get_transcript_and_cgpa: "Read transcript & CGPA",
+  get_degree_audit: "Read degree audit",
+  find_study_slots: "Found free study slots",
   propose_change: "Drafted Inbox change",
 };
 
