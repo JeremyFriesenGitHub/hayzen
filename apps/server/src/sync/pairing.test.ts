@@ -351,11 +351,14 @@ describe("/ipad Apple Pencil companion PWA", () => {
   it("is self-contained and its inline script compiles", () => {
     expect(IPAD_PWA_HTML).not.toMatch(/<script[^>]+src=/i);
     expect(IPAD_PWA_HTML).not.toMatch(/https?:\/\/(?!schemas)/i);
-    expect(() => new Script(inlineScript(), { filename: "ipad-pwa.js" })).not.toThrow();
+    expect(IPAD_PWA_HTML).not.toMatch(/[\x00-\x08\x0b\x0c\x0e-\x1f]/);
+    const script = inlineScript();
+    expect(() => new Function(script)).not.toThrow();
+    expect(() => new Script(script, { filename: "ipad-pwa.js" })).not.toThrow();
     expect(JSON.parse(IPAD_MANIFEST_JSON)).toMatchObject({ start_url: "/ipad", display: "standalone" });
   });
 
-  it("ships eraser, undo, lasso → Ask Desktop AI, offline queue + sinceSeq catch-up, drawer search, and Follow-Me", () => {
+  it("ships eraser, undo, lasso → Ask Desktop AI, offline queue + sinceSeq catch-up, drawer organizer, margin filters, and Follow-Me", () => {
     const html = IPAD_PWA_HTML;
     const script = inlineScript();
 
@@ -384,11 +387,98 @@ describe("/ipad Apple Pencil companion PWA", () => {
     expect(script).toContain("{ sinceSeq: lastSeq }");
     expect(script).toContain("if (op.seq > lastSeq) lastSeq = op.seq;");
 
-    // Materials drawer search + course filter; Follow-Me cursor on material/page changes.
+    // Materials drawer search + course filter + By folder / By type 2-level collapsible tree.
     expect(html).toContain('id="matSearch"');
     expect(html).toContain('id="courseFilter"');
+    expect(html).toContain('id="btnOrgFolder"');
+    expect(html).toContain('id="btnOrgType"');
+    expect(html).toContain("By folder");
+    expect(html).toContain("By type");
+    expect(script).toContain("function naturalCompare(");
+    expect(script).toContain("function classifyMaterialCategory(");
+    expect(script).toContain("function organizeCourseMaterials(");
+    expect(script).toContain("function ensureActiveExpanded(");
+    for (const label of [
+      "Syllabus & Info",
+      "Lectures & Slides",
+      "Labs & Tutorials",
+      "Assignments & Projects",
+      "Exams & Review",
+      "Other Files",
+    ]) {
+      expect(script).toContain(`"${label}"`);
+    }
+    expect(script).toContain("tree-course-btn");
+    expect(script).toContain("tree-folder-btn");
+
+    // Margin pane tag filter pills + This page / All pages scope toggle with cross-page jump.
+    expect(html).toContain('id="btnScopePage"');
+    expect(html).toContain('id="btnScopeAll"');
+    expect(html).toContain("This page");
+    expect(html).toContain("All pages");
+    expect(html).toContain('id="annTagBar"');
+    for (const filter of ["all", "key", "confused", "exam", "formula", "ai"]) {
+      expect(html).toContain(`data-filter="${filter}"`);
+    }
+    expect(script).toContain("function matchesTagFilter(");
+    expect(script).toContain("openMaterial(activeMat, a.pageNumber)");
+
+    // Follow-Me cursor on material/page changes.
     expect(script).toContain('fetch("/cursors"');
     expect(script).toMatch(/async function openMaterial\([\s\S]*?broadcastCursor\(\);/);
+  });
+
+  it("organizes materials with the same natural sort and category classification as Desktop", () => {
+    const script = inlineScript();
+    const start = script.indexOf("const MATERIAL_CATEGORY_ORDER");
+    const end = script.indexOf("function courseLabel(");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const organizerSlice = script.slice(start, end);
+    const factory = new Function(
+      `${organizerSlice}\nreturn { naturalCompare, classifyMaterialCategory, organizeCourseMaterials };`,
+    ) as () => {
+      naturalCompare: (a: string, b: string) => number;
+      classifyMaterialCategory: (m: { title: string; fileName: string; modulePath?: string; mimeType?: string }) => string;
+      organizeCourseMaterials: (
+        items: Array<{ id: string; title: string; fileName: string; modulePath?: string; mimeType?: string }>,
+        mode: "folder" | "category",
+        courseCode?: string,
+      ) => Array<{ id: string; label: string; category: string; items: Array<{ id: string; title: string }> }>;
+    };
+    const { naturalCompare, classifyMaterialCategory, organizeCourseMaterials } = factory();
+
+    expect(["Lecture 10", "Lecture 2", "Lecture 1"].sort(naturalCompare)).toEqual([
+      "Lecture 1",
+      "Lecture 2",
+      "Lecture 10",
+    ]);
+    expect(["Lab 6", "Lab 2", "Lab 10", "Lab 1"].sort(naturalCompare)).toEqual([
+      "Lab 1",
+      "Lab 2",
+      "Lab 6",
+      "Lab 10",
+    ]);
+
+    expect(classifyMaterialCategory({ title: "Course Outline", fileName: "outline.pdf" })).toBe("syllabus");
+    expect(classifyMaterialCategory({ title: "Week 4 Slides", fileName: "lec4.pptx" })).toBe("lectures");
+    expect(classifyMaterialCategory({ title: "Lab 3 Instructions", fileName: "lab3.pdf" })).toBe("labs");
+    expect(classifyMaterialCategory({ title: "Assignment 2", fileName: "a2.pdf" })).toBe("assignments");
+    expect(classifyMaterialCategory({ title: "Midterm Review", fileName: "midterm.pdf" })).toBe("exams");
+    expect(classifyMaterialCategory({ title: "Dataset", fileName: "data.csv" })).toBe("other");
+
+    const sample = [
+      { id: "1", title: "Lecture 10", fileName: "lec10.pdf", modulePath: "SYSC 2310 / Lectures" },
+      { id: "2", title: "Lecture 2", fileName: "lec2.pdf", modulePath: "SYSC 2310 / Lectures" },
+      { id: "3", title: "Course Syllabus", fileName: "syllabus.pdf", modulePath: "SYSC 2310 / Course Info" },
+      { id: "4", title: "Midterm Practice", fileName: "midterm.pdf", modulePath: "SYSC 2310 / Exams" },
+    ];
+    const byFolder = organizeCourseMaterials(sample, "folder", "SYSC 2310");
+    expect(byFolder.map((g) => g.label)).toEqual(["Course Info", "Lectures", "Exams"]);
+    expect(byFolder[1]!.items.map((m) => m.title)).toEqual(["Lecture 2", "Lecture 10"]);
+
+    const byType = organizeCourseMaterials(sample, "category", "SYSC 2310");
+    expect(byType.map((g) => g.label)).toEqual(["Syllabus & Info", "Lectures & Slides", "Exams & Review"]);
   });
 
   it("is served at /ipad with no-store caching", async () => {

@@ -64,12 +64,27 @@ export const IPAD_PWA_HTML = `<!doctype html>
     .main { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
     .drawer { width: 270px; border-right: 1px solid var(--border); background: #101014; overflow-y: auto; padding: 10px; flex: none; }
     .drawer.hidden { display: none; }
-    .drawer-head { position: sticky; top: -10px; margin: -10px -10px 8px; padding: 10px; background: #101014; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; z-index: 1; }
+    .drawer-head { position: sticky; top: -10px; margin: -10px -10px 8px; padding: 10px; background: #101014; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; z-index: 2; }
     .field { width: 100%; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--bg); font-size: 13px; }
-    .mat-item { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 9px 10px; margin-bottom: 4px; cursor: pointer; }
+    .seg { display: flex; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 2px; gap: 2px; }
+    .seg-btn { flex: 1; border: 0; background: transparent; color: var(--muted); border-radius: 7px; padding: 5px 8px; font-size: 11px; font-weight: 600; cursor: pointer; text-align: center; white-space: nowrap; }
+    .seg-btn.active { background: var(--card2); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.35); }
+    .tree-course { margin-bottom: 6px; }
+    .tree-course-btn { width: 100%; display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: 9px; border: 1px solid transparent; background: rgba(255,255,255,.025); color: var(--fg); font-size: 12px; font-weight: 700; letter-spacing: .01em; cursor: pointer; text-align: left; }
+    .tree-course-btn:hover { background: var(--card2); border-color: var(--border); }
+    .tree-course-body { padding: 4px 0 2px 4px; }
+    .tree-folder { margin-bottom: 3px; }
+    .tree-folder-btn { width: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 11px; font-weight: 600; cursor: pointer; text-align: left; }
+    .tree-folder-btn:hover { background: var(--card2); color: var(--fg); }
+    .tree-folder-body { padding: 2px 0 2px 8px; border-left: 1px solid var(--border); margin-left: 10px; }
+    .tree-chev { width: 10px; flex: none; font-size: 10px; color: var(--muted); text-align: center; }
+    .tree-lbl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tree-cnt { font-size: 10px; font-weight: 600; color: var(--muted); background: var(--card2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; flex: none; }
+    .mat-item { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 7px 9px; margin-bottom: 3px; cursor: pointer; }
     .mat-item:hover, .mat-item.active { background: var(--card2); border-color: var(--border); }
-    .mat-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .mat-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .mat-item.active { border-color: rgba(99,102,241,.55); }
+    .mat-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mat-sub { font-size: 11px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .stage { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; background: #09090b; }
     .canvas-wrap { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; padding: 18px; position: relative; }
     .page-sheet { position: relative; width: min(860px, 100%); min-height: 920px; background: #121216; border: 1px solid var(--border); border-radius: 12px; padding: 28px 32px; box-shadow: 0 12px 40px rgba(0,0,0,.45); }
@@ -93,7 +108,18 @@ export const IPAD_PWA_HTML = `<!doctype html>
     .ann-card { border: 1px solid var(--border); background: var(--card); border-radius: 10px; padding: 9px 11px; margin-bottom: 8px; font-size: 12px; }
     .ann-card.ai { border-color: rgba(168,85,247,.45); background: rgba(168,85,247,.08); }
     .ann-card.ask { border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.07); }
-    .tag { display: inline-block; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 2px 6px; border-radius: 99px; background: var(--card2); color: var(--muted); }
+    .ann-card.jumpable { cursor: pointer; }
+    .ann-card.jumpable:hover { border-color: var(--brand); background: var(--card2); }
+    .ann-card.current-page { box-shadow: inset 2px 0 0 var(--brand); }
+    .ann-page { margin-left: auto; font-size: 10px; font-weight: 600; color: var(--muted); background: var(--card2); border-radius: 99px; padding: 2px 6px; flex: none; }
+    .ann-card.jumpable .ann-page { color: #a5b4fc; }
+    .tag-bar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+    .tag-pill { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 999px; padding: 3px 8px; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+    .tag-pill:hover { color: var(--fg); border-color: #3a3a48; }
+    .tag-pill.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .tag-dot { width: 6px; height: 6px; border-radius: 99px; flex: none; }
+    .tag-pill.active .tag-dot { box-shadow: 0 0 0 1px rgba(255,255,255,.7); }
+    .tag { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 2px 6px; border-radius: 99px; background: var(--card2); color: var(--muted); }
     .pair-screen { max-width: 400px; margin: auto; padding: 28px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; text-align: center; }
     .pair-screen input { width: 100%; margin: 12px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font-family: ui-monospace, monospace; font-size: 16px; text-align: center; }
     .fc-box { max-width: 560px; margin: 32px auto; padding: 28px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; text-align: center; }
@@ -132,6 +158,10 @@ export const IPAD_PWA_HTML = `<!doctype html>
         <div class="drawer-head">
           <input id="matSearch" class="field" type="search" placeholder="Search materials…" autocomplete="off" />
           <select id="courseFilter" class="field"><option value="">All courses</option></select>
+          <div class="seg" role="group" aria-label="Organize materials">
+            <button id="btnOrgFolder" class="seg-btn active" type="button">By folder</button>
+            <button id="btnOrgType" class="seg-btn" type="button">By type</button>
+          </div>
         </div>
         <div id="matList"></div>
       </aside>
@@ -145,11 +175,23 @@ export const IPAD_PWA_HTML = `<!doctype html>
         <div id="cardsArea" class="canvas-wrap" style="display:none"></div>
       </section>
       <aside id="marginPane" class="margin-pane">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
           <strong style="font-size:13px">Highlights &amp; AI Notes</strong>
           <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px">
             <input id="chkAi" type="checkbox" checked /> AI layer
           </label>
+        </div>
+        <div class="seg" style="margin-bottom:8px" role="group" aria-label="Notes scope">
+          <button id="btnScopePage" class="seg-btn active" type="button">This page</button>
+          <button id="btnScopeAll" class="seg-btn" type="button">All pages</button>
+        </div>
+        <div id="annTagBar" class="tag-bar" role="group" aria-label="Filter notes by tag">
+          <button class="tag-pill active" data-filter="all" type="button">All</button>
+          <button class="tag-pill" data-filter="key" type="button"><span class="tag-dot" style="background:var(--yellow)"></span>Key</button>
+          <button class="tag-pill" data-filter="confused" type="button"><span class="tag-dot" style="background:var(--red)"></span>Confused</button>
+          <button class="tag-pill" data-filter="exam" type="button"><span class="tag-dot" style="background:var(--blue)"></span>Exam</button>
+          <button class="tag-pill" data-filter="formula" type="button"><span class="tag-dot" style="background:var(--green)"></span>Formula</button>
+          <button class="tag-pill" data-filter="ai" type="button"><span class="tag-dot" style="background:var(--purple)"></span>AI</button>
         </div>
         <div style="display:flex;gap:6px;margin-bottom:10px">
           <input id="noteInput" placeholder="Add margin note…" style="flex:1;padding:6px 9px;border-radius:8px;border:1px solid var(--border);background:var(--bg);font-size:12px" />
@@ -215,7 +257,10 @@ export const IPAD_PWA_HTML = `<!doctype html>
   let materials = [], courses = [], activeMat = null, currentPage = 1, annotations = [], flashcards = [];
   let tool = "pen", penOnly = true, inkColor = "#f4f4f6", tagName = "key", colorName = "yellow";
   let drawing = false, activePoints = [];
-  let matQuery = "", courseFilterId = "";
+  let matQuery = "", courseFilterId = "", matOrgMode = "folder";
+  const courseOpen = new Map();
+  const folderOpen = new Map();
+  let annTagFilter = "all", annScope = "page";
   // Sync bookkeeping: highest op seq seen (for sinceSeq catch-up) and the last seq applied per annotation.
   let lastSeq = 0;
   const annSeq = new Map();
@@ -423,9 +468,15 @@ export const IPAD_PWA_HTML = `<!doctype html>
       courses = [];
     }
     renderCourseFilter();
-    renderDrawer();
-    if (!activeMat && materials.length > 0) await openMaterial(materials[0], 1);
-    else if (activeMat) activeMat = materials.find((m) => m.id === activeMat.id) || activeMat;
+    if (!activeMat && materials.length > 0) {
+      await openMaterial(materials[0], 1);
+    } else {
+      if (activeMat) {
+        activeMat = materials.find((m) => m.id === activeMat.id) || activeMat;
+        ensureActiveExpanded(activeMat);
+      }
+      renderDrawer();
+    }
     flashcards = await rpc("flashcards.list", { dueOnly: false });
   }
 
@@ -442,16 +493,176 @@ export const IPAD_PWA_HTML = `<!doctype html>
     renderMargin();
   }
 
-  // ── Materials drawer: search + course filter ──
+  // ── Materials drawer: deterministic organizer + 2-level collapsible tree ──
+  const MATERIAL_CATEGORY_ORDER = ["syllabus", "lectures", "labs", "assignments", "exams", "other"];
+  const MATERIAL_CATEGORY_LABEL = {
+    syllabus: "Syllabus & Info",
+    lectures: "Lectures & Slides",
+    labs: "Labs & Tutorials",
+    assignments: "Assignments & Projects",
+    exams: "Exams & Review",
+    other: "Other Files",
+  };
+  const NATURAL_TOKEN_RE = /[0-9]+|[^0-9]+/g;
+  const DIGITS_RE = /^[0-9]+$/;
+  const NON_ALNUM_RE = /[^A-Za-z0-9]/g;
+  const CAT_SYLLABUS_RE = /(^|[^a-z0-9_])(?:syllabus|course *outline|outline|course *info|course *overview|formula *sheet|cheat *sheet|reference *sheet|schedule|calendar|welcome|start *here)(?=$|[^a-z0-9_])/;
+  const CAT_EXAMS_RE = /(^|[^a-z0-9_])(?:midterm|mid-term|final *exam|exam|quiz|quizzes|test *[0-9]*|past *paper|practice *exam|exam *review|sample *exam)(?=$|[^a-z0-9_])/;
+  const CAT_LABS_RE = /(^|[^a-z0-9_])(?:lab(?:oratory|s)?|tutorial|tut *[0-9]+|pas *[0-9]*|workshop|seminar|recitation|pre[- ]?lab)(?=$|[^a-z0-9_])/;
+  const CAT_ASSIGNMENTS_RE = /(^|[^a-z0-9_])(?:assignment|assn|homework|hw *[0-9]+|problem *set|pset|project|report|rubric|deliverable|milestone|solution|marking *scheme)(?=$|[^a-z0-9_])/;
+  const CAT_LECTURES_RE = /(^|[^a-z0-9_])(?:lecture|lec *[0-9]+|slide|slides|week *[0-9]+|chapter *[0-9]+|ch *[0-9]+|unit *[0-9]+|module *[0-9]+|topic *[0-9]+|class *notes|lecture *notes|handout)(?=$|[^a-z0-9_])/;
+  const CAT_PPT_RE = /presentation|[.]pptx?$/i;
+  const RANK_SYLLABUS_RE = /(^|[^a-z0-9_])(?:start *here|course *info|outline|syllabus|general)(?=$|[^a-z0-9_])/;
+  const RANK_LECTURES_RE = /(^|[^a-z0-9_])(?:lecture|week|module|unit|chapter|slide|notes)(?=$|[^a-z0-9_])/;
+  const RANK_IMPORTED_RE = /^imported$/i;
+
+  function naturalCompare(a, b) {
+    const ta = String(a || "").toLowerCase().match(NATURAL_TOKEN_RE) || [];
+    const tb = String(b || "").toLowerCase().match(NATURAL_TOKEN_RE) || [];
+    const len = Math.min(ta.length, tb.length);
+    for (let i = 0; i < len; i++) {
+      const pa = ta[i], pb = tb[i];
+      if (pa === pb) continue;
+      const na = DIGITS_RE.test(pa) ? Number(pa) : NaN;
+      const nb = DIGITS_RE.test(pb) ? Number(pb) : NaN;
+      if (!Number.isNaN(na) && !Number.isNaN(nb)) {
+        if (na !== nb) return na - nb;
+      } else {
+        const cmp = pa.localeCompare(pb);
+        if (cmp !== 0) return cmp;
+      }
+    }
+    return ta.length - tb.length;
+  }
+
+  function classifyMaterialCategory(m) {
+    const hay = ((m.modulePath || "") + " " + (m.title || "") + " " + (m.fileName || "")).toLowerCase();
+    if (CAT_SYLLABUS_RE.test(hay)) return "syllabus";
+    if (CAT_EXAMS_RE.test(hay)) return "exams";
+    if (CAT_LABS_RE.test(hay)) return "labs";
+    if (CAT_ASSIGNMENTS_RE.test(hay)) return "assignments";
+    if (CAT_LECTURES_RE.test(hay) || CAT_PPT_RE.test((m.mimeType || "") + " " + (m.fileName || ""))) return "lectures";
+    return "other";
+  }
+
+  function cleanModuleFolderLabel(modulePath, courseCode) {
+    const raw = String(modulePath || "").trim();
+    if (!raw) return "General";
+    const parts = raw.split("/").map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 0) return "General";
+    let top = parts[0];
+    if (courseCode) {
+      const compact = courseCode.replace(NON_ALNUM_RE, "").toUpperCase();
+      const topCompact = top.replace(NON_ALNUM_RE, "").toUpperCase();
+      if (parts.length > 1 && compact && topCompact.indexOf(compact) === 0) {
+        top = parts[1];
+      }
+    }
+    return top;
+  }
+
+  function folderSortRank(label, category) {
+    const lower = String(label || "").toLowerCase();
+    if (category === "syllabus" || RANK_SYLLABUS_RE.test(lower)) return 0;
+    if (RANK_LECTURES_RE.test(lower) || category === "lectures") return 1;
+    if (category === "labs") return 2;
+    if (category === "assignments") return 3;
+    if (category === "exams") return 4;
+    if (RANK_IMPORTED_RE.test(lower)) return 6;
+    return 5;
+  }
+
+  function organizeCourseMaterials(items, mode, courseCode) {
+    if (!items || items.length === 0) return [];
+    if (mode === "category") {
+      const buckets = new Map();
+      for (const item of items) {
+        const cat = classifyMaterialCategory(item);
+        const list = buckets.get(cat) || [];
+        list.push(item);
+        buckets.set(cat, list);
+      }
+      const out = [];
+      for (const cat of MATERIAL_CATEGORY_ORDER) {
+        const list = buckets.get(cat);
+        if (!list || list.length === 0) continue;
+        list.sort((a, b) => naturalCompare(a.title || a.fileName, b.title || b.fileName));
+        out.push({ id: "cat:" + cat, label: MATERIAL_CATEGORY_LABEL[cat], category: cat, items: list });
+      }
+      return out;
+    }
+
+    const byFolder = new Map();
+    for (const item of items) {
+      const label = cleanModuleFolderLabel(item.modulePath, courseCode);
+      const key = label.toLowerCase();
+      const existing = byFolder.get(key);
+      if (existing) existing.items.push(item);
+      else byFolder.set(key, { label, items: [item] });
+    }
+
+    if (byFolder.size === 1 && items.length >= 4) {
+      const onlyKey = Array.from(byFolder.keys())[0];
+      if (onlyKey === "general" || onlyKey === "imported") {
+        const byCat = organizeCourseMaterials(items, "category", courseCode);
+        if (byCat.length > 1) return byCat;
+      }
+    }
+
+    const groups = [];
+    for (const [key, entry] of byFolder.entries()) {
+      entry.items.sort((a, b) => naturalCompare(a.title || a.fileName, b.title || b.fileName));
+      const catCounts = new Map();
+      for (const item of entry.items) {
+        const c = classifyMaterialCategory(item);
+        catCounts.set(c, (catCounts.get(c) || 0) + 1);
+      }
+      let dominant = classifyMaterialCategory({ title: entry.label, fileName: "", modulePath: entry.label });
+      if (dominant === "other") {
+        let bestCount = 0;
+        for (const [c, n] of catCounts.entries()) {
+          if (n > bestCount) { bestCount = n; dominant = c; }
+        }
+      }
+      groups.push({ id: "folder:" + key, label: entry.label, category: dominant, items: entry.items });
+    }
+
+    groups.sort((a, b) => {
+      const rankDiff = folderSortRank(a.label, a.category) - folderSortRank(b.label, b.category);
+      if (rankDiff !== 0) return rankDiff;
+      return naturalCompare(a.label, b.label);
+    });
+    return groups;
+  }
+
   function courseLabel(courseId) {
     const c = courses.find((x) => x.id === courseId);
     return c ? c.code : "";
+  }
+
+  function courseGroupKey(courseId) {
+    return courseId || "__general__";
+  }
+
+  function ensureActiveExpanded(mat) {
+    if (!mat) return;
+    const cKey = courseGroupKey(mat.courseId);
+    courseOpen.set(cKey, true);
+    const sameCourse = materials.filter((x) => courseGroupKey(x.courseId) === cKey);
+    const groups = organizeCourseMaterials(sameCourse, matOrgMode, courseLabel(mat.courseId));
+    for (const g of groups) {
+      if (g.items.some((x) => x.id === mat.id)) {
+        folderOpen.set(cKey + "::" + g.id, true);
+        break;
+      }
+    }
   }
 
   function renderCourseFilter() {
     const sel = $("courseFilter");
     const ids = [];
     for (const m of materials) if (m.courseId && ids.indexOf(m.courseId) < 0) ids.push(m.courseId);
+    ids.sort((a, b) => naturalCompare(courseLabel(a) || a, courseLabel(b) || b));
     if (courseFilterId && ids.indexOf(courseFilterId) < 0) courseFilterId = "";
     sel.innerHTML = "";
     const all = document.createElement("option");
@@ -470,8 +681,26 @@ export const IPAD_PWA_HTML = `<!doctype html>
   function materialMatches(m) {
     if (courseFilterId && m.courseId !== courseFilterId) return false;
     if (!matQuery) return true;
-    const hay = [m.title, m.fileName, m.modulePath, courseLabel(m.courseId)].join(" ").toLowerCase();
+    const catLbl = MATERIAL_CATEGORY_LABEL[classifyMaterialCategory(m)] || "";
+    const hay = [m.title, m.fileName, m.modulePath, courseLabel(m.courseId), catLbl].join(" ").toLowerCase();
     return matQuery.split(" ").filter(Boolean).every((word) => hay.indexOf(word) >= 0);
+  }
+
+  function materialSubLabel(m, code) {
+    const pages = (m.pageCount || 1) + "p";
+    if (matOrgMode === "category") {
+      const folder = cleanModuleFolderLabel(m.modulePath, code);
+      return (folder && folder !== "General" ? folder + " · " : "") + pages;
+    }
+    const raw = String(m.modulePath || "").trim();
+    if (raw) {
+      const parts = raw.split("/").map((p) => p.trim()).filter(Boolean);
+      const top = cleanModuleFolderLabel(m.modulePath, code);
+      const topIdx = parts.indexOf(top);
+      const rest = topIdx >= 0 ? parts.slice(topIdx + 1).join(" / ") : "";
+      if (rest) return rest + " · " + pages;
+    }
+    return pages;
   }
 
   function renderDrawer() {
@@ -480,7 +709,7 @@ export const IPAD_PWA_HTML = `<!doctype html>
     const shown = materials.filter(materialMatches);
     const head = document.createElement("div");
     head.style.cssText = "font-size:11px;font-weight:600;text-transform:uppercase;color:var(--muted);padding:4px 8px 8px";
-    head.textContent = "Course Materials" + (shown.length !== materials.length ? " · " + shown.length + "/" + materials.length : "");
+    head.textContent = "Course Materials" + (shown.length !== materials.length ? " · " + shown.length + "/" + materials.length : " · " + shown.length);
     el.appendChild(head);
     if (shown.length === 0) {
       const empty = document.createElement("p");
@@ -489,16 +718,97 @@ export const IPAD_PWA_HTML = `<!doctype html>
       el.appendChild(empty);
       return;
     }
+
+    const byCourse = new Map();
     for (const m of shown) {
-      const btn = document.createElement("button");
-      btn.className = "mat-item" + (activeMat && activeMat.id === m.id ? " active" : "");
-      btn.innerHTML = '<div class="mat-title"></div><div class="mat-sub"></div>';
-      btn.querySelector(".mat-title").textContent = m.title;
-      const code = courseLabel(m.courseId);
-      btn.querySelector(".mat-sub").textContent = (code ? code + " · " : "") + (m.modulePath ? m.modulePath + " · " : "") + (m.pageCount || 1) + "p";
-      btn.onclick = () => openMaterial(m, 1);
-      el.appendChild(btn);
+      const key = courseGroupKey(m.courseId);
+      const entry = byCourse.get(key);
+      if (entry) entry.items.push(m);
+      else byCourse.set(key, { key, courseId: m.courseId || "", label: courseLabel(m.courseId) || (m.courseId ? m.courseId : "General Files"), items: [m] });
     }
+    const courseGroups = Array.from(byCourse.values()).sort((a, b) => {
+      if (a.key === "__general__" && b.key !== "__general__") return 1;
+      if (b.key === "__general__" && a.key !== "__general__") return -1;
+      return naturalCompare(a.label, b.label);
+    });
+
+    const isFiltering = !!matQuery;
+    const singleCourse = !!courseFilterId || courseGroups.length === 1;
+
+    courseGroups.forEach((cg, cIdx) => {
+      const hasActiveCourse = !!activeMat && cg.items.some((m) => m.id === activeMat.id);
+      const isCourseExpanded = isFiltering
+        ? true
+        : (courseOpen.has(cg.key) ? courseOpen.get(cg.key) : (singleCourse || cIdx < 2 || hasActiveCourse));
+
+      const cWrap = document.createElement("div");
+      cWrap.className = "tree-course";
+
+      const cBtn = document.createElement("button");
+      cBtn.type = "button";
+      cBtn.className = "tree-course-btn";
+      cBtn.setAttribute("aria-expanded", String(!!isCourseExpanded));
+      cBtn.innerHTML = '<span class="tree-chev"></span><span class="tree-lbl"></span><span class="tree-cnt"></span>';
+      cBtn.querySelector(".tree-chev").textContent = isCourseExpanded ? "▾" : "▸";
+      cBtn.querySelector(".tree-lbl").textContent = cg.label;
+      cBtn.querySelector(".tree-cnt").textContent = String(cg.items.length);
+      cBtn.onclick = () => {
+        courseOpen.set(cg.key, !isCourseExpanded);
+        renderDrawer();
+      };
+      cWrap.appendChild(cBtn);
+
+      if (isCourseExpanded) {
+        const cBody = document.createElement("div");
+        cBody.className = "tree-course-body";
+        const code = courseLabel(cg.courseId);
+        const subGroups = organizeCourseMaterials(cg.items, matOrgMode, code);
+
+        subGroups.forEach((sg, fIdx) => {
+          const fKey = cg.key + "::" + sg.id;
+          const hasActiveFolder = !!activeMat && sg.items.some((m) => m.id === activeMat.id);
+          const isFolderExpanded = isFiltering
+            ? true
+            : (folderOpen.has(fKey) ? folderOpen.get(fKey) : (hasActiveFolder || subGroups.length === 1 || fIdx === 0));
+
+          const fWrap = document.createElement("div");
+          fWrap.className = "tree-folder";
+
+          const fBtn = document.createElement("button");
+          fBtn.type = "button";
+          fBtn.className = "tree-folder-btn";
+          fBtn.setAttribute("aria-expanded", String(!!isFolderExpanded));
+          fBtn.innerHTML = '<span class="tree-chev"></span><span class="tree-lbl"></span><span class="tree-cnt"></span>';
+          fBtn.querySelector(".tree-chev").textContent = isFolderExpanded ? "▾" : "▸";
+          fBtn.querySelector(".tree-lbl").textContent = sg.label;
+          fBtn.querySelector(".tree-cnt").textContent = String(sg.items.length);
+          fBtn.onclick = () => {
+            folderOpen.set(fKey, !isFolderExpanded);
+            renderDrawer();
+          };
+          fWrap.appendChild(fBtn);
+
+          if (isFolderExpanded) {
+            const fBody = document.createElement("div");
+            fBody.className = "tree-folder-body";
+            for (const m of sg.items) {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "mat-item" + (activeMat && activeMat.id === m.id ? " active" : "");
+              btn.innerHTML = '<div class="mat-title"></div><div class="mat-sub"></div>';
+              btn.querySelector(".mat-title").textContent = m.title || m.fileName;
+              btn.querySelector(".mat-sub").textContent = materialSubLabel(m, code);
+              btn.onclick = () => openMaterial(m, 1);
+              fBody.appendChild(btn);
+            }
+            fWrap.appendChild(fBody);
+          }
+          cBody.appendChild(fWrap);
+        });
+        cWrap.appendChild(cBody);
+      }
+      el.appendChild(cWrap);
+    });
   }
 
   // ── Follow-Me: broadcast this device's cursor (material + page) to Desktop ──
@@ -519,9 +829,11 @@ export const IPAD_PWA_HTML = `<!doctype html>
   document.addEventListener("visibilitychange", () => { if (!document.hidden) broadcastCursor(); });
 
   async function openMaterial(m, page) {
+    const switchedMat = !activeMat || activeMat.id !== m.id;
     activeMat = m;
-    currentPage = Math.max(1, Math.min(page, m.pageCount || 1));
+    currentPage = Math.max(1, m.pageCount ? Math.min(page, m.pageCount) : page);
     hideLasso();
+    if (switchedMat) ensureActiveExpanded(m);
     renderDrawer();
     $("pageLabel").textContent = m.title + " · p." + currentPage + "/" + (m.pageCount || 1);
     broadcastCursor();
@@ -861,23 +1173,81 @@ export const IPAD_PWA_HTML = `<!doctype html>
   canvas.addEventListener("pointerup", () => finishGesture(false));
   canvas.addEventListener("pointercancel", () => finishGesture(true));
 
+  const TAG_FILTER_LABELS = { all: "All", key: "Key", confused: "Confused", exam: "Exam", formula: "Formula", ai: "AI" };
+
+  function isMarginAnnotation(a) {
+    return !!(a.quote || a.comment || a.ocrText || a.kind === "ai_note" || a.kind === "note");
+  }
+
+  function matchesTagFilter(a, filter) {
+    if (filter === "all") return true;
+    if (filter === "ai") return a.layer === "ai" || a.kind === "ai_note";
+    return a.tag === filter;
+  }
+
   function renderMargin() {
     const showAi = $("chkAi").checked;
+    const baseVisible = annotations.filter((a) => isMarginAnnotation(a) && (showAi || a.layer !== "ai"));
+    const pageTotal = baseVisible.filter((a) => a.pageNumber === currentPage).length;
+    const allTotal = baseVisible.length;
+    $("btnScopePage").textContent = "This page" + (pageTotal ? " (" + pageTotal + ")" : "");
+    $("btnScopeAll").textContent = "All pages" + (allTotal ? " (" + allTotal + ")" : "");
+    $("btnScopePage").classList.toggle("active", annScope === "page");
+    $("btnScopeAll").classList.toggle("active", annScope === "all");
+
+    const scoped = annScope === "all" ? baseVisible : baseVisible.filter((a) => a.pageNumber === currentPage);
+    document.querySelectorAll("#annTagBar .tag-pill").forEach((pill) => {
+      const f = pill.dataset.filter;
+      pill.classList.toggle("active", f === annTagFilter);
+      const count = scoped.filter((a) => matchesTagFilter(a, f)).length;
+      const dot = pill.querySelector(".tag-dot");
+      const label = TAG_FILTER_LABELS[f] || f;
+      pill.textContent = "";
+      if (dot) pill.appendChild(dot);
+      pill.appendChild(document.createTextNode(label + (f !== "all" && count > 0 ? " " + count : "")));
+    });
+
     const list = $("annList");
     list.innerHTML = "";
-    const filtered = annotations.filter((a) => a.pageNumber === currentPage && (showAi || a.layer !== "ai") && (a.quote || a.comment || a.ocrText));
+    const filtered = scoped.filter((a) => matchesTagFilter(a, annTagFilter));
+    if (annScope === "all") {
+      filtered.sort((a, b) => (a.pageNumber || 1) - (b.pageNumber || 1));
+    }
     if (filtered.length === 0) {
-      list.innerHTML = '<p style="font-size:12px;color:var(--muted)">No text notes on this page yet. Highlight, write with Apple Pencil, lasso a region to Ask Desktop AI, or add a note above.</p>';
+      const empty = document.createElement("p");
+      empty.style.cssText = "font-size:12px;color:var(--muted)";
+      if (annTagFilter !== "all") {
+        empty.textContent = "No " + (TAG_FILTER_LABELS[annTagFilter] || annTagFilter) + " notes " + (annScope === "page" ? "on this page." : "in this document.");
+      } else if (annScope === "all") {
+        empty.textContent = "No notes in this document yet. Highlight, write with Apple Pencil, lasso a region to Ask Desktop AI, or add a note above.";
+      } else {
+        empty.textContent = "No text notes on this page yet. Highlight, write with Apple Pencil, lasso a region to Ask Desktop AI, or add a note above.";
+      }
+      list.appendChild(empty);
       return;
     }
     for (const a of filtered) {
       const div = document.createElement("div");
       const isAsk = a.tag === "confused" && (a.rects || []).length > 0;
-      div.className = "ann-card" + (a.layer === "ai" ? " ai" : isAsk ? " ask" : "");
-      div.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><span class="tag"></span></div><div class="q"></div><div class="c" style="margin-top:4px;color:var(--muted)"></div>';
-      div.querySelector(".tag").textContent = (a.layer === "ai" ? "AI · " : "") + (a.tag || "note") + (a.pending ? " · queued" : "");
+      const otherPage = annScope === "all" && a.pageNumber !== currentPage;
+      const onCurrent = annScope === "all" && a.pageNumber === currentPage;
+      div.className = "ann-card" + (a.layer === "ai" ? " ai" : isAsk ? " ask" : "") + (otherPage ? " jumpable" : "") + (onCurrent ? " current-page" : "");
+      div.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><span class="tag"><span class="tag-dot"></span><span class="tag-txt"></span></span><span class="ann-page"></span></div><div class="q"></div><div class="c" style="margin-top:4px;color:var(--muted)"></div>';
+      const dotColor = a.layer === "ai" ? COLOR_HEX.purple : (COLOR_HEX[a.color] || COLOR_HEX.yellow);
+      div.querySelector(".tag-dot").style.background = dotColor;
+      div.querySelector(".tag-txt").textContent = (a.layer === "ai" ? "AI · " : "") + (a.tag || "note") + (a.pending ? " · queued" : "");
+      const pgBadge = div.querySelector(".ann-page");
+      if (annScope === "all") {
+        pgBadge.textContent = (otherPage ? "p." + a.pageNumber + " ↗" : "p." + a.pageNumber);
+      } else {
+        pgBadge.style.display = "none";
+      }
       div.querySelector(".q").textContent = a.quote || a.ocrText || "";
       div.querySelector(".c").textContent = a.comment || "";
+      if (otherPage) {
+        div.title = "Jump to page " + a.pageNumber;
+        div.onclick = () => activeMat && openMaterial(activeMat, a.pageNumber);
+      }
       list.appendChild(div);
     }
   }
@@ -944,14 +1314,39 @@ export const IPAD_PWA_HTML = `<!doctype html>
       inkColor = el.dataset.color; tagName = el.dataset.tag; colorName = el.dataset.cname;
     };
   });
+  const setOrgMode = (mode) => {
+    matOrgMode = mode;
+    $("btnOrgFolder").classList.toggle("active", mode === "folder");
+    $("btnOrgType").classList.toggle("active", mode === "category");
+    if (activeMat) ensureActiveExpanded(activeMat);
+    renderDrawer();
+  };
+  $("btnOrgFolder").onclick = () => setOrgMode("folder");
+  $("btnOrgType").onclick = () => setOrgMode("category");
   $("matSearch").addEventListener("input", (ev) => { matQuery = ev.target.value.trim().toLowerCase(); renderDrawer(); });
-  $("courseFilter").addEventListener("change", (ev) => { courseFilterId = ev.target.value; renderDrawer(); });
+  $("courseFilter").addEventListener("change", (ev) => {
+    courseFilterId = ev.target.value;
+    if (courseFilterId) courseOpen.set(courseFilterId, true);
+    renderDrawer();
+  });
+  $("btnScopePage").onclick = () => { annScope = "page"; renderMargin(); };
+  $("btnScopeAll").onclick = () => { annScope = "all"; renderMargin(); };
+  document.querySelectorAll("#annTagBar .tag-pill").forEach((pill) => {
+    pill.onclick = () => {
+      annTagFilter = pill.dataset.filter || "all";
+      if (annTagFilter === "ai" && !$("chkAi").checked) $("chkAi").checked = true;
+      renderMargin();
+    };
+  });
   $("btnPrev").onclick = () => activeMat && currentPage > 1 && openMaterial(activeMat, currentPage - 1);
   $("btnNext").onclick = () => activeMat && currentPage < (activeMat.pageCount || 1) && openMaterial(activeMat, currentPage + 1);
   $("btnDrawer").onclick = () => $("drawer").classList.toggle("hidden");
   $("btnMargin").onclick = () => $("marginPane").classList.toggle("hidden");
-  $("chkAi").onchange = renderMargin;
-  $("btnAddNote").onclick = async () => {
+  $("chkAi").onchange = () => {
+    if (!$("chkAi").checked && annTagFilter === "ai") annTagFilter = "all";
+    renderMargin();
+  };
+  const submitMarginNote = async () => {
     const val = $("noteInput").value.trim();
     if (!val || !activeMat) return;
     $("noteInput").value = "";
@@ -959,6 +1354,8 @@ export const IPAD_PWA_HTML = `<!doctype html>
     if (activeMat.courseId) params.courseId = activeMat.courseId;
     await createAnnotation(params);
   };
+  $("btnAddNote").onclick = submitMarginNote;
+  $("noteInput").addEventListener("keydown", (ev) => { if (ev.key === "Enter") submitMarginNote(); });
   $("btnModeDocs").onclick = () => {
     $("btnModeDocs").classList.add("active"); $("btnModeCards").classList.remove("active");
     $("docArea").style.display = "flex"; $("cardsArea").style.display = "none"; $("toolbar").style.display = "flex";
