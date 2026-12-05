@@ -1,5 +1,5 @@
 import { Outlet, useRouterState } from "@tanstack/react-router";
-import { AlertTriangle, Loader2, PanelLeftOpen, PanelRight, PanelRightClose, Search } from "lucide-react";
+import { AlertTriangle, Loader2, PanelLeftOpen, PanelRight, PanelRightClose, RefreshCw, Search } from "lucide-react";
 import { AddDialogs } from "./components/AddDialogs";
 import { MOD_KEY } from "./components/bits";
 import { CommandPalette } from "./components/CommandPalette";
@@ -11,6 +11,7 @@ import { SideView } from "./components/sideview/SideView";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Kbd, KbdGroup } from "./components/ui/kbd";
+import { PROVIDER_LABEL } from "./lib/connections";
 import { cx } from "./lib/format";
 import { useHayzen, useStudy, useUi } from "./state/store";
 
@@ -140,6 +141,51 @@ function TopBar() {
   );
 }
 
+/** Persistent slim progress bar visible across the workspace whenever sync runs minimized. */
+function SyncBanner() {
+  const { syncing, syncProgress } = useHayzen();
+  const { connectOpen, setConnectOpen } = useUi();
+  if (!syncing || connectOpen) return null;
+
+  const pct =
+    syncProgress && syncProgress.total > 0
+      ? Math.max(4, Math.min(100, Math.round((syncProgress.done / syncProgress.total) * 100)))
+      : null;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="relative flex flex-none items-center gap-2.5 border-b border-border/70 bg-card/90 px-4 py-1.5 text-xs"
+    >
+      <RefreshCw className="size-3.5 flex-none animate-spin text-primary" />
+      {syncProgress?.platform && (
+        <Badge variant="info" size="sm">
+          {PROVIDER_LABEL[syncProgress.platform].name}
+        </Badge>
+      )}
+      <span className="min-w-0 flex-1 truncate text-foreground">
+        {syncProgress?.message ?? "Syncing your university…"}
+      </span>
+      {syncProgress && syncProgress.total > 0 && (
+        <span className="flex-none tabular-nums text-muted-foreground">
+          {syncProgress.done}/{syncProgress.total}
+        </span>
+      )}
+      <Button size="xs" variant="ghost" onClick={() => setConnectOpen(true)}>
+        View progress
+      </Button>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-muted">
+        {pct === null ? (
+          <div className="h-full w-1/3 bg-primary [animation:hz-indeterminate_1.2s_ease-in-out_infinite]" />
+        ) : (
+          <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${pct}%` }} />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AppShell() {
   const { semester } = useHayzen();
   const { sideView } = useStudy();
@@ -152,6 +198,7 @@ export function AppShell() {
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
+        <SyncBanner />
         <DemoBanner />
         <div className="flex min-h-0 flex-1">
           <main

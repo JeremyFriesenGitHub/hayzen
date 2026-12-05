@@ -245,7 +245,7 @@ function DialogDescription({ className, ...props }: DialogPrimitive.Description.
 
 function DialogPanel({
   className,
-  scrollFade = true,
+  scrollFade = false,
   ...props
 }: React.ComponentProps<"div"> & { scrollFade?: boolean }) {
   return (

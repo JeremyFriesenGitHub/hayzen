@@ -1,7 +1,7 @@
 import type { Connection, ConnectionProvider, UniversityId, UniversityManifestSummary } from "@hayzen/contracts";
 import { getUniversity, listUniversitySummaries } from "@hayzen/core";
-import { AlertCircle, Check, CheckCircle2, GitPullRequest, KeyRound, LogIn, Minus, RefreshCw, Unplug } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AlertCircle, Check, CheckCircle2, GitPullRequest, KeyRound, LogIn, Minimize2, Minus, RefreshCw, Unplug } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -147,7 +147,11 @@ function PlatformRow(props: {
 
 export function ConnectSheet() {
   const { connectOpen, setConnectOpen } = useUi();
-  const { semester, settings, transport, refresh, syncProgress, mode, syncAll, syncing, updateSettings } = useHayzen();
+  const { semester, settings, transport, refresh, syncProgress, syncLog, mode, syncAll, syncing, updateSettings } = useHayzen();
+  const logEndRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ block: "nearest" });
+  }, [syncLog.length]);
   const universities = useUniversities();
   const [university, setUniversity] = useState<UniversityId>(settings?.universityId ?? "carleton");
   const [signingInPlatform, setSigningInPlatform] = useState<ConnectionProvider | "all" | null>(null);
@@ -333,18 +337,58 @@ export function ConnectSheet() {
             ))}
           </ul>
 
-          {syncing && (
-            <div className="space-y-1.5 rounded-xl border border-border bg-card px-3.5 py-2.5">
-              {ratio === null ? (
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div className="h-full w-2/5 rounded-full bg-primary [animation:hz-indeterminate_1.2s_ease-in-out_infinite]" />
-                </div>
-              ) : (
-                <Progress value={ratio} />
+          {(syncing || syncLog.length > 0) && (
+            <div className="space-y-2 rounded-xl border border-border bg-card px-3.5 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+                  {syncing ? <Spinner size="xs" className="text-primary" /> : <CheckCircle2 className="size-3.5 text-success" />}
+                  {syncing
+                    ? (activeProgress?.message ?? `Syncing ${profile.shortName}…`)
+                    : "Sync activity"}
+                </span>
+                {syncing && activeProgress && activeProgress.total > 0 && (
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {activeProgress.done}/{activeProgress.total}
+                  </span>
+                )}
+              </div>
+              {syncing && (
+                ratio === null ? (
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div className="h-full w-2/5 rounded-full bg-primary [animation:hz-indeterminate_1.2s_ease-in-out_infinite]" />
+                  </div>
+                ) : (
+                  <Progress value={ratio} />
+                )
               )}
-              <p className="text-xs tabular-nums text-muted-foreground">
-                {activeProgress?.message ?? `Syncing ${profile.shortName}…`}
-              </p>
+              {syncLog.length > 0 && (
+                <ul className="max-h-36 space-y-1 overflow-y-auto border-t border-border/60 pt-2 text-xs">
+                  {syncLog.map((entry, idx) => {
+                    const isLatest = syncing && idx === syncLog.length - 1;
+                    const isErr = entry.phase === "error" || entry.phase === "needs_reauth";
+                    return (
+                      <li key={entry.id} className="flex items-start gap-2 leading-snug">
+                        {isLatest ? (
+                          <Spinner size="xs" className="mt-0.5 flex-none text-primary" />
+                        ) : isErr ? (
+                          <AlertCircle className="mt-0.5 size-3 flex-none text-destructive-foreground" />
+                        ) : (
+                          <Check className="mt-0.5 size-3 flex-none text-success" />
+                        )}
+                        {entry.platform && (
+                          <span className="flex-none rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                            {PROVIDER_LABEL[entry.platform].name}
+                          </span>
+                        )}
+                        <span className={cx("min-w-0 flex-1", isLatest ? "text-foreground" : isErr ? "text-destructive-foreground" : "text-muted-foreground")}>
+                          {entry.message}
+                        </span>
+                      </li>
+                    );
+                  })}
+                  <div ref={logEndRef} />
+                </ul>
+              )}
             </div>
           )}
 
@@ -411,6 +455,12 @@ export function ConnectSheet() {
               <Button disabled={busy || syncing || mode === "offline"} onClick={() => void sync()}>
                 <RefreshCw className={syncing ? "animate-spin" : ""} />
                 {syncing ? "Syncing…" : "Sync all"}
+              </Button>
+            )}
+            {syncing && (
+              <Button variant="outline" onClick={() => setConnectOpen(false)}>
+                <Minimize2 />
+                Minimize
               </Button>
             )}
           </div>

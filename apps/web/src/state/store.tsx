@@ -46,6 +46,7 @@ export interface HayzenStore {
   readonly loadError: string | null;
   readonly settings: AppSettings | null;
   readonly syncProgress: SyncProgressEvent | null;
+  readonly syncLog: ReadonlyArray<SyncLogEntry>;
   readonly refresh: () => Promise<void>;
   /** Call a mutating method, then refresh the semester read model. */
   readonly mutate: <M extends UnaryMethodName>(method: M, input?: RpcInput<M>) => Promise<RpcOutput<M>>;
@@ -59,6 +60,14 @@ export interface HayzenStore {
   readonly syncAll: () => Promise<SyncSummary>;
   readonly syncing: boolean;
   readonly lastSync: SyncOutcome | null;
+}
+
+export interface SyncLogEntry {
+  readonly id: number;
+  readonly at: number;
+  readonly platform?: SyncProgressEvent["platform"];
+  readonly phase: SyncProgressEvent["phase"];
+  readonly message: string;
 }
 
 export interface SyncSummary {
@@ -508,6 +517,8 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
+  const [syncLog, setSyncLog] = useState<ReadonlyArray<SyncLogEntry>>([]);
+  const syncLogSeq = useRef(0);
   const everOpened = useRef(false);
   const semesterRef = useRef<SemesterView | null>(null);
   semesterRef.current = semester;
@@ -577,6 +588,21 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     });
     const offSync = transport.subscribe("sync.progress", {}, (evt) => {
       setSyncProgress(evt);
+      if (evt.message) {
+        setSyncLog((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.message === evt.message && last.platform === evt.platform) return prev;
+          syncLogSeq.current += 1;
+          const entry: SyncLogEntry = {
+            id: syncLogSeq.current,
+            at: Date.now(),
+            ...(evt.platform ? { platform: evt.platform } : {}),
+            phase: evt.phase,
+            message: evt.message,
+          };
+          return [...prev.slice(-39), entry];
+        });
+      }
       if (evt.phase === "done" || evt.phase === "error" || evt.phase === "needs_reauth") void refresh();
     });
     return () => {
@@ -635,6 +661,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   const syncAll = useCallback(async (): Promise<SyncSummary> => {
     setSyncing(true);
     setSyncProgress(null);
+    setSyncLog([]);
     try {
       let summary: SyncSummary;
       try {
@@ -727,6 +754,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       loadError,
       settings,
       syncProgress,
+      syncLog,
       refresh,
       mutate,
       updateSettings,
@@ -745,6 +773,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       loadError,
       settings,
       syncProgress,
+      syncLog,
       refresh,
       mutate,
       updateSettings,
