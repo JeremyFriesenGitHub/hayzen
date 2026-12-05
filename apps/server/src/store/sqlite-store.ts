@@ -1,0 +1,215 @@
+import { Worker } from "node:worker_threads";
+import { HayzenRpcError, type SemesterOrigin } from "@hayzen/contracts";
+import { KeyedLock } from "@hayzen/core";
+import { SqliteEngine } from "../db/sqlite-engine.js";
+import type { SemesterStore } from "../interfaces.js";
+
+interface WorkerResponse {
+  readonly id: number;
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: { code: "NotFound" | "Invalid" | "Conflict" | "Unauthorized" | "Unavailable" | "Internal"; message: string; details?: unknown };
+}
+
+export interface SqliteStoreOptions {
+  readonly dataDir: string;
+  /**
+   * Absolute path to the compiled JS worker script (`sqlite-worker.cjs`) when running in production Electron.
+   * When omitted (e.g. unit tests or dev tsx), executes cleanly on a serialized async queue without crashing on TS worker paths.
+   */
+  readonly workerScriptPath?: string | undefined;
+}
+
+/**
+ * Local-first SQLite store implementing SemesterStore.
+ * Runs all SQLite I/O off the Electron main thread via `worker_threads` whenever `workerScriptPath` is provided,
+ * and falls back cleanly to a serialized async facade in unit tests.
+ */
+export function createSqliteSemesterStore(options: SqliteStoreOptions): SemesterStore {
+  const listeners = new Set<(event: { revision: number; origin: SemesterOrigin }) => void>();
+  const lock = new KeyedLock();
+
+  let worker: Worker | null = null;
+  let directEngine: SqliteEngine | null = null;
+  let nextReqId = 1;
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
+
+  if (options.workerScriptPath) {
+    worker = new Worker(options.workerScriptPath, {
+      workerData: { dataDir: options.dataDir },
+    });
+    worker.on("message", (msg: WorkerResponse) => {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      if (msg.ok) {
+        entry.resolve(msg.result);
+      } else {
+        entry.reject(
+          new HayzenRpcError(
+            msg.error?.code ?? "Internal",
+            msg.error?.message ?? "SQLite worker error",
+            msg.error?.details,
+          ),
+        );
+      }
+    });
+    worker.on("error", (err) => {
+      for (const [, entry] of pending) entry.reject(err);
+      pending.clear();
+    });
+  } else {
+    directEngine = new SqliteEngine(options.dataDir);
+  }
+
+  const call = <T>(op: string, ...args: unknown[]): Promise<T> => {
+    if (worker) {
+      return new Promise<T>((resolve, reject) => {
+        const id = nextReqId++;
+        pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+        worker!.postMessage({ id, op, args });
+      });
+    }
+    return lock.run("sqlite", async () => {
+      const fn = (directEngine as unknown as Record<string, (...a: unknown[]) => unknown>)[op];
+      if (typeof fn !== "function") {
+        throw new HayzenRpcError("Internal", `Unknown SQLite op: ${op}`);
+      }
+      return fn.apply(directEngine, args) as T;
+    });
+  };
+
+  const notify = async (revision: number) => {
+    const origin = await call<SemesterOrigin>("getOrigin");
+    for (const listener of listeners) {
+      try {
+        listener({ revision, origin });
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  };
+
+  return {
+    getOrigin: () => call("getOrigin"),
+    getSemester: () => call("getSemester"),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    async updateCourse(input) {
+      const res = await call<{ course: Awaited<ReturnType<SemesterStore["updateCourse"]>>; revision: number }>("updateCourse", input);
+      void notify(res.revision);
+      return res.course;
+    },
+    async createAssessment(input) {
+      const res = await call<{ assessment: Awaited<ReturnType<SemesterStore["createAssessment"]>>; revision: number }>("createAssessment", input);
+      void notify(res.revision);
+      return res.assessment;
+    },
+    async updateAssessment(input) {
+      const res = await call<{ assessment: Awaited<ReturnType<SemesterStore["updateAssessment"]>>; revision: number }>("updateAssessment", input);
+      void notify(res.revision);
+      return res.assessment;
+    },
+
+    async createTask(input) {
+      const res = await call<{ task: Awaited<ReturnType<SemesterStore["createTask"]>>; revision: number }>("createTask", input);
+      void notify(res.revision);
+      return res.task;
+    },
+    async toggleTask(id, done) {
+      const res = await call<{ task: Awaited<ReturnType<SemesterStore["toggleTask"]>>; revision: number }>("toggleTask", id, done);
+      void notify(res.revision);
+      return res.task;
+    },
+    async deleteTask(id) {
+      const res = await call<{ deleted: boolean; revision: number }>("deleteTask", id);
+      if (res.deleted) void notify(res.revision);
+      return res.deleted;
+    },
+
+    getSource: (id) => call("getSource", id),
+    async upsertSources(sources) {
+      const revision = await call<number>("upsertSources", sources);
+      void notify(revision);
+    },
+
+    async proposeChange(input) {
+      const res = await call<{ change: Awaited<ReturnType<SemesterStore["proposeChange"]>>; revision: number }>("proposeChange", input);
+      void notify(res.revision);
+      return res.change;
+    },
+    async approveChange(id) {
+      const res = await call<Awaited<ReturnType<SemesterStore["approveChange"]>> & { revision: number }>("approveChange", id);
+      void notify(res.revision);
+      return { change: res.change, receipt: res.receipt };
+    },
+    async dismissChange(id) {
+      const res = await call<Awaited<ReturnType<SemesterStore["dismissChange"]>> & { revision: number }>("dismissChange", id);
+      void notify(res.revision);
+      return { change: res.change, receipt: res.receipt };
+    },
+    async undoChange(id) {
+      const res = await call<Awaited<ReturnType<SemesterStore["undoChange"]>> & { revision: number }>("undoChange", id);
+      void notify(res.revision);
+      return { change: res.change, receipt: res.receipt };
+    },
+
+    getConnection: () => call("getConnection"),
+    async saveConnection(connection) {
+      const res = await call<{ connection: typeof connection; revision: number }>("saveConnection", connection);
+      void notify(res.revision);
+      return res.connection;
+    },
+    async applyBrightspaceSync(payload) {
+      const res = await call<{ coursesSynced: number; changesProposed: number; revision: number }>(
+        "applyBrightspaceSync",
+        payload,
+      );
+      void notify(res.revision);
+      return { coursesSynced: res.coursesSynced, changesProposed: res.changesProposed };
+    },
+
+    async loadDemo() {
+      const semester = await call<Awaited<ReturnType<SemesterStore["loadDemo"]>>>("loadDemo");
+      void notify(semester.revision);
+      return semester;
+    },
+    async clearDemo() {
+      const semester = await call<Awaited<ReturnType<SemesterStore["clearDemo"]>>>("clearDemo");
+      void notify(semester.revision);
+      return semester;
+    },
+
+    getSettings: () => call("getSettings"),
+    updateSettings: (patch) => call("updateSettings", patch),
+    async wipeAll() {
+      await call("wipeAll");
+      void notify(1);
+    },
+
+    getProviderMeta: (id) => call("getProviderMeta", id),
+    saveProviderMeta: (id, meta) => call("saveProviderMeta", id, meta),
+    listProviderMeta: () => call("listProviderMeta"),
+
+    listThreads: () => call("listThreads"),
+    getThread: (threadId) => call("getThread", threadId),
+    createThread: (title) => call("createThread", title),
+    appendMessage: (message) => call("appendMessage", message),
+
+    async close() {
+      if (worker) {
+        await call("close").catch(() => undefined);
+        await worker.terminate();
+        worker = null;
+      } else if (directEngine) {
+        directEngine.close();
+        directEngine = null;
+      }
+    },
+  };
+}

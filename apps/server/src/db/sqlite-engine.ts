@@ -1,0 +1,883 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  AppSettingsSchema,
+  HayzenRpcError,
+  type AiProviderId,
+  type AppSettings,
+  type AppSettingsPatch,
+  type Assessment,
+  type AssessmentId,
+  type AssessmentKind,
+  type AssessmentState,
+  type Change,
+  type ChangeId,
+  type ChatMessage,
+  type ChatThread,
+  type ChatThreadDetail,
+  type Connection,
+  type Course,
+  type CourseColor,
+  type CourseGradingRules,
+  type CourseId,
+  type DueAt,
+  type Receipt,
+  type ReceiptId,
+  type SemesterOrigin,
+  type SemesterView,
+  type Source,
+  type SourceId,
+  type Task,
+  type TaskId,
+  type ThreadId,
+  type UniversityId,
+} from "@hayzen/contracts";
+import { createDemoSemester } from "@hayzen/core";
+import type { ProposeChangeInput } from "../interfaces.js";
+import { configureSqliteDatabase, migrateSqliteDatabase } from "./schema.js";
+
+interface ProviderMetaRow {
+  readonly id: AiProviderId;
+  readonly enabled: boolean;
+  readonly isDefault: boolean;
+  readonly model: string;
+  readonly baseUrl?: string;
+  readonly accountEmail?: string;
+}
+
+/**
+ * Synchronous SQLite engine that executes inside a dedicated worker_threads worker (or directly in tests).
+ * Keeps demo data (`demo.db`), real data (`hayzen.db`), and shared app config (`config.db`) strictly isolated.
+ */
+export class SqliteEngine {
+  private readonly dataDir: string;
+  private configDb: DatabaseSync;
+  private activeDb: DatabaseSync;
+  private origin: SemesterOrigin;
+
+  constructor(dataDir: string) {
+    this.dataDir = dataDir;
+    mkdirSync(dataDir, { recursive: true });
+
+    this.configDb = this.openDb(join(dataDir, "config.db"));
+    const storedOrigin = this.getMeta(this.configDb, "active_origin");
+    if (storedOrigin === "real" || storedOrigin === "demo") {
+      this.origin = storedOrigin;
+    } else {
+      // First launch starts on the Demo semester (PRODUCT-THESIS onboarding rule)
+      this.origin = "demo";
+      this.setMeta(this.configDb, "active_origin", "demo");
+    }
+
+    this.activeDb = this.openOriginDb(this.origin);
+    if (this.origin === "demo" && this.countRows(this.activeDb, "courses") === 0) {
+      this.seedSemester(this.activeDb, createDemoSemester());
+    }
+  }
+
+  private openDb(path: string): DatabaseSync {
+    const db = new DatabaseSync(path);
+    configureSqliteDatabase(db);
+    migrateSqliteDatabase(db);
+    return db;
+  }
+
+  private openOriginDb(origin: SemesterOrigin): DatabaseSync {
+    const filename = origin === "demo" ? "demo.db" : "hayzen.db";
+    return this.openDb(join(this.dataDir, filename));
+  }
+
+  private switchOrigin(next: SemesterOrigin): void {
+    if (this.origin === next) return;
+    this.activeDb.close();
+    this.origin = next;
+    this.setMeta(this.configDb, "active_origin", next);
+    this.activeDb = this.openOriginDb(next);
+  }
+
+  private getMeta(db: DatabaseSync, key: string): string | null {
+    const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as
+      | { value: string }
+      | undefined;
+    return row ? row.value : null;
+  }
+
+  private setMeta(db: DatabaseSync, key: string, value: string): void {
+    db.prepare(
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(key, value);
+  }
+
+  private countRows(db: DatabaseSync, table: string): number {
+    const row = db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number } | undefined;
+    return row?.c ?? 0;
+  }
+
+  private bumpRevision(): number {
+    const current = Number(this.getMeta(this.activeDb, "revision") ?? "0");
+    const next = current + 1;
+    this.setMeta(this.activeDb, "revision", String(next));
+    return next;
+  }
+
+  private getRevision(): number {
+    return Number(this.getMeta(this.activeDb, "revision") ?? "1");
+  }
+
+  private readAllJson<T>(table: string, orderBy = "rowid ASC"): T[] {
+    const rows = this.activeDb.prepare(`SELECT json FROM ${table} ORDER BY ${orderBy}`).all() as {
+      json: string;
+    }[];
+    return rows.map((r) => JSON.parse(r.json) as T);
+  }
+
+  private seedSemester(db: DatabaseSync, semester: SemesterView): void {
+    db.exec("BEGIN IMMEDIATE;");
+    try {
+      for (const tbl of [
+        "courses",
+        "assessments",
+        "meetings",
+        "tasks",
+        "sources",
+        "changes",
+        "receipts",
+        "connections",
+      ]) {
+        db.exec(`DELETE FROM ${tbl};`);
+      }
+      const insCourse = db.prepare("INSERT INTO courses (id, json) VALUES (?, ?)");
+      for (const c of semester.courses) insCourse.run(c.id, JSON.stringify(c));
+
+      const insAsmt = db.prepare("INSERT INTO assessments (id, course_id, json) VALUES (?, ?, ?)");
+      for (const a of semester.assessments) insAsmt.run(a.id, a.courseId, JSON.stringify(a));
+
+      const insMtg = db.prepare("INSERT INTO meetings (id, course_id, json) VALUES (?, ?, ?)");
+      for (const m of semester.meetings) insMtg.run(m.id, m.courseId, JSON.stringify(m));
+
+      const insTask = db.prepare("INSERT INTO tasks (id, done, json) VALUES (?, ?, ?)");
+      for (const t of semester.tasks) insTask.run(t.id, t.done ? 1 : 0, JSON.stringify(t));
+
+      const insSrc = db.prepare(
+        "INSERT INTO sources (id, course_id, content_hash, json) VALUES (?, ?, ?, ?)",
+      );
+      for (const s of semester.sources) {
+        insSrc.run(s.id, s.courseId ?? null, s.contentHash ?? null, JSON.stringify(s));
+      }
+
+      const insChg = db.prepare(
+        "INSERT INTO changes (id, status, created_at, json) VALUES (?, ?, ?, ?)",
+      );
+      for (const chg of semester.changes) {
+        insChg.run(chg.id, chg.status, chg.createdAt, JSON.stringify(chg));
+      }
+
+      const insConn = db.prepare("INSERT INTO connections (provider, json) VALUES (?, ?)");
+      for (const conn of semester.connections) insConn.run(conn.provider, JSON.stringify(conn));
+
+      this.setMeta(db, "revision", String(semester.revision));
+      this.setMeta(db, "term_label", semester.termLabel);
+      if (semester.lastSyncedAt) this.setMeta(db, "last_synced_at", semester.lastSyncedAt);
+      db.exec("COMMIT;");
+    } catch (err) {
+      db.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  // ── Public Operations ──────────────────────────────────────────────────────
+
+  getOrigin(): SemesterOrigin {
+    return this.origin;
+  }
+
+  getSemester(): SemesterView {
+    const settings = this.getSettings();
+    const connections = this.readAllJson<Connection>("connections");
+    const lastSyncedAt = this.getMeta(this.activeDb, "last_synced_at") ?? undefined;
+    const termLabel =
+      this.getMeta(this.activeDb, "term_label") ??
+      (this.origin === "demo" ? "Fall 2026 (Demo)" : "Current Semester");
+
+    const base: SemesterView = {
+      revision: this.getRevision(),
+      origin: this.origin,
+      universityId: settings.universityId,
+      termLabel,
+      courses: this.readAllJson<Course>("courses"),
+      assessments: this.readAllJson<Assessment>("assessments"),
+      meetings: this.readAllJson<SemesterView["meetings"][number]>("meetings"),
+      tasks: this.readAllJson<Task>("tasks"),
+      changes: this.readAllJson<Change>("changes", "created_at DESC"),
+      sources: this.readAllJson<Source>("sources"),
+      connections:
+        connections.length > 0
+          ? connections
+          : [
+              {
+                provider: "brightspace",
+                universityId: settings.universityId,
+                state: "disconnected",
+                courseCount: 0,
+              },
+            ],
+      ...(lastSyncedAt ? { lastSyncedAt } : {}),
+    };
+    return base;
+  }
+
+  updateCourse(input: {
+    id: CourseId;
+    name?: string | undefined;
+    color?: CourseColor | undefined;
+    instructor?: string | undefined;
+    grading?: CourseGradingRules | undefined;
+  }): { course: Course; revision: number } {
+    const row = this.activeDb.prepare("SELECT json FROM courses WHERE id = ?").get(input.id) as
+      | { json: string }
+      | undefined;
+    if (!row) throw new HayzenRpcError("NotFound", `Course ${input.id} not found.`);
+    const existing = JSON.parse(row.json) as Course;
+    const updated: Course = {
+      ...existing,
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.color !== undefined ? { color: input.color } : {}),
+      ...(input.instructor !== undefined ? { instructor: input.instructor } : {}),
+      ...(input.grading !== undefined ? { grading: input.grading } : {}),
+    };
+    this.activeDb
+      .prepare("UPDATE courses SET json = ? WHERE id = ?")
+      .run(JSON.stringify(updated), updated.id);
+    return { course: updated, revision: this.bumpRevision() };
+  }
+
+  createAssessment(input: {
+    courseId: CourseId;
+    title: string;
+    kind: AssessmentKind;
+    due?: DueAt | undefined;
+    weight: number | null;
+    notes?: string | undefined;
+  }): { assessment: Assessment; revision: number } {
+    const courseExists = this.activeDb
+      .prepare("SELECT 1 FROM courses WHERE id = ?")
+      .get(input.courseId);
+    if (!courseExists) throw new HayzenRpcError("NotFound", `Course ${input.courseId} not found.`);
+
+    const assessment: Assessment = {
+      id: `asmt_${randomUUID().slice(0, 12)}` as AssessmentId,
+      courseId: input.courseId,
+      title: input.title,
+      kind: input.kind,
+      ...(input.due !== undefined ? { due: input.due } : {}),
+      weight: input.weight,
+      score: null,
+      state: "upcoming",
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      sourceIds: [],
+    };
+    this.activeDb
+      .prepare("INSERT INTO assessments (id, course_id, json) VALUES (?, ?, ?)")
+      .run(assessment.id, assessment.courseId, JSON.stringify(assessment));
+    return { assessment, revision: this.bumpRevision() };
+  }
+
+  updateAssessment(input: {
+    id: AssessmentId;
+    title?: string | undefined;
+    kind?: AssessmentKind | undefined;
+    due?: DueAt | null | undefined;
+    weight?: number | null | undefined;
+    score?: number | null | undefined;
+    state?: AssessmentState | undefined;
+    notes?: string | undefined;
+  }): { assessment: Assessment; revision: number } {
+    const row = this.activeDb
+      .prepare("SELECT json FROM assessments WHERE id = ?")
+      .get(input.id) as { json: string } | undefined;
+    if (!row) throw new HayzenRpcError("NotFound", `Assessment ${input.id} not found.`);
+    const existing = JSON.parse(row.json) as Assessment;
+    const next: Assessment = {
+      ...existing,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.weight !== undefined ? { weight: input.weight } : {}),
+      ...(input.score !== undefined ? { score: input.score } : {}),
+      ...(input.state !== undefined ? { state: input.state } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+    };
+    if (input.due === null) {
+      delete (next as { due?: DueAt }).due;
+    } else if (input.due !== undefined) {
+      next.due = input.due;
+    }
+    if (input.score !== undefined && input.score !== null && input.state === undefined) {
+      next.state = "graded";
+    }
+    this.activeDb
+      .prepare("UPDATE assessments SET json = ? WHERE id = ?")
+      .run(JSON.stringify(next), next.id);
+    return { assessment: next, revision: this.bumpRevision() };
+  }
+
+  createTask(input: {
+    title: string;
+    courseId?: CourseId | undefined;
+    assessmentId?: AssessmentId | undefined;
+    due?: DueAt | undefined;
+  }): { task: Task; revision: number } {
+    const task: Task = {
+      id: `task_${randomUUID().slice(0, 12)}` as TaskId,
+      title: input.title,
+      ...(input.courseId !== undefined ? { courseId: input.courseId } : {}),
+      ...(input.assessmentId !== undefined ? { assessmentId: input.assessmentId } : {}),
+      ...(input.due !== undefined ? { due: input.due } : {}),
+      done: false,
+      createdAt: new Date().toISOString(),
+    };
+    this.activeDb
+      .prepare("INSERT INTO tasks (id, done, json) VALUES (?, ?, ?)")
+      .run(task.id, 0, JSON.stringify(task));
+    return { task, revision: this.bumpRevision() };
+  }
+
+  toggleTask(id: TaskId, done?: boolean): { task: Task; revision: number } {
+    const row = this.activeDb.prepare("SELECT json FROM tasks WHERE id = ?").get(id) as
+      | { json: string }
+      | undefined;
+    if (!row) throw new HayzenRpcError("NotFound", `Task ${id} not found.`);
+    const existing = JSON.parse(row.json) as Task;
+    const nextDone = done ?? !existing.done;
+    const updated: Task = {
+      ...existing,
+      done: nextDone,
+      ...(nextDone ? { completedAt: new Date().toISOString() } : {}),
+    };
+    if (!nextDone) {
+      delete (updated as { completedAt?: string }).completedAt;
+    }
+    this.activeDb
+      .prepare("UPDATE tasks SET done = ?, json = ? WHERE id = ?")
+      .run(nextDone ? 1 : 0, JSON.stringify(updated), updated.id);
+    return { task: updated, revision: this.bumpRevision() };
+  }
+
+  deleteTask(id: TaskId): { deleted: boolean; revision: number } {
+    const res = this.activeDb.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+    const deleted = Number(res.changes) > 0;
+    return { deleted, revision: deleted ? this.bumpRevision() : this.getRevision() };
+  }
+
+  getSource(id: SourceId): Source | null {
+    const row = this.activeDb.prepare("SELECT json FROM sources WHERE id = ?").get(id) as
+      | { json: string }
+      | undefined;
+    return row ? (JSON.parse(row.json) as Source) : null;
+  }
+
+  upsertSources(sources: ReadonlyArray<Source>): number {
+    if (sources.length === 0) return this.getRevision();
+    this.activeDb.exec("BEGIN IMMEDIATE;");
+    try {
+      const stmt = this.activeDb.prepare(`
+        INSERT INTO sources (id, course_id, content_hash, json) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET course_id = excluded.course_id, content_hash = excluded.content_hash, json = excluded.json
+      `);
+      for (const s of sources) {
+        stmt.run(s.id, s.courseId ?? null, s.contentHash ?? null, JSON.stringify(s));
+      }
+      const rev = this.bumpRevision();
+      this.activeDb.exec("COMMIT;");
+      return rev;
+    } catch (err) {
+      this.activeDb.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  proposeChange(input: ProposeChangeInput): { change: Change; revision: number } {
+    const change: Change = {
+      id: `chg_${randomUUID().slice(0, 12)}` as ChangeId,
+      ...(input.courseId !== undefined ? { courseId: input.courseId } : {}),
+      entityType: input.entityType,
+      entityId: input.entityId,
+      entityTitle: input.entityTitle,
+      field: input.field,
+      oldValue: input.oldValue,
+      newValue: input.newValue,
+      oldDisplay: input.oldDisplay,
+      newDisplay: input.newDisplay,
+      reason: input.reason,
+      proposedBy: input.proposedBy,
+      sourceIds: [...input.sourceIds],
+      status: "pending",
+      createdAt: new Date().toISOString(),
+    };
+    this.activeDb
+      .prepare("INSERT INTO changes (id, status, created_at, json) VALUES (?, ?, ?, ?)")
+      .run(change.id, change.status, change.createdAt, JSON.stringify(change));
+    return { change, revision: this.bumpRevision() };
+  }
+
+  /**
+   * Single-transaction approve: applies the proposed change, records an immutable Receipt
+   * containing the exact prior snapshot, appends an outbox record, and bumps revision atomically.
+   */
+  approveChange(id: ChangeId): { change: Change; receipt: Receipt; revision: number } {
+    this.activeDb.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.activeDb.prepare("SELECT json FROM changes WHERE id = ?").get(id) as
+        | { json: string }
+        | undefined;
+      if (!row) throw new HayzenRpcError("NotFound", `Change ${id} not found.`);
+      const change = JSON.parse(row.json) as Change;
+      if (change.status !== "pending") {
+        throw new HayzenRpcError("Conflict", `Change ${id} is already ${change.status}.`);
+      }
+
+      let previousSnapshot: unknown = null;
+      if (change.entityType === "assessment") {
+        const aRow = this.activeDb
+          .prepare("SELECT json FROM assessments WHERE id = ?")
+          .get(change.entityId) as { json: string } | undefined;
+        if (!aRow) {
+          throw new HayzenRpcError("NotFound", `Assessment ${change.entityId} no longer exists.`);
+        }
+        const existing = JSON.parse(aRow.json) as Assessment;
+        previousSnapshot = existing;
+        const patched: Assessment = { ...existing };
+        if (change.field === "due") {
+          if (change.newValue == null) delete (patched as { due?: DueAt }).due;
+          else patched.due = change.newValue as DueAt;
+        } else if (change.field === "weight") {
+          patched.weight = change.newValue as number | null;
+        } else if (change.field === "score") {
+          patched.score = change.newValue as number | null;
+          if (patched.score !== null) patched.state = "graded";
+        } else if (change.field === "title") {
+          patched.title = String(change.newValue);
+        } else if (change.field === "state") {
+          patched.state = change.newValue as AssessmentState;
+        } else if (change.field === "notes") {
+          patched.notes = String(change.newValue ?? "");
+        }
+        const mergedSources = new Set([...patched.sourceIds, ...change.sourceIds]);
+        patched.sourceIds = [...mergedSources];
+        this.activeDb
+          .prepare("UPDATE assessments SET json = ? WHERE id = ?")
+          .run(JSON.stringify(patched), patched.id);
+      }
+
+      const now = new Date().toISOString();
+      const receipt: Receipt = {
+        id: `rcpt_${randomUUID().slice(0, 12)}` as ReceiptId,
+        changeId: change.id,
+        action: "approve",
+        previousSnapshot,
+        appliedAt: now,
+      };
+      const updatedChange: Change = {
+        ...change,
+        status: "approved",
+        receiptId: receipt.id,
+        resolvedAt: now,
+      };
+
+      this.activeDb
+        .prepare("INSERT INTO receipts (id, change_id, applied_at, json) VALUES (?, ?, ?, ?)")
+        .run(receipt.id, receipt.changeId, receipt.appliedAt, JSON.stringify(receipt));
+      this.activeDb
+        .prepare("UPDATE changes SET status = ?, json = ? WHERE id = ?")
+        .run(updatedChange.status, JSON.stringify(updatedChange), updatedChange.id);
+      this.activeDb
+        .prepare(
+          "INSERT INTO outbox (id, lane_key, entity_id, kind, payload, status, created_at) VALUES (?, ?, ?, ?, ?, 'done', ?)",
+        )
+        .run(
+          `out_${randomUUID().slice(0, 12)}`,
+          `change:${change.entityType}`,
+          change.entityId,
+          "change.approved",
+          JSON.stringify({ changeId: change.id, receiptId: receipt.id }),
+          now,
+        );
+
+      const revision = this.bumpRevision();
+      this.activeDb.exec("COMMIT;");
+      return { change: updatedChange, receipt, revision };
+    } catch (err) {
+      this.activeDb.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  dismissChange(id: ChangeId): { change: Change; receipt: Receipt; revision: number } {
+    this.activeDb.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.activeDb.prepare("SELECT json FROM changes WHERE id = ?").get(id) as
+        | { json: string }
+        | undefined;
+      if (!row) throw new HayzenRpcError("NotFound", `Change ${id} not found.`);
+      const change = JSON.parse(row.json) as Change;
+      if (change.status !== "pending") {
+        throw new HayzenRpcError("Conflict", `Change ${id} is already ${change.status}.`);
+      }
+
+      const now = new Date().toISOString();
+      const receipt: Receipt = {
+        id: `rcpt_${randomUUID().slice(0, 12)}` as ReceiptId,
+        changeId: change.id,
+        action: "dismiss",
+        previousSnapshot: null,
+        appliedAt: now,
+      };
+      const updated: Change = {
+        ...change,
+        status: "dismissed",
+        receiptId: receipt.id,
+        resolvedAt: now,
+      };
+
+      this.activeDb
+        .prepare("INSERT INTO receipts (id, change_id, applied_at, json) VALUES (?, ?, ?, ?)")
+        .run(receipt.id, receipt.changeId, receipt.appliedAt, JSON.stringify(receipt));
+      this.activeDb
+        .prepare("UPDATE changes SET status = ?, json = ? WHERE id = ?")
+        .run(updated.status, JSON.stringify(updated), updated.id);
+
+      const revision = this.bumpRevision();
+      this.activeDb.exec("COMMIT;");
+      return { change: updated, receipt, revision };
+    } catch (err) {
+      this.activeDb.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  /** Reverses an approved or dismissed change using its stored Receipt snapshot in one transaction. */
+  undoChange(id: ChangeId): { change: Change; receipt: Receipt; revision: number } {
+    this.activeDb.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.activeDb.prepare("SELECT json FROM changes WHERE id = ?").get(id) as
+        | { json: string }
+        | undefined;
+      if (!row) throw new HayzenRpcError("NotFound", `Change ${id} not found.`);
+      const change = JSON.parse(row.json) as Change;
+      if (change.status !== "approved" && change.status !== "dismissed") {
+        throw new HayzenRpcError("Conflict", `Change ${id} cannot be undone from status ${change.status}.`);
+      }
+
+      let restoredFrom: unknown = null;
+      if (change.status === "approved" && change.receiptId) {
+        const rRow = this.activeDb
+          .prepare("SELECT json FROM receipts WHERE id = ?")
+          .get(change.receiptId) as { json: string } | undefined;
+        const priorReceipt = rRow ? (JSON.parse(rRow.json) as Receipt) : null;
+        if (priorReceipt?.previousSnapshot && change.entityType === "assessment") {
+          const prevAsmt = priorReceipt.previousSnapshot as Assessment;
+          restoredFrom = prevAsmt;
+          this.activeDb
+            .prepare("UPDATE assessments SET json = ? WHERE id = ?")
+            .run(JSON.stringify(prevAsmt), prevAsmt.id);
+        }
+      }
+
+      const now = new Date().toISOString();
+      const undoReceipt: Receipt = {
+        id: `rcpt_${randomUUID().slice(0, 12)}` as ReceiptId,
+        changeId: change.id,
+        action: "undo",
+        previousSnapshot: restoredFrom,
+        appliedAt: now,
+      };
+      const updated: Change = {
+        ...change,
+        status: "undone",
+        receiptId: undoReceipt.id,
+        resolvedAt: now,
+      };
+
+      this.activeDb
+        .prepare("INSERT INTO receipts (id, change_id, applied_at, json) VALUES (?, ?, ?, ?)")
+        .run(undoReceipt.id, undoReceipt.changeId, undoReceipt.appliedAt, JSON.stringify(undoReceipt));
+      this.activeDb
+        .prepare("UPDATE changes SET status = ?, json = ? WHERE id = ?")
+        .run(updated.status, JSON.stringify(updated), updated.id);
+
+      const revision = this.bumpRevision();
+      this.activeDb.exec("COMMIT;");
+      return { change: updated, receipt: undoReceipt, revision };
+    } catch (err) {
+      this.activeDb.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  getConnection(): Connection {
+    const settings = this.getSettings();
+    const row = this.activeDb
+      .prepare("SELECT json FROM connections WHERE provider = 'brightspace'")
+      .get() as { json: string } | undefined;
+    if (row) return JSON.parse(row.json) as Connection;
+    return {
+      provider: "brightspace",
+      universityId: settings.universityId,
+      state: "disconnected",
+      courseCount: 0,
+    };
+  }
+
+  saveConnection(connection: Connection): { connection: Connection; revision: number } {
+    this.activeDb
+      .prepare(
+        "INSERT INTO connections (provider, json) VALUES (?, ?) ON CONFLICT(provider) DO UPDATE SET json = excluded.json",
+      )
+      .run(connection.provider, JSON.stringify(connection));
+    return { connection, revision: this.bumpRevision() };
+  }
+
+  applyBrightspaceSync(payload: {
+    universityId: UniversityId;
+    courses: ReadonlyArray<Course>;
+    assessments: ReadonlyArray<Assessment>;
+    sources: ReadonlyArray<Source>;
+    proposedChanges: ReadonlyArray<ProposeChangeInput>;
+    syncedAt: string;
+  }): { coursesSynced: number; changesProposed: number; revision: number } {
+    // Switching to real DB automatically when real Brightspace data arrives
+    if (this.origin === "demo") {
+      this.switchOrigin("real");
+    }
+
+    this.activeDb.exec("BEGIN IMMEDIATE;");
+    try {
+      const insCourse = this.activeDb.prepare(
+        "INSERT INTO courses (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+      );
+      for (const c of payload.courses) insCourse.run(c.id, JSON.stringify(c));
+
+      const insAsmt = this.activeDb.prepare(
+        "INSERT INTO assessments (id, course_id, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+      );
+      for (const a of payload.assessments) insAsmt.run(a.id, a.courseId, JSON.stringify(a));
+
+      const insSrc = this.activeDb.prepare(
+        "INSERT INTO sources (id, course_id, content_hash, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content_hash = excluded.content_hash, json = excluded.json",
+      );
+      for (const s of payload.sources) {
+        insSrc.run(s.id, s.courseId ?? null, s.contentHash ?? null, JSON.stringify(s));
+      }
+
+      const insChg = this.activeDb.prepare(
+        "INSERT INTO changes (id, status, created_at, json) VALUES (?, ?, ?, ?)",
+      );
+      for (const p of payload.proposedChanges) {
+        const chg: Change = {
+          id: `chg_${randomUUID().slice(0, 12)}` as ChangeId,
+          ...(p.courseId !== undefined ? { courseId: p.courseId } : {}),
+          entityType: p.entityType,
+          entityId: p.entityId,
+          entityTitle: p.entityTitle,
+          field: p.field,
+          oldValue: p.oldValue,
+          newValue: p.newValue,
+          oldDisplay: p.oldDisplay,
+          newDisplay: p.newDisplay,
+          reason: p.reason,
+          proposedBy: p.proposedBy,
+          sourceIds: [...p.sourceIds],
+          status: "pending",
+          createdAt: payload.syncedAt,
+        };
+        insChg.run(chg.id, chg.status, chg.createdAt, JSON.stringify(chg));
+      }
+
+      this.setMeta(this.activeDb, "last_synced_at", payload.syncedAt);
+      this.setMeta(this.activeDb, "term_label", "Current Semester");
+
+      const conn: Connection = {
+        provider: "brightspace",
+        universityId: payload.universityId,
+        state: "connected",
+        lastSuccessAt: payload.syncedAt,
+        lastAttemptAt: payload.syncedAt,
+        courseCount: payload.courses.length,
+      };
+      this.activeDb
+        .prepare(
+          "INSERT INTO connections (provider, json) VALUES (?, ?) ON CONFLICT(provider) DO UPDATE SET json = excluded.json",
+        )
+        .run(conn.provider, JSON.stringify(conn));
+
+      const revision = this.bumpRevision();
+      this.activeDb.exec("COMMIT;");
+      return {
+        coursesSynced: payload.courses.length,
+        changesProposed: payload.proposedChanges.length,
+        revision,
+      };
+    } catch (err) {
+      this.activeDb.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  loadDemo(): SemesterView {
+    this.switchOrigin("demo");
+    this.seedSemester(this.activeDb, createDemoSemester());
+    return this.getSemester();
+  }
+
+  clearDemo(): SemesterView {
+    this.switchOrigin("real");
+    // Delete demo.db safely without ever touching hayzen.db
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const p = join(this.dataDir, `demo.db${suffix}`);
+      if (existsSync(p)) rmSync(p, { force: true });
+    }
+    this.bumpRevision();
+    return this.getSemester();
+  }
+
+  getSettings(): AppSettings {
+    const raw = this.getMeta(this.configDb, "settings_json");
+    if (!raw) return AppSettingsSchema.parse({});
+    return AppSettingsSchema.parse(JSON.parse(raw));
+  }
+
+  updateSettings(patch: AppSettingsPatch): AppSettings {
+    const current = this.getSettings();
+    const next = AppSettingsSchema.parse({ ...current, ...patch });
+    this.setMeta(this.configDb, "settings_json", JSON.stringify(next));
+    return next;
+  }
+
+  wipeAll(): void {
+    this.activeDb.close();
+    for (const base of ["demo.db", "hayzen.db"]) {
+      for (const suffix of ["", "-wal", "-shm"]) {
+        const p = join(this.dataDir, `${base}${suffix}`);
+        if (existsSync(p)) rmSync(p, { force: true });
+      }
+    }
+    this.origin = "real";
+    this.setMeta(this.configDb, "active_origin", "real");
+    this.activeDb = this.openOriginDb("real");
+    this.bumpRevision();
+  }
+
+  listProviderMeta(): ProviderMetaRow[] {
+    const raw = this.getMeta(this.configDb, "provider_meta_json");
+    if (!raw) return [];
+    return JSON.parse(raw) as ProviderMetaRow[];
+  }
+
+  getProviderMeta(id: AiProviderId): ProviderMetaRow | null {
+    return this.listProviderMeta().find((p) => p.id === id) ?? null;
+  }
+
+  saveProviderMeta(
+    id: AiProviderId,
+    meta: {
+      enabled: boolean;
+      isDefault: boolean;
+      model: string;
+      baseUrl?: string | undefined;
+      accountEmail?: string | undefined;
+    },
+  ): void {
+    const list = this.listProviderMeta();
+    const next: ProviderMetaRow[] = list
+      .filter((p) => p.id !== id)
+      .map((p) => (meta.isDefault ? { ...p, isDefault: false } : p));
+    next.push({
+      id,
+      enabled: meta.enabled,
+      isDefault: meta.isDefault,
+      model: meta.model,
+      ...(meta.baseUrl !== undefined ? { baseUrl: meta.baseUrl } : {}),
+      ...(meta.accountEmail !== undefined ? { accountEmail: meta.accountEmail } : {}),
+    });
+    this.setMeta(this.configDb, "provider_meta_json", JSON.stringify(next));
+  }
+
+  listThreads(): ChatThread[] {
+    const rows = this.activeDb
+      .prepare(
+        `SELECT t.id, t.title, t.created_at, t.updated_at, COUNT(m.id) AS message_count
+         FROM chat_threads t
+         LEFT JOIN chat_messages m ON m.thread_id = t.id
+         GROUP BY t.id
+         ORDER BY t.updated_at DESC`,
+      )
+      .all() as {
+      id: string;
+      title: string;
+      created_at: string;
+      updated_at: string;
+      message_count: number;
+    }[];
+    return rows.map((r) => ({
+      id: r.id as ThreadId,
+      title: r.title,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      messageCount: Number(r.message_count),
+    }));
+  }
+
+  getThread(threadId: ThreadId): ChatThreadDetail | null {
+    const t = this.activeDb
+      .prepare("SELECT id, title, created_at, updated_at FROM chat_threads WHERE id = ?")
+      .get(threadId) as
+      | { id: string; title: string; created_at: string; updated_at: string }
+      | undefined;
+    if (!t) return null;
+    const msgRows = this.activeDb
+      .prepare("SELECT json FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC")
+      .all(threadId) as { json: string }[];
+    const messages = msgRows.map((r) => JSON.parse(r.json) as ChatMessage);
+    return {
+      id: t.id as ThreadId,
+      title: t.title,
+      createdAt: t.created_at,
+      updatedAt: t.updated_at,
+      messageCount: messages.length,
+      messages,
+    };
+  }
+
+  createThread(title: string): ChatThread {
+    const now = new Date().toISOString();
+    const id = `thr_${randomUUID().slice(0, 12)}` as ThreadId;
+    const cleanTitle = title.trim().slice(0, 80) || "New conversation";
+    this.activeDb
+      .prepare("INSERT INTO chat_threads (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
+      .run(id, cleanTitle, now, now);
+    return { id, title: cleanTitle, createdAt: now, updatedAt: now, messageCount: 0 };
+  }
+
+  appendMessage(message: ChatMessage): ChatMessage {
+    this.activeDb
+      .prepare(
+        "INSERT INTO chat_messages (id, thread_id, created_at, json) VALUES (?, ?, ?, ?)",
+      )
+      .run(message.id, message.threadId, message.createdAt, JSON.stringify(message));
+    this.activeDb
+      .prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?")
+      .run(message.createdAt, message.threadId);
+    return message;
+  }
+
+  close(): void {
+    try {
+      this.activeDb.exec("PRAGMA incremental_vacuum;");
+    } catch {
+      // Ignore vacuum error on shutdown
+    }
+    this.activeDb.close();
+    this.configDb.close();
+  }
+}
