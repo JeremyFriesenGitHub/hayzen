@@ -146,13 +146,14 @@ export function createBrightspaceService(deps: {
           if (res.status !== 200) {
             throw new HayzenRpcError(
               "Unavailable",
-              `Brightspace returned HTTP ${res.status}. Previous data is preserved.`,
+              `Brightspace returned HTTP ${res.status} on ${path}. Previous data is preserved.`,
             );
           }
           return res.data;
         };
 
         try {
+          await deps.bridge.beginSync?.(universityId);
           const versionsRaw = await getD2l("/d2l/api/versions/");
           const versions = z
             .array(
@@ -332,6 +333,8 @@ export function createBrightspaceService(deps: {
           });
           emit({ phase: "error", message: msg, done: 0, total: 1 });
           throw err;
+        } finally {
+          await deps.bridge.endSync?.().catch(() => undefined);
         }
       });
     },

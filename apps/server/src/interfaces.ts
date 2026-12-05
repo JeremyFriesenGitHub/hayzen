@@ -58,6 +58,8 @@ export interface BrightspaceFetchResult {
 export interface BrightspaceBridge {
   readonly openSignInWindow: (universityId: UniversityId) => Promise<void>;
   readonly checkSession: (universityId: UniversityId) => Promise<boolean>;
+  readonly beginSync?: (universityId: UniversityId) => Promise<void>;
+  readonly endSync?: () => Promise<void>;
   readonly fetchJson: (
     universityId: UniversityId,
     apiPath: string,
