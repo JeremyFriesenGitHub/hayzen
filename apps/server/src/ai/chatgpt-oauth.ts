@@ -180,7 +180,7 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
     await deps.secrets.set(CHATGPT_SECRET_KEY, JSON.stringify(creds));
   }
 
-  async function exchange(body: URLSearchParams): Promise<TokenResponse> {
+  async function exchange(body: URLSearchParams, diagContext?: string): Promise<TokenResponse> {
     const endpoints = await discover();
     let res: Response;
     try {
@@ -197,27 +197,44 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
     if (!res.ok) {
       const errObj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
       const error = typeof errObj?.error === "string" ? errObj.error : `http_${res.status}`;
-      const desc =
-        typeof errObj?.error_description === "string" && errObj.error_description.trim()
-          ? errObj.error_description.trim()
-          : undefined;
+      const rawDesc = errObj?.error_description ?? errObj?.message ?? errObj?.detail;
+      const desc = typeof rawDesc === "string" && rawDesc.trim() ? rawDesc.trim() : undefined;
+      const reqId = res.headers.get("x-request-id") ?? res.headers.get("cf-ray") ?? undefined;
+      const bodyKeys = errObj ? Object.keys(errObj).join(",") : "none";
+      const diagParts = [
+        `status=${res.status}`,
+        `error=${error}`,
+        `keys=${bodyKeys}`,
+        ...(diagContext ? [diagContext] : []),
+        ...(reqId ? [`req=${reqId}`] : []),
+      ];
+      const diag = diagParts.join(" ");
+      console.warn(`[chatgpt-oauth] token exchange failed: ${diag}`);
       if (body.get("grant_type") === "refresh_token" && FATAL_REFRESH_ERRORS.has(error)) {
         await deps.secrets.delete(CHATGPT_SECRET_KEY);
         throw unauthorized("Your ChatGPT connection expired or was disconnected. Sign in again.");
       }
       if (error === "access_denied") throw unauthorized("ChatGPT sign-in was declined.");
+      if (error === "invalid_client") {
+        await deps.secrets.delete(CHATGPT_REG_KEY);
+        throw unauthorized(
+          desc
+            ? `OpenAI rejected this app registration (${error}): ${desc}`
+            : `OpenAI rejected this app registration. Click Sign in again to re-register. [${diag}]`,
+        );
+      }
       if (error === "invalid_grant") {
         throw unauthorized(
           desc
             ? `ChatGPT rejected sign-in (${error}): ${desc}`
-            : "This sign-in code expired or was rejected by OpenAI. Start again.",
+            : `This sign-in code expired or was rejected by OpenAI. Start again. [${diag}]`,
         );
       }
       throw new HayzenRpcError(
         "Unavailable",
         desc
           ? `ChatGPT sign-in failed (${error}): ${desc}`
-          : `ChatGPT could not complete sign-in (${error}). Try again.`,
+          : `ChatGPT could not complete sign-in (${error}). Try again. [${diag}]`,
       );
     }
     if (!isTokenResponse(raw) || raw.token_type.toLowerCase() !== "bearer") {
@@ -267,17 +284,23 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
     const endpoints = await discover();
     const previous = await readCredentials();
     const savedClientId = await readSavedClientId();
+    const usedIncompleteRegistration = !previous?.clientId && Boolean(savedClientId);
     const hostId = await getOrCreateHostId();
     const state = randomToken(32);
     const nonce = randomToken(32);
     const verifier = randomToken(64);
     const challenge = base64Url(createHash("sha256").update(verifier).digest());
 
-    let settle!: { resolve: (url: URL) => void; reject: (err: Error) => void };
-    const callback = new Promise<URL>((resolve, reject) => {
+    let settle!: {
+      resolve: (received: { url: URL; res: http.ServerResponse }) => void;
+      reject: (err: Error) => void;
+    };
+    const callback = new Promise<{ url: URL; res: http.ServerResponse }>((resolve, reject) => {
       settle = { resolve, reject };
     });
     let used = false;
+    let callbackRes: http.ServerResponse | undefined;
+    let succeeded = false;
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (req.method !== "GET" || url.pathname !== "/auth/callback") {
@@ -294,9 +317,8 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
         return;
       }
       used = true;
-      const ok = !url.searchParams.has("error") && url.searchParams.has("code");
-      res.writeHead(ok ? 200 : 400, { "content-type": "text/html; charset=utf-8" }).end(CALLBACK_PAGE(ok));
-      settle.resolve(url);
+      callbackRes = res;
+      settle.resolve({ url, res });
     });
 
     const onAbort = () => settle.reject(new HayzenRpcError("Conflict", "ChatGPT sign-in was cancelled."));
@@ -336,8 +358,11 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
       }).toString();
 
       if (signal.aborted) onAbort();
+      const openedAt = now();
       await openBrowser(authUrl.toString());
-      const returned = await callback;
+      const received = await callback;
+      const returned = received.url;
+      const elapsedMs = Math.max(0, now() - openedAt);
 
       const error = returned.searchParams.get("error");
       if (error) {
@@ -347,25 +372,45 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
             : "ChatGPT sign-in could not be completed. Start again.",
         );
       }
-      const code = returned.searchParams.get("code");
-      const clientId = savedClientId ?? returned.searchParams.get("client_id");
-      if (!code || !clientId) {
+      const codes = returned.searchParams.getAll("code");
+      const code = codes.length === 1 ? codes[0] : null;
+      const returnedClientId = returned.searchParams.get("client_id");
+      const clientId = savedClientId ?? returnedClientId;
+      if (!code || !clientId || !clientId.startsWith("oaiapp_")) {
         throw unauthorized("ChatGPT registration is incomplete. Start sign-in again.");
       }
-      if (!savedClientId && clientId.startsWith("oaiapp_")) {
+      if (!savedClientId) {
         await deps.secrets.set(CHATGPT_REG_KEY, JSON.stringify({ clientId, redirectUri }));
       }
 
-      const tokens = await exchange(
-        new URLSearchParams({
-          grant_type: "authorization_code",
-          client_id: clientId,
-          code,
-          code_verifier: verifier,
-          redirect_uri: redirectUri,
-          resource: RESOURCE,
-        }),
-      );
+      const cbKeys = [...new Set(returned.searchParams.keys())].sort().join(",");
+      const diagContext = [
+        `mode=${savedClientId ? "saved" : "fresh"}`,
+        `cb=${cbKeys}`,
+        `cidRet=${returnedClientId ? (returnedClientId === clientId ? "match" : "diff") : "none"}`,
+        `elapsed=${elapsedMs}ms`,
+      ].join(" ");
+
+      let tokens: TokenResponse;
+      try {
+        tokens = await exchange(
+          new URLSearchParams({
+            grant_type: "authorization_code",
+            client_id: clientId,
+            code,
+            code_verifier: verifier,
+            redirect_uri: redirectUri,
+            resource: RESOURCE,
+          }),
+          diagContext,
+        );
+      } catch (err) {
+        // If an incomplete saved registration keeps failing, reset it so the next attempt registers cleanly.
+        if (usedIncompleteRegistration) {
+          await deps.secrets.delete(CHATGPT_REG_KEY);
+        }
+        throw err;
+      }
       let email: string | null = null;
       if (tokens.id_token) {
         const claims = decodeJwtPayload(tokens.id_token);
@@ -383,10 +428,24 @@ export function createChatGptOAuth(deps: ChatGptOAuthDeps): ChatGptOAuth {
         email,
         scopes: (tokens.scope ?? "").split(/\s+/).filter(Boolean),
       });
+      succeeded = true;
       return status();
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
+      if (callbackRes && !callbackRes.destroyed && !callbackRes.writableEnded) {
+        await new Promise<void>((resolve) => {
+          callbackRes!.once("close", resolve);
+          callbackRes!
+            .writeHead(succeeded ? 200 : 400, {
+              "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+              "x-content-type-options": "nosniff",
+            })
+            .end(CALLBACK_PAGE(succeeded), resolve);
+        });
+      }
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
