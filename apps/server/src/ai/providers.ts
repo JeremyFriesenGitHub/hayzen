@@ -1,5 +1,6 @@
 import type { AiCapabilities, AiProviderId } from "@hayzen/contracts";
 import type { LanguageModelV1 } from "ai";
+import { isLocalCliProvider, probeLocalCli } from "./local-cli.js";
 
 /**
  * Provider catalog + lazy model factory. Provider SDKs are dynamically imported only when a model
@@ -16,6 +17,7 @@ export interface ProviderCatalogEntry {
 }
 
 const cloud: AiCapabilities = { tools: true, streaming: true, vision: true, local: false };
+const localSub: AiCapabilities = { tools: false, streaming: true, vision: false, local: true };
 
 export const PROVIDER_CATALOG: Readonly<Record<AiProviderId, ProviderCatalogEntry>> = {
   chatgpt_oauth: {
@@ -24,6 +26,27 @@ export const PROVIDER_CATALOG: Readonly<Record<AiProviderId, ProviderCatalogEntr
     requiresKey: true,
     defaultModel: "gpt-5-mini",
     capabilities: cloud,
+  },
+  claude_cli: {
+    id: "claude_cli",
+    label: "Claude (Local Subscription)",
+    requiresKey: false,
+    defaultModel: "default",
+    capabilities: localSub,
+  },
+  agy_cli: {
+    id: "agy_cli",
+    label: "Antigravity / Gemini (Local Subscription)",
+    requiresKey: false,
+    defaultModel: "default",
+    capabilities: localSub,
+  },
+  codex_cli: {
+    id: "codex_cli",
+    label: "Codex / ChatGPT (Local CLI)",
+    requiresKey: false,
+    defaultModel: "default",
+    capabilities: localSub,
   },
   ollama: {
     id: "ollama",
@@ -43,14 +66,14 @@ export const PROVIDER_CATALOG: Readonly<Record<AiProviderId, ProviderCatalogEntr
   },
   anthropic: {
     id: "anthropic",
-    label: "Claude (Anthropic)",
+    label: "Claude (Anthropic API)",
     requiresKey: true,
     defaultModel: "claude-sonnet-4-5",
     capabilities: cloud,
   },
   gemini: {
     id: "gemini",
-    label: "Google Gemini",
+    label: "Google Gemini (API key)",
     requiresKey: true,
     defaultModel: "gemini-2.5-flash",
     capabilities: cloud,
@@ -107,6 +130,10 @@ export const createLanguageModel: ModelFactory = async (spec) => {
       const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
       return createGoogleGenerativeAI({ apiKey: spec.apiKey ?? "" })(spec.model);
     }
+    case "claude_cli":
+    case "agy_cli":
+    case "codex_cli":
+      throw new Error(`${spec.id} runs via local subscription CLI, not createLanguageModel.`);
   }
 };
 
@@ -115,6 +142,9 @@ export async function probeProvider(
   spec: ModelSpec,
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 ): Promise<{ ok: boolean; message: string; models?: string[] }> {
+  if (isLocalCliProvider(spec.id)) {
+    return probeLocalCli(spec.id);
+  }
   const baseUrl = nonEmpty(spec.baseUrl);
   let url: string;
   const headers: Record<string, string> = { accept: "application/json" };

@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { AiService, SecretStore, SemesterStore } from "../interfaces.js";
 import { HAYZEN_TOOLS, type HayzenToolDef, type ToolExecutionResult } from "../tools/registry.js";
 import { createChatGptOAuth, type ChatGptOAuth } from "./chatgpt-oauth.js";
+import { buildSemesterContext, isLocalCliProvider, streamLocalCliChat } from "./local-cli.js";
 import {
   PROVIDER_CATALOG,
   PROVIDER_IDS,
@@ -323,80 +324,100 @@ export function createAiService(deps: AiServiceDeps): AiService {
     try {
       const spec = await resolveSpec(providerId, input.model);
       model = spec.model;
-      const languageModel = await modelFactory(spec);
-      const { streamText, tool, jsonSchema } = await import("ai");
       const settings = await store.getSettings();
 
-      const tools = Object.fromEntries(
-        HAYZEN_TOOLS.map((raw) => {
-          const def = raw as unknown as HayzenToolDef;
-          return [
-            def.name,
-            tool({
-              description: def.description,
-              parameters: jsonSchema<Record<string, unknown>>(toolJsonSchema(def.inputSchema) as never),
-              execute: async (args: Record<string, unknown>, { toolCallId }) => {
-                const parsed = def.inputSchema.safeParse(args);
-                if (!parsed.success) {
-                  const result: ToolExecutionResult = {
-                    data: { error: "Invalid tool input", issues: parsed.error.issues.slice(0, 5) },
-                    sourceIds: [],
-                    summary: "Invalid tool input",
-                  };
+      if (isLocalCliProvider(providerId)) {
+        const { contextText, sourceIds } = await buildSemesterContext(store);
+        for (const sid of sourceIds) allowedSourceIds.add(sid);
+        const stream = streamLocalCliChat({
+          id: providerId,
+          model,
+          systemPrompt: buildSystemPrompt({ now: new Date(), timezone: settings.timezone }),
+          contextText,
+          history,
+          prompt: input.prompt,
+          signal: controller.signal,
+        });
+        for await (const delta of stream) {
+          if (controller.signal.aborted) break;
+          text += delta;
+          yield { type: "text-delta", threadId, messageId: assistantId, delta };
+        }
+      } else {
+        const languageModel = await modelFactory(spec);
+        const { streamText, tool, jsonSchema } = await import("ai");
+
+        const tools = Object.fromEntries(
+          HAYZEN_TOOLS.map((raw) => {
+            const def = raw as unknown as HayzenToolDef;
+            return [
+              def.name,
+              tool({
+                description: def.description,
+                parameters: jsonSchema<Record<string, unknown>>(toolJsonSchema(def.inputSchema) as never),
+                execute: async (args: Record<string, unknown>, { toolCallId }) => {
+                  const parsed = def.inputSchema.safeParse(args);
+                  if (!parsed.success) {
+                    const result: ToolExecutionResult = {
+                      data: { error: "Invalid tool input", issues: parsed.error.issues.slice(0, 5) },
+                      sourceIds: [],
+                      summary: "Invalid tool input",
+                    };
+                    toolResults.set(toolCallId, result);
+                    return result.data;
+                  }
+                  const result = await def.execute(parsed.data, store);
+                  for (const id of result.sourceIds) allowedSourceIds.add(id);
                   toolResults.set(toolCallId, result);
                   return result.data;
-                }
-                const result = await def.execute(parsed.data, store);
-                for (const id of result.sourceIds) allowedSourceIds.add(id);
-                toolResults.set(toolCallId, result);
-                return result.data;
-              },
-            }),
-          ];
-        }),
-      );
+                },
+              }),
+            ];
+          }),
+        );
 
-      const messages = [
-        ...history.slice(-HISTORY_LIMIT).map((m) => ({ role: m.role, content: m.content })),
-        { role: "user" as const, content: input.prompt },
-      ];
+        const messages = [
+          ...history.slice(-HISTORY_LIMIT).map((m) => ({ role: m.role, content: m.content })),
+          { role: "user" as const, content: input.prompt },
+        ];
 
-      const result = streamText({
-        model: languageModel,
-        system: buildSystemPrompt({ now: new Date(), timezone: settings.timezone }),
-        messages,
-        tools,
-        maxSteps: MAX_STEPS,
-        abortSignal: controller.signal,
-        providerOptions: { openai: { strictSchemas: false } },
-      });
+        const result = streamText({
+          model: languageModel,
+          system: buildSystemPrompt({ now: new Date(), timezone: settings.timezone }),
+          messages,
+          tools,
+          maxSteps: MAX_STEPS,
+          abortSignal: controller.signal,
+          providerOptions: { openai: { strictSchemas: false } },
+        });
 
-      for await (const part of result.fullStream) {
-        if (controller.signal.aborted) break;
-        switch (part.type) {
-          case "text-delta":
-            if (!part.textDelta) break;
-            text += part.textDelta;
-            yield { type: "text-delta", threadId, messageId: assistantId, delta: part.textDelta };
-            break;
-          case "tool-call":
-            yield { type: "tool-call", threadId, toolCallId: part.toolCallId, name: part.toolName, input: part.args };
-            break;
-          case "tool-result": {
-            const res = toolResults.get(part.toolCallId);
-            const summary = res?.summary ?? "Done";
-            toolCalls.push({ id: part.toolCallId, name: part.toolName, input: part.args, outputSummary: summary });
-            yield { type: "tool-result", threadId, toolCallId: part.toolCallId, name: part.toolName, summary };
-            if (res?.proposedChangeId) {
-              proposedChangeIds.push(res.proposedChangeId);
-              yield { type: "change-proposed", threadId, changeId: res.proposedChangeId, summary };
+        for await (const part of result.fullStream) {
+          if (controller.signal.aborted) break;
+          switch (part.type) {
+            case "text-delta":
+              if (!part.textDelta) break;
+              text += part.textDelta;
+              yield { type: "text-delta", threadId, messageId: assistantId, delta: part.textDelta };
+              break;
+            case "tool-call":
+              yield { type: "tool-call", threadId, toolCallId: part.toolCallId, name: part.toolName, input: part.args };
+              break;
+            case "tool-result": {
+              const res = toolResults.get(part.toolCallId);
+              const summary = res?.summary ?? "Done";
+              toolCalls.push({ id: part.toolCallId, name: part.toolName, input: part.args, outputSummary: summary });
+              yield { type: "tool-result", threadId, toolCallId: part.toolCallId, name: part.toolName, summary };
+              if (res?.proposedChangeId) {
+                proposedChangeIds.push(res.proposedChangeId);
+                yield { type: "change-proposed", threadId, changeId: res.proposedChangeId, summary };
+              }
+              break;
             }
-            break;
+            case "error":
+              throw part.error;
+            default:
+              break;
           }
-          case "error":
-            throw part.error;
-          default:
-            break;
         }
       }
 

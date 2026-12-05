@@ -1,0 +1,390 @@
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ChatMessage, SourceId } from "@hayzen/contracts";
+import { evaluateCourseGrades, formatDueLabel, selectToday, universityLetterGrade } from "@hayzen/core";
+import type { SemesterStore } from "../interfaces.js";
+
+export type LocalCliProviderId = "claude_cli" | "agy_cli" | "codex_cli";
+
+export function isLocalCliProvider(id: string): id is LocalCliProviderId {
+  return id === "claude_cli" || id === "agy_cli" || id === "codex_cli";
+}
+
+interface ResolvedBinary {
+  readonly command: string;
+  readonly shell: boolean;
+}
+
+function resolveCandidatePaths(id: LocalCliProviderId): ReadonlyArray<string> {
+  const home = homedir();
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA ?? join(home, "AppData", "Local");
+    const appData = process.env.APPDATA ?? join(home, "AppData", "Roaming");
+    if (id === "claude_cli") return [join(home, ".local", "bin", "claude.exe"), "claude.exe", "claude"];
+    if (id === "agy_cli") return [join(localAppData, "agy", "bin", "agy.exe"), "agy.exe", "agy"];
+    return [join(appData, "npm", "codex.cmd"), "codex.cmd", "codex"];
+  }
+  if (id === "claude_cli") return [join(home, ".local", "bin", "claude"), "/usr/local/bin/claude", "claude"];
+  if (id === "agy_cli") return [join(home, ".local", "bin", "agy"), "/usr/local/bin/agy", "agy"];
+  return [join(home, ".local", "bin", "codex"), "/usr/local/bin/codex", "codex"];
+}
+
+export function resolveLocalCliBinary(id: LocalCliProviderId): ResolvedBinary | null {
+  const candidates = resolveCandidatePaths(id);
+  for (const candidate of candidates) {
+    if (candidate.includes("/") || candidate.includes("\\")) {
+      if (existsSync(candidate)) {
+        return { command: candidate, shell: candidate.endsWith(".cmd") };
+      }
+      continue;
+    }
+    const probe = spawnSync(process.platform === "win32" ? "where" : "which", [candidate], {
+      encoding: "utf8",
+      timeout: 3000,
+      windowsHide: true,
+    });
+    if (probe.status === 0 && probe.stdout.trim()) {
+      const first = probe.stdout.trim().split(/\r?\n/)[0]?.trim();
+      if (first) return { command: first, shell: first.endsWith(".cmd") || first.endsWith(".bat") };
+    }
+  }
+  return null;
+}
+
+export function probeLocalCli(id: LocalCliProviderId): { ok: boolean; message: string; models?: string[] } {
+  const bin = resolveLocalCliBinary(id);
+  if (!bin) {
+    const name = id === "claude_cli" ? "claude" : id === "agy_cli" ? "agy" : "codex";
+    return {
+      ok: false,
+      message: `Could not find \`${name}\` on this computer. Install and sign in to ${name} first.`,
+    };
+  }
+  const versionFlag = id === "agy_cli" ? "--help" : "--version";
+  const res = spawnSync(bin.command, [versionFlag], {
+    encoding: "utf8",
+    timeout: 5000,
+    shell: bin.shell,
+    windowsHide: true,
+  });
+  const firstLine = `${res.stdout ?? ""}\n${res.stderr ?? ""}`
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  if (res.error) {
+    return { ok: false, message: `Found ${bin.command}, but could not run it: ${res.error.message}` };
+  }
+  const models =
+    id === "claude_cli"
+      ? ["default", "sonnet", "opus", "haiku"]
+      : id === "agy_cli"
+        ? ["default", "gemini-2.5-pro", "gemini-2.5-flash"]
+        : ["default", "gpt-5", "gpt-5-mini"];
+  return {
+    ok: true,
+    message: `Detected local subscription CLI (${firstLine ?? bin.command}).`,
+    models,
+  };
+}
+
+/**
+ * Builds a grounded academic context snapshot from SQLite using deterministic @hayzen/core math
+ * so local subscription CLIs (Claude Code / Antigravity / Codex) answer with verified [S:id] citations
+ * and never invent grades or deadlines.
+ */
+export async function buildSemesterContext(store: SemesterStore): Promise<{
+  readonly contextText: string;
+  readonly sourceIds: ReadonlyArray<SourceId>;
+}> {
+  const semester = await store.getSemester();
+  const settings = await store.getSettings();
+  const now = new Date();
+  const today = selectToday(semester, now, settings.timezone);
+
+  const lines: string[] = [
+    `=== HAYZEN SEMESTER CONTEXT (${semester.origin.toUpperCase()} · ${semester.termLabel}) ===`,
+    `Local date: ${today.localDate} (${today.weekday}) · Timezone: ${settings.timezone}`,
+    "",
+    "COURSES & DETERMINISTIC GRADE STANDING (computed by code — never redo math differently):",
+  ];
+
+  for (const c of semester.courses) {
+    const asmt = semester.assessments.filter((a) => a.courseId === c.id);
+    const grades = evaluateCourseGrades(c, asmt, 85);
+    const cur =
+      grades.summary.currentPercent !== null
+        ? `${grades.summary.currentPercent.toFixed(1)}% (${universityLetterGrade(grades.summary.currentPercent, c.universityId)})`
+        : "No graded work yet";
+    const req =
+      grades.summary.requiredForTarget !== null
+        ? grades.summary.requiredForTarget > 100
+          ? "impossible (>100%)"
+          : `${grades.summary.requiredForTarget.toFixed(1)}% needed on remaining ${grades.summary.remainingWeight.toFixed(0)}% for 85%`
+        : "weights incomplete";
+    lines.push(`- ${c.code}: ${c.name} | Standing: ${cur} | Graded: ${grades.summary.gradedWeight.toFixed(0)}% | For 85%: ${req}`);
+    for (const a of asmt) {
+      const dueStr = formatDueLabel(a.due, now, settings.timezone);
+      const scoreStr = a.score !== null ? `score=${a.score}%` : a.state;
+      const wStr = a.weight !== null ? `${a.weight}%` : "unweighted";
+      const cites = a.sourceIds.length ? ` sources=[${a.sourceIds.map((s) => `S:${s}`).join(", ")}]` : "";
+      lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr} | weight: ${wStr} | ${scoreStr}${cites}`);
+    }
+  }
+
+  if (today.pendingChanges.length > 0) {
+    lines.push("", "PENDING CHANGES IN INBOX (awaiting student approval):");
+    for (const chg of today.pendingChanges) {
+      const cites = chg.sourceIds.map((s) => `[S:${s}]`).join(" ");
+      lines.push(`- ${chg.entityTitle} (${chg.field}): ${chg.oldDisplay} -> ${chg.newDisplay} | ${chg.reason} ${cites}`);
+    }
+  }
+
+  if (today.openTasks.length > 0) {
+    lines.push("", "OPEN TASKS:");
+    for (const t of today.openTasks.slice(0, 15)) {
+      lines.push(`- ${t.title} (due: ${formatDueLabel(t.due, now, settings.timezone)})`);
+    }
+  }
+
+  const includedSources = semester.sources.slice(0, 25);
+  if (includedSources.length > 0) {
+    lines.push("", "ARCHIVED SOURCES (cite inline as [S:<id>] using ONLY these exact IDs):");
+    for (const s of includedSources) {
+      lines.push(`- [S:${s.id}] (${s.authority}, ${s.location}) ${s.title}: "${s.quote.replace(/\s+/g, " ").slice(0, 320)}"`);
+    }
+  }
+
+  return {
+    contextText: lines.join("\n"),
+    sourceIds: includedSources.map((s) => s.id),
+  };
+}
+
+/** Extract text deltas from Claude / Antigravity / Codex NDJSON streaming lines. */
+function extractDeltaFromJsonLine(id: LocalCliProviderId, parsed: Record<string, unknown>): string | null {
+  // Claude stream-json partial messages: { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "..." } } }
+  if (parsed.type === "stream_event" && parsed.event && typeof parsed.event === "object") {
+    const ev = parsed.event as Record<string, unknown>;
+    if (ev.type === "content_block_delta" && ev.delta && typeof ev.delta === "object") {
+      const d = ev.delta as Record<string, unknown>;
+      if (d.type === "text_delta" && typeof d.text === "string") return d.text;
+    }
+    return null;
+  }
+  // Direct text delta (agy / generic stream-json)
+  if (typeof parsed.delta === "string") return parsed.delta;
+  if (parsed.delta && typeof parsed.delta === "object" && typeof (parsed.delta as { text?: unknown }).text === "string") {
+    return (parsed.delta as { text: string }).text;
+  }
+  // Codex exec --json item events
+  if (id === "codex_cli" && parsed.type === "item.completed" && parsed.item && typeof parsed.item === "object") {
+    const item = parsed.item as Record<string, unknown>;
+    if (item.type === "agent_message" && typeof item.text === "string") return item.text;
+  }
+  // Antigravity stream-json message/chunk shapes
+  if (id === "agy_cli") {
+    if (parsed.type === "message" || parsed.type === "assistant") {
+      if (typeof parsed.content === "string") return parsed.content;
+      if (typeof parsed.text === "string") return parsed.text;
+    }
+    if (parsed.type === "result" && typeof parsed.result === "string") return parsed.result;
+  }
+  return null;
+}
+
+/**
+ * Spawns the student's locally authenticated CLI (`claude`, `agy`, or `codex`) for a single turn,
+ * streams response text deltas live, and kills the subprocess on completion or cancellation (0 MB idle RAM).
+ */
+export async function* streamLocalCliChat(input: {
+  readonly id: LocalCliProviderId;
+  readonly model: string;
+  readonly systemPrompt: string;
+  readonly contextText: string;
+  readonly history: ReadonlyArray<ChatMessage>;
+  readonly prompt: string;
+  readonly signal: AbortSignal;
+}): AsyncGenerator<string> {
+  const bin = resolveLocalCliBinary(input.id);
+  if (!bin) {
+    throw new Error(`Local CLI for ${input.id} is not installed or not on PATH.`);
+  }
+
+  const historyBlock =
+    input.history.length > 0
+      ? [
+          "",
+          "RECENT CONVERSATION:",
+          ...input.history.slice(-10).map((m) => `${m.role === "user" ? "Student" : "Hayzen"}: ${m.content}`),
+        ].join("\n")
+      : "";
+
+  const fullPrompt = [
+    input.systemPrompt,
+    "",
+    input.contextText,
+    historyBlock,
+    "",
+    `Student: ${input.prompt}`,
+    "",
+    "Reply directly as Hayzen using ONLY the context above (cite sources as [S:<sourceId>]). Do not run shell commands or inspect local files.",
+  ].join("\n");
+
+  const useModel = input.model && input.model !== "default" ? input.model : undefined;
+  let args: string[];
+  if (input.id === "claude_cli") {
+    args = [
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--include-partial-messages",
+      "--tools",
+      "",
+      ...(useModel ? ["--model", useModel] : []),
+    ];
+  } else if (input.id === "agy_cli") {
+    args = [
+      "--print",
+      "--output-format",
+      "text",
+      "--disable-slash-commands",
+      ...(useModel ? ["--model", useModel] : []),
+    ];
+  } else {
+    args = [
+      "exec",
+      "--skip-git-repo-check",
+      "--json",
+      ...(useModel ? ["--model", useModel] : []),
+      "-",
+    ];
+  }
+
+  const childEnv = { ...process.env };
+  delete childEnv.CLAUDECODE;
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+
+  const child = spawn(bin.command, args, {
+    stdio: ["pipe", "pipe", "pipe"],
+    shell: bin.shell,
+    windowsHide: true,
+    env: childEnv,
+  });
+
+  const onAbort = () => {
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+  };
+  if (input.signal.aborted) {
+    onAbort();
+    return;
+  }
+  input.signal.addEventListener("abort", onAbort, { once: true });
+
+  let stderrBuf = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    if (stderrBuf.length < 4000) stderrBuf += chunk;
+  });
+
+  child.stdin.write(fullPrompt, "utf8");
+  child.stdin.end();
+
+  const queue: string[] = [];
+  let done = false;
+  let exitErr: Error | null = null;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    if (wake) {
+      const fn = wake;
+      wake = null;
+      fn();
+    }
+  };
+
+  let lineBuf = "";
+  let emittedAny = false;
+  let fallbackResultText = "";
+
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    if (input.id === "agy_cli") {
+      // Plain text streaming directly from `agy --print --output-format text`
+      if (chunk) {
+        emittedAny = true;
+        queue.push(chunk);
+        notify();
+      }
+      return;
+    }
+
+    lineBuf += chunk;
+    const lines = lineBuf.split(/\r?\n/);
+    lineBuf = lines.pop() ?? "";
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (parsed.type === "result" && typeof parsed.result === "string") {
+          fallbackResultText = parsed.result;
+        }
+        const delta = extractDeltaFromJsonLine(input.id, parsed);
+        if (delta) {
+          emittedAny = true;
+          queue.push(delta);
+          notify();
+        }
+      } catch {
+        // Non-JSON status line; ignore unless plain output
+      }
+    }
+  });
+
+  child.on("error", (err) => {
+    exitErr = err;
+    done = true;
+    notify();
+  });
+
+  child.on("close", (code) => {
+    if (!emittedAny && fallbackResultText) {
+      queue.push(fallbackResultText);
+      emittedAny = true;
+    }
+    if (code !== 0 && !input.signal.aborted && !emittedAny) {
+      const detail = stderrBuf.trim().split(/\r?\n/).slice(-3).join(" ").slice(0, 300);
+      exitErr = new Error(detail || `${input.id} exited with code ${String(code)}.`);
+    }
+    done = true;
+    notify();
+  });
+
+  try {
+    while (!done || queue.length > 0) {
+      if (queue.length > 0) {
+        yield queue.shift()!;
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+    if (exitErr) throw exitErr;
+  } finally {
+    input.signal.removeEventListener("abort", onAbort);
+    if (!child.killed) {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}

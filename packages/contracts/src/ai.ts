@@ -3,6 +3,9 @@ import { MessageIdSchema, SourceIdSchema, ThreadIdSchema } from "./domain.js";
 
 export const AiProviderIdSchema = z.enum([
   "chatgpt_oauth",
+  "claude_cli",
+  "agy_cli",
+  "codex_cli",
   "ollama",
   "openai_compat",
   "anthropic",
