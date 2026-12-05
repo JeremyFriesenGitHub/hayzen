@@ -1,9 +1,11 @@
 import { app, BrowserWindow, session, type Session } from "electron";
-import type { UniversityId } from "@hayzen/contracts";
+import type { ConnectionProvider, UniversityId } from "@hayzen/contracts";
 import {
   classifySsoPageState,
   getUniversity,
+  isBannerSessionExpired,
   isBrightspaceHomeUrl,
+  isPlatformSignInCompleteUrl,
   isPortalOriginReady,
   isSsoLogoutUrl,
   KeyedLock,
@@ -38,7 +40,101 @@ function chromeUserAgent(nativeUserAgent: string, chromeVersion: string): string
   );
 }
 
-const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
+/**
+ * Permissions required by modern university SSO / MFA / WebAuthn flows (Duo Universal Prompt,
+ * Microsoft Entra passkeys, Windows Hello, 3rd-party IdP iframe storage access).
+ */
+const ALLOWED_PERMISSIONS = new Set([
+  "clipboard-sanitized-write",
+  "fullscreen",
+  "notifications",
+  "publickey-credentials-get",
+  "publickey-credentials-create",
+  "storage-access",
+  "top-level-storage-access",
+]);
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Self-contained load-error view so a failed or crashed sign-in page never leaves a dead black window. */
+function buildSignInErrorPageDataUrl(title: string, targetUrl: string, detail: string): string {
+  const safeTitle = escapeHtml(title);
+  const safeDetail = escapeHtml(detail);
+  const safeUrl = escapeHtml(targetUrl);
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeTitle}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #f6f7f9;
+      color: #18181b;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      max-width: 460px;
+      width: 100%;
+      background: #ffffff;
+      border: 1px solid #e4e4e7;
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+    }
+    h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+    p { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: #52525b; }
+    .meta {
+      background: #fafafa;
+      border: 1px solid #e4e4e7;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #b91c1c;
+      word-break: break-word;
+      margin-bottom: 16px;
+    }
+    .actions { display: flex; gap: 10px; align-items: center; }
+    a.btn {
+      display: inline-block;
+      background: #18181b;
+      color: #ffffff;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 9px 16px;
+      border-radius: 8px;
+    }
+    a.btn:hover { background: #27272a; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>${safeTitle}</h1>
+    <p>Check your internet or campus VPN connection, then try loading the sign-in page again.</p>
+    <div class="meta">${safeDetail}<br/>${safeUrl}</div>
+    <div class="actions">
+      <a class="btn" href="${safeUrl}">Try again</a>
+    </div>
+  </div>
+</body>
+</html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
 
 interface AcquireWindowResult {
   readonly win: BrowserWindow | null;
@@ -92,11 +188,8 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     const clientHints = lowEntropyClientHints(process.versions.chrome, process.platform);
     bsSession.webRequest.onBeforeSendHeaders(
       { urls: ["https://*/*"] },
-      ({ resourceType, requestHeaders }, callback) => {
-        if (
-          (resourceType === "mainFrame" || resourceType === "subFrame") &&
-          !Object.keys(requestHeaders).some((k) => k.toLowerCase() === "sec-ch-ua")
-        ) {
+      ({ requestHeaders }, callback) => {
+        if (!Object.keys(requestHeaders).some((k) => k.toLowerCase() === "sec-ch-ua")) {
           callback({ requestHeaders: { ...requestHeaders, ...clientHints } });
           return;
         }
@@ -743,7 +836,10 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     }
   };
 
-  const openSignInWindow = async (universityId: UniversityId): Promise<void> => {
+  const openSignInWindow = async (
+    universityId: UniversityId,
+    platform: ConnectionProvider = "brightspace",
+  ): Promise<void> => {
     if (activeSignInWindow && !activeSignInWindow.isDestroyed()) {
       activeSignInWindow.focus();
       return;
@@ -751,17 +847,40 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
 
     const bsSession = getPersistentSession(universityId);
     const uni = getUniversity(universityId);
-    const origin = uni.brightspaceOrigin;
     const parent = getParentWindow();
+    const safeParent = parent && !parent.isDestroyed() ? parent : null;
+
+    let targetPlatform: ConnectionProvider = platform;
+    let startUrl = `${uni.brightspaceOrigin}/d2l/home`;
+    let windowTitle = `Sign in to ${uni.shortName} — Hayzen`;
+
+    if (platform === "banner_sis" && uni.sis) {
+      startUrl = uni.sis.ssoEntryUrl;
+      windowTitle = `Sign in to ${uni.portalName} — Hayzen`;
+      // Clear only stale Banner origin cookies before opening SSO entry so p_idm_logout is never triggered.
+      try {
+        const cookies = await bsSession.cookies.get({ url: uni.sis.origin });
+        for (const c of cookies) {
+          await bsSession.cookies.remove(uni.sis.origin, c.name).catch(() => undefined);
+        }
+      } catch {
+        // Non-fatal
+      }
+    } else if (platform === "uachieve_audit" && uni.audit) {
+      startUrl = uni.audit.dashboardUrl;
+      windowTitle = `Sign in to ${uni.shortName} Degree Audit — Hayzen`;
+    } else {
+      targetPlatform = "brightspace";
+    }
 
     await new Promise<void>((resolve) => {
       const win = new BrowserWindow({
         width: 1040,
         height: 760,
-        title: `Sign in to ${uni.shortName} — Hayzen`,
-        ...(parent ? { parent } : {}),
+        title: windowTitle,
+        ...(safeParent ? { parent: safeParent } : {}),
         autoHideMenuBar: true,
-        backgroundColor: "#0c0c0e",
+        backgroundColor: "#ffffff",
         webPreferences: {
           session: bsSession,
           contextIsolation: true,
@@ -771,7 +890,30 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       });
       activeSignInWindow = win;
 
+      // Allow Duo / Microsoft Entra / SSO popups in the same isolated persistent session.
+      win.webContents.setWindowOpenHandler(({ url }) => {
+        if (url === "about:blank" || /^https:\/\//i.test(url)) {
+          return {
+            action: "allow",
+            overrideBrowserWindowOptions: {
+              width: 920,
+              height: 700,
+              autoHideMenuBar: true,
+              backgroundColor: "#ffffff",
+              webPreferences: {
+                session: bsSession,
+                contextIsolation: true,
+                sandbox: true,
+                nodeIntegration: false,
+              },
+            },
+          };
+        }
+        return { action: "deny" };
+      });
+
       let settled = false;
+      let checkingLanded = false;
       const finish = async () => {
         if (settled) return;
         settled = true;
@@ -785,15 +927,42 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         resolve();
       };
 
+      const showErrorPage = (detail: string, failedUrl: string) => {
+        if (settled || win.isDestroyed()) return;
+        const retryUrl = /^https:\/\//i.test(failedUrl) ? failedUrl : startUrl;
+        const dataUrl = buildSignInErrorPageDataUrl(
+          `Could not load ${uni.shortName} sign-in`,
+          retryUrl,
+          detail,
+        );
+        void win.loadURL(dataUrl).catch(() => undefined);
+      };
+
       const checkLanded = async (navUrl: string) => {
-        if (settled || win.isDestroyed() || !isBrightspaceHomeUrl(navUrl, universityId)) return;
+        if (settled || checkingLanded || win.isDestroyed()) return;
+        if (!isPlatformSignInCompleteUrl(navUrl, universityId, targetPlatform)) return;
+        checkingLanded = true;
         try {
-          // Verify real authenticated session inside the same-origin Brightspace window
-          if (await verifyAuthenticatedInWindow(win)) {
+          if (targetPlatform === "brightspace") {
+            // Verify real authenticated session inside the same-origin Brightspace window
+            // (Brightspace /d2l/home returns an HTTP 200 JS-redirect stub before /d2l/login).
+            if (await verifyAuthenticatedInWindow(win)) {
+              void finish();
+            }
+          } else if (targetPlatform === "banner_sis") {
+            const snippet = await win.webContents
+              .executeJavaScript(`(document.documentElement?.innerHTML || "").slice(0, 2000)`, true)
+              .catch(() => "");
+            if (typeof snippet === "string" && !isBannerSessionExpired(snippet)) {
+              void finish();
+            }
+          } else {
             void finish();
           }
         } catch {
           // Wait for next navigation event
+        } finally {
+          checkingLanded = false;
         }
       };
 
@@ -806,6 +975,14 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       win.webContents.on("did-finish-load", () => {
         if (!win.isDestroyed()) void checkLanded(win.webContents.getURL());
       });
+      win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        // -3 is ERR_ABORTED, which Chromium emits normally during redirects.
+        if (!isMainFrame || errorCode === -3 || validatedURL.startsWith("data:")) return;
+        showErrorPage(`${errorDescription || "Load failed"} (${errorCode})`, validatedURL);
+      });
+      win.webContents.on("render-process-gone", (_event, details) => {
+        showErrorPage(`Browser renderer stopped unexpectedly (${details.reason}).`, startUrl);
+      });
       win.on("closed", () => {
         activeSignInWindow = null;
         if (!settled) {
@@ -814,7 +991,9 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         }
       });
 
-      void win.loadURL(`${origin}/d2l/home`);
+      win.loadURL(startUrl).catch(() => {
+        // Real main-frame load errors are rendered via did-fail-load above.
+      });
     });
   };
 

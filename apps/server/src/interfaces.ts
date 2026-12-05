@@ -15,6 +15,7 @@ import type {
   ChatThread,
   ChatThreadDetail,
   Connection,
+  ConnectionProvider,
   Course,
   CourseColor,
   CourseGradingRules,
@@ -79,7 +80,7 @@ export interface PortalFetchResult {
 }
 
 export interface BrightspaceBridge {
-  readonly openSignInWindow: (universityId: UniversityId) => Promise<void>;
+  readonly openSignInWindow: (universityId: UniversityId, platform?: ConnectionProvider) => Promise<void>;
   readonly checkSession: (universityId: UniversityId) => Promise<boolean>;
   readonly beginSync?: (universityId: UniversityId) => Promise<void>;
   readonly endSync?: () => Promise<void>;
