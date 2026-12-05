@@ -1,17 +1,18 @@
 import { Outlet, useRouterState } from "@tanstack/react-router";
-import { AlertTriangle, Loader2, PanelLeftOpen, Search } from "lucide-react";
+import { AlertTriangle, Loader2, PanelLeftOpen, PanelRight, PanelRightClose, Search } from "lucide-react";
 import { AddDialogs } from "./components/AddDialogs";
 import { MOD_KEY } from "./components/bits";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConnectSheet } from "./components/ConnectSheet";
 import { DemoBanner } from "./components/DemoBanner";
-import { EvidenceMargin } from "./components/EvidenceMargin";
+import { DropOverlay } from "./components/DropOverlay";
 import { Sidebar } from "./components/Sidebar";
+import { SideView } from "./components/sideview/SideView";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Kbd, KbdGroup } from "./components/ui/kbd";
 import { cx } from "./lib/format";
-import { useHayzen, useUi } from "./state/store";
+import { useHayzen, useStudy, useUi } from "./state/store";
 
 /** Full-page state before the first semester snapshot arrives. Honest about why. */
 function Boot() {
@@ -70,6 +71,25 @@ const TITLES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/settings/, "Settings"],
 ];
 
+function SideViewToggle() {
+  const { sideView, toggleSideView } = useStudy();
+  const open = sideView.open;
+  return (
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      data-right-panel-toggle
+      onClick={toggleSideView}
+      aria-pressed={open}
+      aria-label={open ? "Close Side View" : "Open Side View"}
+      title={`${open ? "Close" : "Open"} Side View — materials, flashcards & evidence (${MOD_KEY}+J)`}
+      className="flex-none"
+    >
+      {open ? <PanelRightClose /> : <PanelRight />}
+    </Button>
+  );
+}
+
 function TopBar() {
   const { sidebarOpen, setSidebarOpen, setPaletteOpen } = useUi();
   const { semester, threads } = useHayzen();
@@ -115,15 +135,18 @@ function TopBar() {
           <Kbd>K</Kbd>
         </KbdGroup>
       </button>
+      <SideViewToggle />
     </header>
   );
 }
 
 export function AppShell() {
   const { semester } = useHayzen();
+  const { sideView } = useStudy();
   const location = useRouterState({ select: (s) => s.location.pathname });
   if (!semester) return <Boot />;
   const isAssistant = location === "/";
+  const sideMaximized = sideView.open && sideView.maximized;
   return (
     <div className="flex h-full bg-bg">
       <Sidebar />
@@ -131,7 +154,10 @@ export function AppShell() {
         <TopBar />
         <DemoBanner />
         <div className="flex min-h-0 flex-1">
-          <main id="main" className={cx("min-h-0 min-w-0 flex-1", isAssistant ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
+          <main
+            id="main"
+            className={cx("min-h-0 min-w-0 flex-1", isAssistant ? "flex flex-col overflow-hidden" : "overflow-y-auto", sideMaximized && "lg:hidden")}
+          >
             {isAssistant ? (
               <Outlet />
             ) : (
@@ -140,12 +166,13 @@ export function AppShell() {
               </div>
             )}
           </main>
-          <EvidenceMargin />
+          <SideView />
         </div>
       </div>
       <CommandPalette />
       <ConnectSheet />
       <AddDialogs />
+      <DropOverlay />
     </div>
   );
 }

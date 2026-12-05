@@ -6,10 +6,12 @@ import {
   CornerDownLeft,
   GraduationCap,
   Inbox,
+  Layers,
   ListChecks,
   MessageSquare,
   Moon,
   PanelLeft,
+  PanelRight,
   Plug,
   RefreshCw,
   Search,
@@ -22,7 +24,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Kbd, KbdGroup } from "~/components/ui/kbd";
 import { cx, relativeTime } from "~/lib/format";
-import { useHayzen, useNow, useUi } from "~/state/store";
+import { useHayzen, useNow, useStudy, useUi } from "~/state/store";
 
 interface Command {
   readonly id: string;
@@ -48,13 +50,14 @@ function score(cmd: Command, q: string): number {
 export function CommandPalette() {
   const { paletteOpen, setPaletteOpen, toggleSidebar, requestNewChat, setConnectOpen, setAddDialog } = useUi();
   const { semester, threads, syncAll, mode, updateSettings, settings } = useHayzen();
+  const { toggleSideView, openFlashcardsTab } = useStudy();
   const now = useNow();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Global shortcuts: Ctrl/⌘+K palette, Ctrl/⌘+B sidebar.
+  // Global shortcuts: Ctrl/⌘+K palette, Ctrl/⌘+B sidebar, Ctrl/⌘+J Side View.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -66,11 +69,14 @@ export function CommandPalette() {
       } else if (key === "b" && !e.shiftKey) {
         e.preventDefault();
         toggleSidebar();
+      } else if (key === "j" && !e.shiftKey) {
+        e.preventDefault();
+        toggleSideView();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, setPaletteOpen, toggleSidebar]);
+  }, [paletteOpen, setPaletteOpen, toggleSidebar, toggleSideView]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -148,6 +154,23 @@ export function CommandPalette() {
         icon: <PanelLeft className="size-4" />,
         run: go(toggleSidebar),
       },
+      {
+        id: "toggle-side-view",
+        group: "Actions",
+        label: "Toggle Side View",
+        hint: "Ctrl J",
+        icon: <PanelRight className="size-4" />,
+        keywords: "materials files pdf notes evidence panel right",
+        run: go(toggleSideView),
+      },
+      {
+        id: "review-flashcards",
+        group: "Actions",
+        label: "Review flashcards",
+        icon: <Layers className="size-4" />,
+        keywords: "fsrs study deck spaced repetition",
+        run: go(() => openFlashcardsTab()),
+      },
       { id: "nav-assistant", group: "Go to", label: "Assistant", icon: <MessageSquare className="size-4" />, keywords: "ai chat home", run: go(() => void navigate({ to: "/", search: {} })) },
       { id: "nav-today", group: "Go to", label: "Today", icon: <Sun className="size-4" />, keywords: "due next class", run: go(() => void navigate({ to: "/today" })) },
       { id: "nav-calendar", group: "Go to", label: "Schedule & Exams", icon: <CalendarClock className="size-4" />, keywords: "calendar timetable exam week", run: go(() => void navigate({ to: "/calendar" })) },
@@ -185,7 +208,7 @@ export function CommandPalette() {
       { id: "theme-system", group: "Appearance", label: "System theme", hint: theme === "system" ? "Current" : undefined, icon: <SunMoon className="size-4" />, keywords: "appearance auto", run: setTheme("system") },
     );
     return list;
-  }, [semester?.courses, threads, now, mode, anyConnected, settings?.theme, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, updateSettings]);
+  }, [semester?.courses, threads, now, mode, anyConnected, settings?.theme, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, toggleSideView, openFlashcardsTab, updateSettings]);
 
   const results = useMemo(() => {
     const q = query.trim();

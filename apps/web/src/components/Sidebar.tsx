@@ -6,6 +6,7 @@ import {
   CalendarClock,
   GraduationCap,
   Inbox,
+  Library,
   LogIn,
   MessageSquare,
   PanelLeftClose,
@@ -23,7 +24,7 @@ import { Kbd, KbdGroup } from "~/components/ui/kbd";
 import { CONNECTION_WORD, lastSyncAt, overallState, PROVIDER_LABEL, PROVIDER_ORDER, connectionOf, stateDot } from "~/lib/connections";
 import { cx, relativeTime } from "~/lib/format";
 import { errorMessage } from "~/rpc/client";
-import { useHayzen, useNow, useUi } from "~/state/store";
+import { useHayzen, useNow, useStudy, useUi } from "~/state/store";
 import { MOD_KEY } from "./bits";
 
 type NavPath = "/" | "/today" | "/calendar" | "/courses" | "/degree" | "/inbox";
@@ -56,6 +57,29 @@ function InboxBadge() {
     <span className="ml-auto inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold tabular-nums text-primary-foreground" aria-label={`${count} pending`}>
       {count}
     </span>
+  );
+}
+
+/** Opens the Side View on the student's library + flashcard deck. */
+function StudyRow() {
+  const { sideView, setSideViewOpen, materials } = useStudy();
+  const { setSidebarOpen } = useUi();
+  const open = sideView.open;
+  return (
+    <button
+      type="button"
+      aria-pressed={open}
+      onClick={() => {
+        setSideViewOpen(!open);
+        closeOnNarrow(setSidebarOpen);
+      }}
+      className={cx(ROW, open && ROW_ACTIVE)}
+      title={`${open ? "Close" : "Open"} the Side View (${MOD_KEY}+J)`}
+    >
+      <Library />
+      Materials & flashcards
+      {materials.length > 0 && <span className="ml-auto text-2xs tabular-nums text-sidebar-muted-foreground/70">{materials.length}</span>}
+    </button>
   );
 }
 
@@ -284,6 +308,9 @@ export function Sidebar() {
               </Link>
             </li>
           ))}
+          <li>
+            <StudyRow />
+          </li>
         </ul>
 
         <div className="flex min-h-0 flex-1 flex-col px-(--sidebar-content-inset)">

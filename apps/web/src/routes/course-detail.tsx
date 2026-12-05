@@ -10,7 +10,7 @@ import {
   universityLetterGrade,
 } from "@hayzen/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Mail, MapPin, RotateCcw, Sparkles, Timer, User } from "lucide-react";
+import { ArrowLeft, FolderOpen, Layers, Mail, MapPin, RotateCcw, Sparkles, Timer, User } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
 import { Slider } from "~/components/controls";
@@ -19,7 +19,9 @@ import { Button, buttonVariants } from "~/components/ui/button";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
-import { useHayzen, useNow, useSemester } from "~/state/store";
+import { ImportButton, MaterialRow } from "~/components/sideview/MaterialRow";
+import { courseContextItem, setDragContext } from "~/lib/studyContext";
+import { useHayzen, useNow, useSemester, useStudy } from "~/state/store";
 
 // ── Inline numeric cell: commit on Enter/blur, Escape reverts ────────────────
 function NumberCell(props: {
@@ -305,6 +307,48 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
   );
 }
 
+/** Course files: open in the Side View, drag onto the composer, or import your own. */
+function MaterialsSection({ course }: { readonly course: Course }) {
+  const { materials, materialsLoaded, openFlashcardsTab } = useStudy();
+  const [error, setError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const list = materials.filter((m) => m.courseId === course.id);
+  const shown = showAll ? list : list.slice(0, 6);
+  return (
+    <Section
+      title="Materials"
+      icon={<FolderOpen size={13} />}
+      className="!mb-0"
+      aside={
+        <span className="flex items-center gap-1">
+          <Button size="xs" variant="ghost" onClick={() => openFlashcardsTab(course.id)} title={`Review ${course.code} flashcards`}>
+            <Layers /> Flashcards
+          </Button>
+          <ImportButton courseId={course.id} label="Import" onError={setError} />
+        </span>
+      }
+    >
+      {error && <p className="mb-2 rounded-md bg-error-surface px-2.5 py-1.5 text-xs text-destructive-foreground">{error}</p>}
+      {list.length === 0 ? (
+        <p className="rounded-[10px] border border-dashed border-line-strong px-3.5 py-3 text-[0.75rem] text-fg-muted">
+          {materialsLoaded ? `Lecture slides and notes for ${course.code} appear here after a sync. Drop files onto this page to add your own.` : "Loading materials…"}
+        </p>
+      ) : (
+        <div className="card p-1">
+          {shown.map((m) => (
+            <MaterialRow key={m.id} material={m} />
+          ))}
+          {list.length > shown.length && (
+            <button type="button" onClick={() => setShowAll(true)} className="w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground">
+              Show {list.length - shown.length} more
+            </button>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export default function CourseDetailPage() {
   const { courseId } = useParams({ from: "/courses/$courseId" });
   const semester = useSemester();
@@ -363,7 +407,13 @@ export default function CourseDetailPage() {
         }
         actions={
           <div className="flex items-center gap-4">
-          <Link to="/" search={{ q: `Give me a status report on ${course.code}: where I stand, what's next, and what I need on the rest.`, send: true }} className={buttonVariants({ size: "sm", variant: "outline" })}>
+          <Link
+            to="/"
+            search={{ q: `Give me a status report on ${course.code}: where I stand, what's next, and what I need on the rest.`, send: true }}
+            className={buttonVariants({ size: "sm", variant: "outline" })}
+            draggable
+            onDragStart={(e) => setDragContext(e, courseContextItem(course))}
+          >
             <Sparkles size={13} /> Ask about {course.code}
           </Link>
           {s.currentPercent !== null ? (
@@ -394,6 +444,7 @@ export default function CourseDetailPage() {
           )}
         </div>
         <div className="space-y-6">
+          <MaterialsSection course={course} />
           {items.length > 0 && <Simulator course={course} items={items} />}
           {exams.length > 0 && (
             <Section title="Exams" icon={<Timer size={13} />} className="!mb-0">

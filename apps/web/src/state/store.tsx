@@ -1,9 +1,14 @@
 import { HayzenRpcError } from "@hayzen/contracts/protocol";
 import type {
+  AnnotationOp,
   AppSettings,
   AppSettingsPatch,
+  ChatContextItem,
   ChatThread,
   Connection,
+  CourseId,
+  CourseMaterial,
+  MaterialId,
   RpcInput,
   RpcOutput,
   SemesterView,
@@ -30,6 +35,7 @@ import {
   type UnaryMethodName,
 } from "~/rpc/client";
 import { OfflinePreviewTransport } from "~/rpc/offline";
+import { contextItemKey, MAX_CONTEXT_ITEMS, readFilePayload } from "~/lib/studyContext";
 
 export interface HayzenStore {
   readonly transport: RpcTransport;
@@ -130,7 +136,9 @@ function writeFlag(key: string, value: boolean): void {
 }
 
 export interface UiStore {
+  /** The source shown by the active Side View evidence tab, if any. */
   readonly evidenceId: SourceId | null;
+  /** Opens (or focuses) an evidence tab in the Side View. */
   readonly openEvidence: (id: SourceId) => void;
   readonly closeEvidence: () => void;
   readonly connectOpen: boolean;
@@ -147,8 +155,335 @@ export interface UiStore {
   readonly requestNewChat: () => void;
 }
 
+// ── Study workspace: materials, Side View tabs, composer context ──────────────
+export type SideTabKind = "material" | "flashcards" | "evidence";
+
+export interface SideTab {
+  readonly id: string;
+  readonly kind: SideTabKind;
+  readonly title: string;
+  readonly materialId?: MaterialId;
+  readonly pageNumber?: number;
+  readonly sourceId?: SourceId;
+  /** Flashcards tab: optional course filter it was opened with. */
+  readonly courseId?: CourseId;
+}
+
+export interface SideViewState {
+  readonly open: boolean;
+  readonly maximized: boolean;
+  readonly width: number;
+  readonly tabs: ReadonlyArray<SideTab>;
+  readonly activeTabId: string | null;
+}
+
+export interface ImportResult {
+  readonly imported: ReadonlyArray<CourseMaterial>;
+  readonly errors: ReadonlyArray<string>;
+}
+
+export interface StudyStore {
+  readonly materials: ReadonlyArray<CourseMaterial>;
+  readonly materialsLoaded: boolean;
+  readonly reloadMaterials: () => Promise<void>;
+  /** Imports OS files through `materials.import` (UTF-8 for text, base64 for binary). */
+  readonly importFiles: (files: ReadonlyArray<File>, courseId?: CourseId) => Promise<ImportResult>;
+  /** Authenticated byte-range URL for a stored blob, or null when it isn't reachable. */
+  readonly fileUrl: (sha256: string) => string | null;
+
+  readonly sideView: SideViewState;
+  readonly setSideViewOpen: (open: boolean) => void;
+  readonly toggleSideView: () => void;
+  readonly setSideViewMaximized: (maximized: boolean) => void;
+  readonly setSideViewWidth: (width: number) => void;
+  readonly openMaterialTab: (materialId: MaterialId, pageNumber?: number) => void;
+  readonly openFlashcardsTab: (courseId?: CourseId) => void;
+  readonly openEvidenceTab: (sourceId: SourceId) => void;
+  readonly activateTab: (id: string) => void;
+  readonly closeTab: (id: string) => void;
+  readonly setTabPage: (id: string, pageNumber: number) => void;
+
+  readonly composerContext: ReadonlyArray<ChatContextItem>;
+  /** Adds a chip (de-duplicated, capped at the contract's 12). Returns false when it was full. */
+  readonly addContextItem: (item: ChatContextItem) => boolean;
+  readonly removeContextItem: (key: string) => void;
+  readonly clearContextItems: () => void;
+  /** Bumped to ask the assistant composer to take focus (e.g. after "Attach page to AI"). */
+  readonly composerFocusNonce: number;
+  readonly requestComposerFocus: () => void;
+
+  /** Live annotation ops from `annotations.subscribe` (AI tools, paired iPads, other windows). */
+  readonly onAnnotationOp: (listener: (op: AnnotationOp) => void) => () => void;
+  /** Bumped each time the live connection (re)opens, so open viewers refetch anything they missed. */
+  readonly annotationEpoch: number;
+}
+
+export const SIDE_VIEW_MIN_WIDTH = 320;
+export const SIDE_VIEW_DEFAULT_WIDTH = 460;
+const SIDE_VIEW_WIDTH_KEY = "hayzen.sideView.width";
+
+export function clampSideViewWidth(width: number): number {
+  const max = typeof window === "undefined" ? 1200 : Math.max(SIDE_VIEW_MIN_WIDTH, window.innerWidth - 380);
+  return Math.round(Math.min(max, Math.max(SIDE_VIEW_MIN_WIDTH, width)));
+}
+
+function readWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(SIDE_VIEW_WIDTH_KEY));
+    return Number.isFinite(v) && v > 0 ? clampSideViewWidth(v) : SIDE_VIEW_DEFAULT_WIDTH;
+  } catch {
+    return SIDE_VIEW_DEFAULT_WIDTH;
+  }
+}
+
+function useStudyState(transport: RpcTransport, ready: boolean, semester: SemesterView | null, live: boolean): StudyStore {
+  // ── Materials ──
+  const [materials, setMaterials] = useState<ReadonlyArray<CourseMaterial>>([]);
+  const [materialsLoaded, setMaterialsLoaded] = useState(false);
+  const reloadMaterials = useCallback(async () => {
+    try {
+      const list = await transport.call("materials.list", {});
+      setMaterials(list);
+    } catch {
+      // Older servers without materials: keep the list empty rather than failing the app.
+    } finally {
+      setMaterialsLoaded(true);
+    }
+  }, [transport]);
+  const revision = semester?.revision;
+  const origin = semester?.origin;
+  useEffect(() => {
+    if (ready) void reloadMaterials();
+  }, [ready, revision, origin, reloadMaterials]);
+
+  const importFiles = useCallback(
+    async (files: ReadonlyArray<File>, courseId?: CourseId): Promise<ImportResult> => {
+      const imported: CourseMaterial[] = [];
+      const errors: string[] = [];
+      for (const file of files) {
+        try {
+          const payload = await readFilePayload(file);
+          const material = await transport.call("materials.import", {
+            ...payload,
+            title: file.name.replace(/\.[^.]+$/, "").slice(0, 300) || payload.fileName,
+            ...(courseId ? { courseId } : {}),
+          });
+          imported.push(material);
+        } catch (err) {
+          errors.push(`${file.name}: ${errorMessage(err)}`);
+        }
+      }
+      if (imported.length > 0) await reloadMaterials();
+      return { imported, errors };
+    },
+    [transport, reloadMaterials],
+  );
+
+  const fileUrl = useCallback((sha256: string) => transport.fileUrl(sha256), [transport]);
+
+  // ── Side View ──
+  const [sideView, setSideView] = useState<SideViewState>(() => ({
+    open: false,
+    maximized: false,
+    width: readWidth(),
+    tabs: [],
+    activeTabId: null,
+  }));
+  const setSideViewOpen = useCallback((open: boolean) => setSideView((s) => ({ ...s, open, ...(open ? {} : { maximized: false }) })), []);
+  const toggleSideView = useCallback(() => setSideView((s) => ({ ...s, open: !s.open, maximized: s.open ? false : s.maximized })), []);
+  const setSideViewMaximized = useCallback((maximized: boolean) => setSideView((s) => ({ ...s, maximized, open: true })), []);
+  const setSideViewWidth = useCallback((width: number) => {
+    const next = clampSideViewWidth(width);
+    setSideView((s) => (s.width === next ? s : { ...s, width: next }));
+    try {
+      localStorage.setItem(SIDE_VIEW_WIDTH_KEY, String(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const materialsRef = useRef(materials);
+  materialsRef.current = materials;
+  const semesterRef = useRef(semester);
+  semesterRef.current = semester;
+
+  /** Focuses an existing tab matching `match`, or appends `make()`. */
+  const upsertTab = useCallback((match: (t: SideTab) => boolean, make: () => SideTab, patch?: Partial<SideTab>) => {
+    setSideView((s) => {
+      const existing = s.tabs.find(match);
+      if (existing) {
+        const updated = patch ? ({ ...existing, ...patch } as SideTab) : existing;
+        return { ...s, open: true, activeTabId: existing.id, tabs: patch ? s.tabs.map((t) => (t.id === existing.id ? updated : t)) : s.tabs };
+      }
+      const tab = make();
+      return { ...s, open: true, activeTabId: tab.id, tabs: [...s.tabs, tab] };
+    });
+  }, []);
+
+  const openMaterialTab = useCallback(
+    (materialId: MaterialId, pageNumber?: number) => {
+      const mat = materialsRef.current.find((m) => m.id === materialId);
+      upsertTab(
+        (t) => t.kind === "material" && t.materialId === materialId,
+        () => ({
+          id: `material:${materialId}`,
+          kind: "material",
+          title: mat?.fileName ?? "Material",
+          materialId,
+          pageNumber: pageNumber ?? 1,
+        }),
+        pageNumber ? { pageNumber } : undefined,
+      );
+    },
+    [upsertTab],
+  );
+  const openFlashcardsTab = useCallback(
+    (courseId?: CourseId) => {
+      upsertTab(
+        (t) => t.kind === "flashcards",
+        () => ({ id: "flashcards", kind: "flashcards", title: "Flashcards", ...(courseId ? { courseId } : {}) }),
+        courseId ? { courseId } : undefined,
+      );
+    },
+    [upsertTab],
+  );
+  const openEvidenceTab = useCallback(
+    (sourceId: SourceId) => {
+      const src = semesterRef.current?.sources.find((x) => x.id === sourceId);
+      upsertTab(
+        (t) => t.kind === "evidence" && t.sourceId === sourceId,
+        () => ({ id: `evidence:${sourceId}`, kind: "evidence", title: src?.title ?? "Evidence", sourceId }),
+      );
+    },
+    [upsertTab],
+  );
+  const activateTab = useCallback((id: string) => setSideView((s) => (s.tabs.some((t) => t.id === id) ? { ...s, activeTabId: id, open: true } : s)), []);
+  const closeTab = useCallback((id: string) => {
+    setSideView((s) => {
+      const index = s.tabs.findIndex((t) => t.id === id);
+      if (index < 0) return s;
+      const tabs = s.tabs.filter((t) => t.id !== id);
+      let activeTabId = s.activeTabId;
+      if (activeTabId === id) activeTabId = (tabs[index] ?? tabs[index - 1])?.id ?? null;
+      // The last tab closing leaves the launcher (library + deck) rather than collapsing the panel.
+      return { ...s, tabs, activeTabId, ...(tabs.length === 0 ? { maximized: false } : {}) };
+    });
+  }, []);
+  const setTabPage = useCallback((id: string, pageNumber: number) => {
+    setSideView((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === id && t.pageNumber !== pageNumber ? { ...t, pageNumber } : t)) }));
+  }, []);
+
+  // Keep material tab titles in sync with renamed / late-loaded materials.
+  useEffect(() => {
+    setSideView((s) => {
+      let changed = false;
+      const tabs = s.tabs.map((t) => {
+        if (t.kind !== "material") return t;
+        const mat = materials.find((m) => m.id === t.materialId);
+        if (!mat || mat.fileName === t.title) return t;
+        changed = true;
+        return { ...t, title: mat.fileName };
+      });
+      return changed ? { ...s, tabs } : s;
+    });
+  }, [materials]);
+
+  // ── Composer context chips ──
+  const [composerContext, setComposerContext] = useState<ReadonlyArray<ChatContextItem>>([]);
+  const contextRef = useRef(composerContext);
+  contextRef.current = composerContext;
+  const addContextItem = useCallback((item: ChatContextItem): boolean => {
+    const key = contextItemKey(item);
+    const current = contextRef.current;
+    if (current.some((c) => contextItemKey(c) === key)) return true;
+    if (current.length >= MAX_CONTEXT_ITEMS) return false;
+    const next = [...current, item];
+    contextRef.current = next;
+    setComposerContext(next);
+    return true;
+  }, []);
+  const removeContextItem = useCallback((key: string) => setComposerContext((c) => c.filter((x) => contextItemKey(x) !== key)), []);
+  const clearContextItems = useCallback(() => setComposerContext([]), []);
+  const [composerFocusNonce, setComposerFocusNonce] = useState(0);
+  const requestComposerFocus = useCallback(() => setComposerFocusNonce((n) => n + 1), []);
+
+  // ── Live annotations: one durable subscription fanned out to every open viewer ──
+  const annotationListeners = useRef(new Set<(op: AnnotationOp) => void>());
+  const onAnnotationOp = useCallback((listener: (op: AnnotationOp) => void) => {
+    annotationListeners.current.add(listener);
+    return () => {
+      annotationListeners.current.delete(listener);
+    };
+  }, []);
+  useEffect(() => {
+    return transport.subscribe("annotations.subscribe", {}, (op) => {
+      for (const l of annotationListeners.current) l(op);
+    });
+  }, [transport]);
+  const [annotationEpoch, setAnnotationEpoch] = useState(0);
+  useEffect(() => {
+    if (live) setAnnotationEpoch((n) => n + 1);
+  }, [live]);
+
+  return useMemo<StudyStore>(
+    () => ({
+      materials,
+      materialsLoaded,
+      reloadMaterials,
+      importFiles,
+      fileUrl,
+      sideView,
+      setSideViewOpen,
+      toggleSideView,
+      setSideViewMaximized,
+      setSideViewWidth,
+      openMaterialTab,
+      openFlashcardsTab,
+      openEvidenceTab,
+      activateTab,
+      closeTab,
+      setTabPage,
+      composerContext,
+      addContextItem,
+      removeContextItem,
+      clearContextItems,
+      composerFocusNonce,
+      requestComposerFocus,
+      onAnnotationOp,
+      annotationEpoch,
+    }),
+    [
+      materials,
+      materialsLoaded,
+      reloadMaterials,
+      importFiles,
+      fileUrl,
+      sideView,
+      setSideViewOpen,
+      toggleSideView,
+      setSideViewMaximized,
+      setSideViewWidth,
+      openMaterialTab,
+      openFlashcardsTab,
+      openEvidenceTab,
+      activateTab,
+      closeTab,
+      setTabPage,
+      composerContext,
+      addContextItem,
+      removeContextItem,
+      clearContextItems,
+      composerFocusNonce,
+      requestComposerFocus,
+      onAnnotationOp,
+      annotationEpoch,
+    ],
+  );
+}
+
 const StoreContext = createContext<HayzenStore | null>(null);
 const UiContext = createContext<UiStore | null>(null);
+const StudyContext = createContext<StudyStore | null>(null);
 const NowContext = createContext<Date>(new Date());
 
 function createInitialTransport(): RpcTransport {
@@ -423,8 +758,17 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     ],
   );
 
+  // ── Study workspace (materials, Side View, composer chips, live annotations) ──
+  const study = useStudyState(transport, ready, semester, transport.mode === "live" && status.kind === "open");
+
   // ── UI-only state ──
-  const [evidenceId, setEvidenceId] = useState<SourceId | null>(null);
+  const activeSideTab = study.sideView.open ? study.sideView.tabs.find((t) => t.id === study.sideView.activeTabId) : undefined;
+  const evidenceId = activeSideTab?.kind === "evidence" ? (activeSideTab.sourceId ?? null) : null;
+  const { openEvidenceTab, closeTab } = study;
+  const openEvidence = useCallback((id: SourceId) => openEvidenceTab(id), [openEvidenceTab]);
+  const closeEvidence = useCallback(() => {
+    if (activeSideTab?.kind === "evidence") closeTab(activeSideTab.id);
+  }, [activeSideTab, closeTab]);
   const [connectOpen, setConnectOpen] = useState(false);
   const [addDialog, setAddDialog] = useState<"task" | "assessment" | null>(null);
   const [sidebarOpen, setSidebarOpenState] = useState(() =>
@@ -446,8 +790,8 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   const ui = useMemo<UiStore>(
     () => ({
       evidenceId,
-      openEvidence: setEvidenceId,
-      closeEvidence: () => setEvidenceId(null),
+      openEvidence,
+      closeEvidence,
       connectOpen,
       setConnectOpen,
       addDialog,
@@ -460,7 +804,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       newChatNonce,
       requestNewChat,
     }),
-    [evidenceId, connectOpen, addDialog, sidebarOpen, setSidebarOpen, toggleSidebar, paletteOpen, newChatNonce, requestNewChat],
+    [evidenceId, openEvidence, closeEvidence, connectOpen, addDialog, sidebarOpen, setSidebarOpen, toggleSidebar, paletteOpen, newChatNonce, requestNewChat],
   );
 
   // ── Clock: one tick per 30s keeps "in progress" / "due today" honest. ──
@@ -480,7 +824,9 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   return (
     <StoreContext.Provider value={value}>
       <UiContext.Provider value={ui}>
-        <NowContext.Provider value={now}>{children}</NowContext.Provider>
+        <StudyContext.Provider value={study}>
+          <NowContext.Provider value={now}>{children}</NowContext.Provider>
+        </StudyContext.Provider>
       </UiContext.Provider>
     </StoreContext.Provider>
   );
@@ -495,6 +841,12 @@ export function useHayzen(): HayzenStore {
 export function useUi(): UiStore {
   const ctx = useContext(UiContext);
   if (!ctx) throw new Error("useUi must be used inside <HayzenProvider>");
+  return ctx;
+}
+
+export function useStudy(): StudyStore {
+  const ctx = useContext(StudyContext);
+  if (!ctx) throw new Error("useStudy must be used inside <HayzenProvider>");
   return ctx;
 }
 

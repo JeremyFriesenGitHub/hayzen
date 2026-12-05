@@ -24,6 +24,7 @@ import {
   RotateCcw,
   Star,
   Sun,
+  Tablet,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -67,6 +68,7 @@ const SECTIONS = [
   ["appearance", "Appearance"],
   ["university", "University"],
   ["ai", "AI providers"],
+  ["devices", "iPad & Tablets"],
   ["mcp", "Local MCP"],
   ["data", "Data"],
 ] as const;
@@ -814,6 +816,157 @@ function AiProviders() {
   );
 }
 
+// ── iPad & Tablets ───────────────────────────────────────────────────────────
+interface PairedDeviceView {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly platform: string;
+  readonly pairedAt: string;
+  readonly lastSeenAt: string;
+}
+
+interface PairingGrantView {
+  readonly code: string;
+  readonly expiresAt: string;
+  readonly lanUrls: ReadonlyArray<string>;
+  readonly ipadUrls?: ReadonlyArray<string>;
+}
+
+function DevicesGroup() {
+  const { transport, mode } = useHayzen();
+  const [devices, setDevices] = useState<ReadonlyArray<PairedDeviceView>>([]);
+  const [grant, setGrant] = useState<PairingGrantView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const now = useNow();
+
+  const loadDevices = useCallback(() => {
+    if (mode === "offline" || !transport.httpJson) return;
+    transport
+      .httpJson<{ devices: PairedDeviceView[] }>("/devices")
+      .then((res) => setDevices(res.devices ?? []))
+      .catch(() => undefined);
+  }, [mode, transport]);
+
+  useEffect(loadDevices, [loadDevices]);
+
+  const createGrant = async () => {
+    if (!transport.httpJson) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await transport.httpJson<PairingGrantView>("/pair/grant", { method: "POST" });
+      setGrant(res);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revoke = async (deviceId: string) => {
+    if (!transport.httpJson) return;
+    setError(null);
+    try {
+      await transport.httpJson(`/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+      loadDevices();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  const origin = transport.httpOrigin?.() ?? null;
+  const ipadUrl =
+    grant?.ipadUrls?.[0] ??
+    (grant && origin ? `${origin}/ipad?code=${encodeURIComponent(grant.code)}` : null);
+
+  const copyUrl = async () => {
+    if (!ipadUrl) return;
+    await navigator.clipboard.writeText(ipadUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  if (mode === "offline") {
+    return (
+      <div className="rounded-xl border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+        Pairing an iPad or tablet requires the Hayzen desktop app.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5">
+      <SettingsGroup>
+        <SettingsRow
+          title="Pair an iPad or tablet"
+          description="Open Hayzen's fullscreen Apple Pencil companion in iPad Safari (Share → Add to Home Screen) — no Apple Developer account or cloud needed."
+          control={
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void createGrant()}>
+              {busy ? <Spinner /> : <Tablet />}
+              {grant ? "New pairing code" : "Generate pairing link"}
+            </Button>
+          }
+        />
+
+        {grant && (
+          <div className="space-y-2 bg-muted/20 px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground">One-time code (5 min):</span>
+              <code className="rounded bg-card px-2 py-0.5 font-mono text-sm font-semibold text-foreground ring-1 ring-border">
+                {grant.code}
+              </code>
+              {ipadUrl && (
+                <Button size="xs" variant="outline" className="ml-auto" onClick={() => void copyUrl()}>
+                  {copied ? <Check className="text-success" /> : <Copy />}
+                  {copied ? "Copied link" : "Copy iPad link"}
+                </Button>
+              )}
+            </div>
+            {ipadUrl && (
+              <p className="break-all font-mono text-[0.7rem] text-muted-foreground">{ipadUrl}</p>
+            )}
+            {grant.lanUrls.length === 0 && (
+              <p className="text-[0.72rem] text-warning-foreground">
+                Listening on loopback only right now. Launch Hayzen with <code className="font-mono">HAYZEN_ALLOW_LAN=1</code> (or create <code className="font-mono">lan-pairing.enabled</code> in your data folder) to expose over local Wi-Fi.
+              </p>
+            )}
+          </div>
+        )}
+
+        {devices.map((d) => (
+          <SettingsRow
+            key={d.deviceId}
+            title={
+              <span className="flex items-center gap-2">
+                <Tablet className="size-3.5 text-muted-foreground" />
+                {d.deviceName}
+                <Badge variant="secondary" size="sm">
+                  {d.platform}
+                </Badge>
+              </span>
+            }
+            description={`Last active ${relativeTime(d.lastSeenAt, now)} · scoped access (materials, annotations & flashcards only)`}
+            control={
+              <Button size="xs" variant="ghost" className="text-destructive-foreground" onClick={() => void revoke(d.deviceId)}>
+                <Trash2 /> Revoke
+              </Button>
+            }
+          />
+        ))}
+      </SettingsGroup>
+
+      {error && (
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+    </div>
+  );
+}
+
 // ── Local MCP ────────────────────────────────────────────────────────────────
 function McpGroup() {
   const { transport, mode } = useHayzen();
@@ -1090,6 +1243,14 @@ export default function SettingsPage() {
         note="Pick any provider and model — switch per message from the composer. Keys never leave this computer."
       >
         <AiProviders />
+      </SettingsSection>
+
+      <SettingsSection
+        id="devices"
+        title="iPad & Tablets"
+        note="Live Apple Pencil annotation sync and Follow-Me over local Wi-Fi or Tailscale — zero Apple Developer account needed."
+      >
+        <DevicesGroup />
       </SettingsSection>
 
       <SettingsSection

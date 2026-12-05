@@ -6,6 +6,7 @@ import { CourseTag, EmptyNote, PageHeader, Progress, UrgencyTag } from "~/compon
 import { Button } from "~/components/ui/button";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, formatDay, MEETING_KIND_SHORT, pct, WEEK_ORDER } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
+import { courseContextItem, setDragContext } from "~/lib/studyContext";
 import { useHayzen, useNow, useSemester, useUi } from "~/state/store";
 
 export default function CoursesPage() {
@@ -75,6 +76,9 @@ export default function CoursesPage() {
                 <Link
                   to="/courses/$courseId"
                   params={{ courseId: course.id }}
+                  draggable
+                  onDragStart={(e) => setDragContext(e, courseContextItem(course))}
+                  title={`Open ${course.code} · drag onto the composer to ask about it`}
                   className="card group relative flex h-full flex-col overflow-hidden transition-colors hover:border-line-strong hover:bg-surface-2/40"
                 >
                   <span aria-hidden className={cx("absolute inset-y-0 left-0 w-[3px]", COURSE_COLOR[course.color].bar)} />

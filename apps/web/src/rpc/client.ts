@@ -46,6 +46,13 @@ export interface RpcTransport {
   /** Durable subscription: automatically re-established after every reconnect. */
   subscribe<M extends StreamMethodName>(method: M, input: RpcInput<M>, onEvent: (event: RpcOutput<M>) => void): () => void;
   onStatus(listener: (status: TransportStatus) => void): () => void;
+  /**
+   * Authenticated URL for a stored material blob (`/files/<sha256>?token=…` on the local server).
+   * Null until the endpoint is known, or when this transport has no bytes for that hash.
+   */
+  fileUrl(sha256: string): string | null;
+  httpOrigin?: () => string | null;
+  httpJson?: <T = unknown>(path: string, init?: { method?: string; body?: unknown }) => Promise<T>;
   readonly status: TransportStatus;
   readonly mode: "live" | "offline";
 }
@@ -76,6 +83,8 @@ const LONG_METHODS: ReadonlySet<string> = new Set([
   "ai.chatgpt.signIn",
   "ai.provider.test",
   "data.export",
+  "materials.import",
+  "materials.download",
 ]);
 const MAX_BACKOFF_MS = 15_000;
 
@@ -111,6 +120,7 @@ export class LiveRpcClient implements RpcTransport {
   private readonly subscriptions = new Set<Subscription>();
   private readonly listeners = new Set<(status: TransportStatus) => void>();
   private _status: TransportStatus = { kind: "connecting", attempt: 0 };
+  private endpoint: Endpoint | null = null;
 
   constructor(private readonly resolveEndpoint: () => Promise<Endpoint>) {}
 
@@ -144,6 +154,33 @@ export class LiveRpcClient implements RpcTransport {
     return () => this.listeners.delete(listener);
   }
 
+  fileUrl(sha256: string): string | null {
+    return this.endpoint ? buildFileUrl(this.endpoint, sha256) : null;
+  }
+
+  httpOrigin(): string | null {
+    if (!this.endpoint) return null;
+    const u = new URL(this.endpoint.wsUrl);
+    u.protocol = u.protocol === "wss:" ? "https:" : "http:";
+    return u.origin;
+  }
+
+  async httpJson<T = unknown>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+    if (!this.endpoint) throw asRpcError("Unavailable", "Not connected to the local Hayzen server.");
+    const origin = this.httpOrigin();
+    const res = await fetch(`${origin}${path}`, {
+      method: init?.method ?? "GET",
+      headers: {
+        ...(this.endpoint.token ? { authorization: `Bearer ${this.endpoint.token}` } : {}),
+        ...(init?.body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw asRpcError("Internal", (data as { error?: string }).error ?? `HTTP ${res.status}`);
+    return data as T;
+  }
+
   private setStatus(status: TransportStatus): void {
     this._status = status;
     for (const l of this.listeners) l(status);
@@ -165,6 +202,7 @@ export class LiveRpcClient implements RpcTransport {
       return;
     }
     if (this.stopped) return;
+    this.endpoint = endpoint;
 
     const url = new URL(endpoint.wsUrl);
     if (endpoint.token) url.searchParams.set("token", endpoint.token);
@@ -394,6 +432,28 @@ export class LiveRpcClient implements RpcTransport {
       sub.activeId = null;
     };
   }
+}
+
+const SHA256_RE = /^[a-f0-9]{64}$/;
+
+/**
+ * Authenticated byte-range URL for a material blob served by the same loopback server as the
+ * WebSocket (`ws://127.0.0.1:<port>/rpc` → `http://127.0.0.1:<port>/files/<sha256>?token=…`).
+ */
+export function buildFileUrl(endpoint: Endpoint, sha256: string): string | null {
+  if (!SHA256_RE.test(sha256)) return null;
+  let url: URL;
+  try {
+    url = new URL(endpoint.wsUrl);
+  } catch {
+    return null;
+  }
+  url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+  url.pathname = `/files/${sha256}`;
+  url.search = "";
+  url.hash = "";
+  if (endpoint.token) url.searchParams.set("token", endpoint.token);
+  return url.toString();
 }
 
 /** Where to find the local server: Electron preload bridge first, then Vite env for standalone dev. */

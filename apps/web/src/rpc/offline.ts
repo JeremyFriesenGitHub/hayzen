@@ -13,17 +13,20 @@ import type {
 } from "@hayzen/contracts";
 import { createDemoSemester, listUniversitySummaries } from "@hayzen/core";
 import type { RpcTransport, StreamHandlers, StreamMethodName, TransportStatus, UnaryMethodName } from "./client";
+import { OfflineStudyData } from "./offline-study";
 
 /**
  * Offline preview: used ONLY when `vite dev` runs with no Hayzen server to talk to.
  * It keeps an in-memory copy of the demo semester so the UI can be explored, labels itself
  * everywhere as "Offline preview", and refuses anything that needs the real server
  * (Brightspace, AI, MCP, data export) with an honest `Unavailable` error.
+ * Course materials, annotations and flashcards run against in-memory demo data (`offline-study.ts`).
  */
 export class OfflinePreviewTransport implements RpcTransport {
   readonly mode = "offline" as const;
   readonly status: TransportStatus = { kind: "closed" };
   private semester: SemesterView = createDemoSemester();
+  private readonly study = new OfflineStudyData(this.semester.courses);
   private settings: AppSettings = {
     calmMode: false,
     theme: "dark",
@@ -37,6 +40,10 @@ export class OfflinePreviewTransport implements RpcTransport {
 
   onStatus(): () => void {
     return () => undefined;
+  }
+
+  fileUrl(sha256: string): string | null {
+    return this.study.fileUrl(sha256);
   }
 
   private bump(): void {
@@ -99,6 +106,8 @@ export class OfflinePreviewTransport implements RpcTransport {
   }
 
   private async handle(method: UnaryMethodName, p: Record<string, unknown>): Promise<unknown> {
+    const study = await this.study.handle(method, p);
+    if (study.handled) return study.value;
     switch (method) {
       case "server.hello":
         return {
@@ -206,6 +215,7 @@ export class OfflinePreviewTransport implements RpcTransport {
       }
       case "demo.load":
         this.semester = { ...createDemoSemester(), revision: this.semester.revision + 1 };
+        this.study.seed(this.semester.courses);
         this.bump();
         return this.semester;
       case "demo.clear":
@@ -223,6 +233,7 @@ export class OfflinePreviewTransport implements RpcTransport {
           changes: [],
           sources: [],
         };
+        this.study.clear();
         delete (this.semester as { profile?: unknown }).profile;
         delete (this.semester as { degreeAudit?: unknown }).degreeAudit;
         this.bump();
@@ -281,7 +292,10 @@ export class OfflinePreviewTransport implements RpcTransport {
     return () => undefined;
   }
 
-  subscribe<M extends StreamMethodName>(method: M, _input: RpcInput<M>, onEvent: (event: RpcOutput<M>) => void): () => void {
+  subscribe<M extends StreamMethodName>(method: M, input: RpcInput<M>, onEvent: (event: RpcOutput<M>) => void): () => void {
+    if (method === "annotations.subscribe") {
+      return this.study.subscribe(input as RpcInput<"annotations.subscribe">, onEvent as (e: RpcOutput<"annotations.subscribe">) => void);
+    }
     if (method !== "semester.subscribe") return () => undefined;
     const l = onEvent as (e: RpcOutput<"semester.subscribe">) => void;
     this.revisionListeners.add(l);

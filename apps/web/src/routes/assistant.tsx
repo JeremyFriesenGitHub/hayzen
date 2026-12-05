@@ -1,4 +1,4 @@
-import type { ChatMessage, ProviderConfig, SourceId, ThreadId } from "@hayzen/contracts";
+import type { ChatContextItem, ChatMessage, MaterialId, ProviderConfig, SourceId, ThreadId } from "@hayzen/contracts";
 import { evaluateCourseGrades, formatClock12h, getLocalParts, selectToday, universityLetterGrade } from "@hayzen/core";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FileText,
   GraduationCap,
   Inbox,
   Loader2,
@@ -22,6 +23,7 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { InlineError, Stat } from "~/components/bits";
 import { SendButton, StopButton } from "~/components/chat/ComposerActions";
+import { ComposerContextChips, ComposerDropHint, MessageContextChips, useComposerDrop } from "~/components/chat/ComposerContextChips";
 import { DictateButton } from "~/components/chat/DictateButton";
 import { composerMainSurfaceClassName, ComposerSurface } from "~/components/chat/ComposerSurface";
 import { MessageCopyButton } from "~/components/chat/MessageCopyButton";
@@ -31,13 +33,39 @@ import { ChangeCard } from "~/components/ChangeCard";
 import { countdownLabel, cx, formatDay } from "~/lib/format";
 import { cgpaOf, findNextClass, minutesLabel, upcomingExams } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
-import { useHayzen, useNow, useSemester, useUi } from "~/state/store";
+import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
 
 // ═════════════════════════════════════════════════════════════════════════════
-// Rendering: small, safe markdown subset + [S:id] citation badges
+// Rendering: small, safe markdown subset + [S:id] citation badges + [M:id:pN] material pills
 // ═════════════════════════════════════════════════════════════════════════════
-const INLINE = /(\[S:[A-Za-z0-9_.:-]+\]|\*\*[^*]+\*\*|`[^`]+`)/g;
+const INLINE = /(\[S:[A-Za-z0-9_.:-]+\]|\[M:[A-Za-z0-9_.-]+:p\d+\]|\*\*[^*]+\*\*|`[^`]+`)/g;
 const CITE = /\[S:([A-Za-z0-9_.:-]+)\]/g;
+const MATERIAL_CITE = /^\[M:([A-Za-z0-9_.-]+):p(\d+)\]$/;
+
+/** `[M:<materialId>:p<page>]` → a pill that opens that exact page in the Side View. */
+function MaterialCitation({ materialId, page }: { readonly materialId: string; readonly page: number }) {
+  const { materials, openMaterialTab, sideView } = useStudy();
+  const material = materials.find((m) => m.id === materialId);
+  const tab = sideView.open ? sideView.tabs.find((t) => t.id === sideView.activeTabId) : undefined;
+  const active = tab?.kind === "material" && tab.materialId === materialId && tab.pageNumber === page;
+  const name = material?.fileName ?? "Course material";
+  return (
+    <button
+      type="button"
+      onClick={() => openMaterialTab(materialId as MaterialId, page)}
+      title={`${material?.title ?? name} — page ${page}`}
+      aria-label={`Open ${name} at page ${page}`}
+      className={cx(
+        "mx-0.5 inline-flex h-[1.15rem] max-w-[15rem] cursor-pointer items-center gap-1 rounded-md border px-1.5 align-[0.08em] text-[0.7rem] font-medium leading-none transition-colors",
+        active ? "border-primary/50 bg-primary/12 text-primary" : "border-border/80 bg-muted/50 text-foreground/80 hover:border-primary/40 hover:text-primary",
+      )}
+    >
+      <FileText className="size-3 shrink-0" />
+      <span className="truncate">{name}</span>
+      <span className="shrink-0 tabular-nums text-muted-foreground">p.{page}</span>
+    </button>
+  );
+}
 
 function Citation({ id, index, verified }: { readonly id: string; readonly index: number; readonly verified: boolean | null }) {
   const { openEvidence, evidenceId } = useUi();
@@ -73,6 +101,8 @@ function renderInline(text: string, cite: (id: string) => ReactNode): ReactNode[
   return text.split(INLINE).map((part, i) => {
     if (!part) return null;
     if (part.startsWith("[S:")) return <Fragment key={i}>{cite(part.slice(3, -1))}</Fragment>;
+    const material = part.startsWith("[M:") ? MATERIAL_CITE.exec(part) : null;
+    if (material?.[1] && material[2]) return <MaterialCitation key={i} materialId={material[1]} page={Math.max(1, Number(material[2]))} />;
     if (part.startsWith("**")) return <strong key={i} className="font-semibold text-fg">{part.slice(2, -2)}</strong>;
     if (part.startsWith("`")) return <code key={i}>{part.slice(1, -1)}</code>;
     return <Fragment key={i}>{part}</Fragment>;
@@ -157,6 +187,20 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   get_degree_audit: "Read degree audit",
   find_study_slots: "Found free study slots",
   propose_change: "Drafted Inbox change",
+  material_list: "Listed course materials",
+  material_outline: "Read material outline",
+  material_search: "Searched course materials",
+  material_read_pages: "Read material pages",
+  annotations_list: "Read your highlights",
+  annotation_add_ai_note: "Added AI margin note",
+  flashcard_create_batch: "Created flashcards",
+  flashcard_due_list: "Checked due flashcards",
+  flashcard_review_record: "Recorded flashcard review",
+  optimize_study_roi: "Ranked study priorities",
+  workload_heatmap: "Mapped workload",
+  exam_conflict_check: "Checked exam conflicts",
+  compile_study_sheet: "Compiled study sheet",
+  draft_professor_email: "Drafted email",
 };
 
 function toolLabel(name: string): string {
@@ -287,9 +331,10 @@ function AssistantMessage({ m, providers }: { readonly m: ChatMessage; readonly 
   );
 }
 
-function UserMessage({ content }: { readonly content: string }) {
+function UserMessage({ content, contextItems = [] }: { readonly content: string; readonly contextItems?: ReadonlyArray<ChatContextItem> }) {
   return (
     <div className="group flex flex-col items-end gap-1">
+      <MessageContextChips items={contextItems} className="mb-0.5" />
       <div className="min-w-0 max-w-[80%] whitespace-pre-wrap break-words rounded-2xl bg-message p-3 text-[0.9375rem] leading-relaxed text-message-foreground">
         {content}
       </div>
@@ -447,11 +492,14 @@ interface Turn {
   readonly proposed: ReadonlyArray<{ readonly changeId: string; readonly summary: string }>;
   readonly error: string | null;
   readonly running: boolean;
+  readonly contextItems: ReadonlyArray<ChatContextItem>;
 }
 
 export default function AssistantPage() {
   const { transport, mode, reloadThreads } = useHayzen();
   const { newChatNonce } = useUi();
+  const { composerContext, clearContextItems, composerFocusNonce } = useStudy();
+  const drop = useComposerDrop();
   const search = useSearch({ from: "/" });
   const navigate = useNavigate({ from: "/" });
   const threadId = (search.thread ?? null) as ThreadId | null;
@@ -517,10 +565,12 @@ export default function AssistantPage() {
     (prompt: string) => {
       const text = prompt.trim();
       if (!text || turn?.running) return;
+      const contextItems = [...composerContext];
       setDraft("");
+      clearContextItems();
       setLoadError(null);
       turnThread.current = threadId;
-      setTurn({ prompt: text, text: "", tools: [], proposed: [], error: null, running: true });
+      setTurn({ prompt: text, text: "", tools: [], proposed: [], error: null, running: true, contextItems });
       const selected = providerState.selected;
       const overrideModel = selected ? providerState.prefs.models[selected.id] : undefined;
       cancelRef.current = transport.stream(
@@ -530,6 +580,7 @@ export default function AssistantPage() {
           ...(threadId ? { threadId } : {}),
           ...(selected ? { providerId: selected.id } : {}),
           ...(overrideModel ? { model: overrideModel } : {}),
+          ...(contextItems.length > 0 ? { contextItems } : {}),
         },
         {
           onEvent: (evt) => {
@@ -549,6 +600,7 @@ export default function AssistantPage() {
                   unverifiedClaims: false,
                   toolCalls: [],
                   proposedChangeIds: [],
+                  contextItems,
                   createdAt: new Date().toISOString(),
                 },
                 evt.message,
@@ -589,8 +641,15 @@ export default function AssistantPage() {
         },
       );
     },
-    [turn?.running, threadId, providerState.selected, providerState.prefs, transport, navigate, reloadThreads],
+    [turn?.running, threadId, providerState.selected, providerState.prefs, transport, navigate, reloadThreads, composerContext, clearContextItems],
   );
+
+  // "Attach page to AI" (Side View) and other attach actions ask the composer to take focus.
+  const firstFocusNonce = useRef(composerFocusNonce);
+  useEffect(() => {
+    if (composerFocusNonce === firstFocusNonce.current) return;
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [composerFocusNonce]);
 
   // "Ask Hayzen: …" from the command palette.
   useEffect(() => {
@@ -639,12 +698,12 @@ export default function AssistantPage() {
         ) : (
           <ol className="mx-auto w-full max-w-(--chat-content-max-width) space-y-6 px-(--workspace-gutter-start) pb-6 pt-6">
             {messages.map((m) => (
-              <li key={m.id}>{m.role === "user" ? <UserMessage content={m.content} /> : <AssistantMessage m={m} providers={providerState.providers ?? []} />}</li>
+              <li key={m.id}>{m.role === "user" ? <UserMessage content={m.content} contextItems={m.contextItems} /> : <AssistantMessage m={m} providers={providerState.providers ?? []} />}</li>
             ))}
             {turn && (
               <>
                 <li>
-                  <UserMessage content={turn.prompt} />
+                  <UserMessage content={turn.prompt} contextItems={turn.contextItems} />
                 </li>
                 <li aria-live="polite" className="flex gap-3">
                   <AssistantAvatar />
@@ -672,7 +731,8 @@ export default function AssistantPage() {
       </div>
 
       <div className="flex-none px-(--workspace-gutter-start) pb-3 sm:pb-4">
-        <ComposerSurface.Shell>
+        <ComposerSurface.Shell {...drop.handlers}>
+          {drop.over && <ComposerDropHint full={drop.full} />}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -682,6 +742,7 @@ export default function AssistantPage() {
             <ComposerSurface.Host>
               <div data-chat-composer-main-surface="true" className={composerMainSurfaceClassName()}>
                 <div className="rounded-2xl">
+                  <ComposerContextChips className="-mb-1 px-3 pt-3 sm:px-4" />
                   <div className="px-3 pt-3 sm:px-4">
                     <textarea
                       ref={inputRef}
@@ -699,7 +760,9 @@ export default function AssistantPage() {
                       placeholder={
                         providerReady === false
                           ? "Choose an AI provider below to start…"
-                          : "Ask about deadlines, exams, grades, your degree…"
+                          : composerContext.length > 0
+                            ? "Ask about what you attached…"
+                            : "Ask about deadlines, exams, grades, your degree…"
                       }
                       aria-label="Message Hayzen"
                       className="block max-h-52 min-h-[calc(2lh)] w-full resize-none bg-transparent text-(length:--font-size-prompt,var(--text-sm)) leading-relaxed text-foreground outline-none [field-sizing:content] placeholder:text-muted-foreground"

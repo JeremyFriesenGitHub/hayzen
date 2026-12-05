@@ -1,0 +1,352 @@
+import type { CourseMaterial, SourceId } from "@hayzen/contracts";
+import { isFlashcardDue } from "@hayzen/core";
+import { FileSearch, Layers, Maximize2, Minimize2, PanelRightClose, Plus, Upload } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { EvidencePanel } from "~/components/EvidenceMargin";
+import { Button } from "~/components/ui/button";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
+import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
+import { COURSE_COLOR, cx } from "~/lib/format";
+import { clampSideViewWidth, SIDE_VIEW_DEFAULT_WIDTH, useHayzen, useStudy, type SideTab } from "~/state/store";
+import { FlashcardsTab } from "./FlashcardsTab";
+import { MaterialViewer } from "./MaterialViewer";
+import { ImportButton, MaterialIcon, MaterialRow } from "./MaterialRow";
+
+interface CourseGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly color: string | null;
+  readonly items: ReadonlyArray<CourseMaterial>;
+}
+
+function useMaterialGroups(): ReadonlyArray<CourseGroup> {
+  const { materials } = useStudy();
+  const { semester } = useHayzen();
+  return useMemo(() => {
+    const courses = semester?.courses ?? [];
+    const groups: CourseGroup[] = courses
+      .map((c) => ({ key: c.id, label: c.code, color: COURSE_COLOR[c.color].bar, items: materials.filter((m) => m.courseId === c.id) }))
+      .filter((g) => g.items.length > 0);
+    const unfiled = materials.filter((m) => !m.courseId || !courses.some((c) => c.id === m.courseId));
+    if (unfiled.length > 0) groups.push({ key: "unfiled", label: "Imported", color: null, items: unfiled });
+    return groups;
+  }, [materials, semester?.courses]);
+}
+
+function TabGlyph({ tab }: { readonly tab: SideTab }) {
+  const { materials } = useStudy();
+  if (tab.kind === "flashcards") return <Layers className="size-3 shrink-0" />;
+  if (tab.kind === "evidence") return <FileSearch className="size-3 shrink-0" />;
+  const mat = materials.find((m) => m.id === tab.materialId);
+  return <MaterialIcon material={mat ?? { mimeType: "text/plain" }} className="size-3" />;
+}
+
+/** Tab strip styling adapted from t3code RightPanelTabs (MIT). */
+function SideViewTab({ tab, active }: { readonly tab: SideTab; readonly active: boolean }) {
+  const { activateTab, closeTab } = useStudy();
+  return (
+    <div
+      role="tab"
+      aria-selected={active}
+      data-active-tab={active}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          closeTab(tab.id);
+        }
+      }}
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      className={cx(
+        "group/tab relative isolate flex h-6 max-w-40 shrink-0 cursor-pointer items-center gap-1 rounded-md pl-1 pr-2 text-xs",
+        active ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+      )}
+    >
+      <PanelTabCloseButton label={`Close ${tab.title}`} onClick={() => closeTab(tab.id)}>
+        <TabGlyph tab={tab} />
+      </PanelTabCloseButton>
+      <button
+        type="button"
+        onClick={() => activateTab(tab.id)}
+        title={tab.title}
+        className="flex min-w-0 cursor-pointer items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
+      >
+        <span className="truncate">{tab.title}</span>
+      </button>
+    </div>
+  );
+}
+
+function AddTabMenu() {
+  const { openMaterialTab, openFlashcardsTab, importFiles } = useStudy();
+  const groups = useMaterialGroups();
+  const fileInput = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <Menu>
+        <MenuTrigger render={<Button aria-label="Open in Side View" title="Open material or flashcards" className="shrink-0" size="icon-xs" variant="ghost-muted" />}>
+          <Plus className="size-3.5" />
+        </MenuTrigger>
+        <MenuPopup align="start" side="bottom" sideOffset={6} className="max-w-72">
+          <MenuItem onClick={() => openFlashcardsTab()}>
+            <Layers /> Flashcards
+          </MenuItem>
+          <MenuItem onClick={() => fileInput.current?.click()}>
+            <Upload /> Import file…
+          </MenuItem>
+          {groups.map((g) => (
+            <MenuGroup key={g.key}>
+              <MenuSeparator />
+              <MenuGroupLabel className="flex items-center gap-1.5 font-mono">
+                {g.color && <span aria-hidden className={cx("size-1.5 rounded-full", g.color)} />}
+                {g.label}
+              </MenuGroupLabel>
+              {g.items.map((m) => (
+                <MenuItem key={m.id} onClick={() => openMaterialTab(m.id)}>
+                  <MaterialIcon material={m} />
+                  <span className="min-w-0 truncate">{m.fileName}</span>
+                </MenuItem>
+              ))}
+            </MenuGroup>
+          ))}
+        </MenuPopup>
+      </Menu>
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (files.length === 0) return;
+          void importFiles(files).then((res) => {
+            const first = res.imported[0];
+            if (first) openMaterialTab(first.id);
+          });
+        }}
+      />
+    </>
+  );
+}
+
+/** Empty Side View: the student's library and deck, one click from anywhere. */
+function Launcher() {
+  const groups = useMaterialGroups();
+  const { openFlashcardsTab, materialsLoaded } = useStudy();
+  const { transport, status, mode } = useHayzen();
+  const [due, setDue] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const connected = mode === "offline" || status.kind === "open";
+  useEffect(() => {
+    if (!connected) return;
+    let alive = true;
+    transport.call("flashcards.list", {}).then(
+      (cards) => alive && setDue(cards.filter((c) => isFlashcardDue(c)).length),
+      () => alive && setDue(null),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [transport, connected]);
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-4">
+      <div className="mb-4 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => openFlashcardsTab()}
+          className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/50"
+        >
+          <Layers className="size-4 text-muted-foreground" />
+          <span className="min-w-0">
+            <span className="block text-[0.8125rem] font-medium">Flashcards</span>
+            <span className="block text-xs tabular-nums text-muted-foreground">{due === null ? "Review deck" : due === 0 ? "All caught up" : `${due} due now`}</span>
+          </span>
+        </button>
+        <div className="flex flex-col justify-center gap-1 rounded-lg border border-dashed border-border px-3 py-2">
+          <ImportButton label="Import files" size="xs" variant="ghost" className="justify-start px-1" onError={setError} />
+          <span className="px-1 text-[0.68rem] leading-tight text-muted-foreground">or drop PDFs, notes & images anywhere</span>
+        </div>
+      </div>
+      {error && <p className="mb-3 rounded-md bg-error-surface px-2.5 py-1.5 text-xs text-destructive-foreground">{error}</p>}
+      {groups.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
+          {materialsLoaded ? "Course files appear here after a Brightspace sync, or import your own notes and slides." : "Loading your materials…"}
+        </p>
+      ) : (
+        <div className="space-y-4">
+          {groups.map((g) => (
+            <section key={g.key}>
+              <h3 className="mb-1 flex items-center gap-1.5 px-2 font-mono text-xs font-medium text-muted-foreground">
+                {g.color && <span aria-hidden className={cx("size-1.5 rounded-full", g.color)} />}
+                {g.label}
+                <span className="ml-auto font-sans tabular-nums text-muted-foreground/70">{g.items.length}</span>
+              </h3>
+              <div className="space-y-px">
+                {g.items.map((m) => (
+                  <MaterialRow key={m.id} material={m} />
+                ))}
+              </div>
+            </section>
+          ))}
+          <p className="px-2 text-[0.68rem] text-muted-foreground/70">Drag any file onto the composer to ask Hayzen about it.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Pointer + keyboard resize on the panel's left edge (RightPanelResizeHandle, t3code MIT). */
+function ResizeHandle({ width, onLive, onCommit }: { readonly width: number; readonly onLive: (w: number | null) => void; readonly onCommit: (w: number) => void }) {
+  const drag = useRef<{ readonly x: number; readonly w: number; last: number } | null>(null);
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX, w: width, last: width };
+    document.documentElement.style.cursor = "col-resize";
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    d.last = clampSideViewWidth(d.w + (d.x - e.clientX));
+    onLive(d.last);
+  };
+  const end = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    document.documentElement.style.cursor = "";
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    onCommit(d.last);
+    onLive(null);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 64 : 24;
+    if (e.key === "ArrowLeft") onCommit(width + step);
+    else if (e.key === "ArrowRight") onCommit(width - step);
+    else if (e.key === "Home") onCommit(SIDE_VIEW_DEFAULT_WIDTH);
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      role="separator"
+      aria-label="Resize Side View"
+      aria-orientation="vertical"
+      aria-valuenow={width}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => onCommit(SIDE_VIEW_DEFAULT_WIDTH)}
+      onKeyDown={onKeyDown}
+      title="Drag to resize · double-click to reset"
+      className="group absolute inset-y-0 left-0 z-40 w-1 -translate-x-1/2 cursor-col-resize touch-none select-none outline-none max-lg:hidden any-pointer-coarse:w-2"
+    >
+      <span aria-hidden className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-transparent transition-colors duration-150 group-hover:bg-border group-focus-visible:bg-primary/60 group-active:bg-primary/60" />
+    </div>
+  );
+}
+
+function TabContent({ tab, active }: { readonly tab: SideTab; readonly active: boolean }): ReactNode {
+  switch (tab.kind) {
+    case "material":
+      return <MaterialViewer tab={tab} />;
+    case "flashcards":
+      return <FlashcardsTab tab={tab} active={active} />;
+    case "evidence":
+      return tab.sourceId ? <EvidencePanel sourceId={tab.sourceId as SourceId} /> : null;
+  }
+}
+
+/**
+ * Resizable multi-tab right panel: course materials, flashcards and citation evidence side by side
+ * with the workspace. Layout & ergonomics adapted from t3code PreviewPanelShell + RightPanelTabs (MIT).
+ */
+export function SideView() {
+  const { sideView, setSideViewOpen, setSideViewMaximized, setSideViewWidth } = useStudy();
+  const [liveWidth, setLiveWidth] = useState<number | null>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+
+  // Keep the stored width inside the window when it shrinks.
+  useEffect(() => {
+    const onResize = () => {
+      if (clampSideViewWidth(sideView.width) !== sideView.width) setSideViewWidth(sideView.width);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [sideView.width, setSideViewWidth]);
+
+  // Bring the active tab into view in an overflowing strip.
+  useEffect(() => {
+    stripRef.current?.querySelector('[data-active-tab="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [sideView.activeTabId]);
+
+  if (!sideView.open) return null;
+  const width = liveWidth ?? sideView.width;
+  const maximized = sideView.maximized;
+
+  return (
+    <aside
+      aria-label="Side View"
+      data-side-view
+      data-maximized={maximized || undefined}
+      style={maximized ? undefined : ({ width: `${width}px` } as CSSProperties)}
+      className={cx(
+        "enter relative flex h-full min-h-0 min-w-0 flex-col bg-background",
+        maximized ? "flex-1" : "shrink-0 border-l border-border",
+        "max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-full! max-lg:border-l-0 max-lg:shadow-lg/20",
+      )}
+    >
+      {!maximized && <ResizeHandle width={width} onLive={setLiveWidth} onCommit={setSideViewWidth} />}
+      <div className="flex h-10 flex-none items-center gap-1 border-b border-border/70 pl-2 pr-1.5">
+        <div
+          ref={stripRef}
+          role="tablist"
+          aria-label="Side View tabs"
+          className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {sideView.tabs.map((tab) => (
+            <SideViewTab key={tab.id} tab={tab} active={tab.id === sideView.activeTabId} />
+          ))}
+          <AddTabMenu />
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            className="max-lg:hidden"
+            onClick={() => setSideViewMaximized(!maximized)}
+            aria-label={maximized ? "Restore Side View" : "Maximize Side View"}
+            title={maximized ? "Restore" : "Maximize"}
+          >
+            {maximized ? <Minimize2 /> : <Maximize2 />}
+          </Button>
+          <Button size="icon-xs" variant="ghost-muted" onClick={() => setSideViewOpen(false)} aria-label="Close Side View" title="Close Side View">
+            <PanelRightClose />
+          </Button>
+        </div>
+      </div>
+      {/* Iframes swallow pointer events; a shield keeps the resize drag smooth over PDFs. */}
+      {liveWidth !== null && <div aria-hidden className="absolute inset-0 top-10 z-30 cursor-col-resize" />}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {sideView.tabs.length === 0 || !sideView.tabs.some((t) => t.id === sideView.activeTabId) ? (
+          <Launcher />
+        ) : (
+          sideView.tabs.map((tab) => {
+            const active = tab.id === sideView.activeTabId;
+            return (
+              <div key={tab.id} role="tabpanel" hidden={!active} className={cx("min-h-0 flex-1 flex-col", active ? "flex" : "hidden")}>
+                <TabContent tab={tab} active={active} />
+              </div>
+            );
+          })
+        )}
+      </div>
+    </aside>
+  );
+}
