@@ -228,7 +228,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
           const route = process.env.HAYZEN_CAPTURE_ROUTE;
           if (route) {
             await win.webContents.executeJavaScript(
-              `history.pushState(null, "", ${JSON.stringify(route)}); dispatchEvent(new PopStateEvent("popstate"));`,
+              `location.hash = ${JSON.stringify(route)};`,
             );
             await new Promise((r) => setTimeout(r, 900));
           }
