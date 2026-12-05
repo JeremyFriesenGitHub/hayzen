@@ -17,6 +17,8 @@
     "dev": "pnpm --filter @hayzen/desktop dev",
     "dev:web": "pnpm --filter @hayzen/web dev",
     "dev:server": "pnpm --filter @hayzen/server dev",
+    "dev:site": "pnpm --filter @hayzen/site dev",
+    "build:site": "pnpm --filter @hayzen/site build",
     "build": "pnpm --filter @hayzen/contracts build && pnpm --filter @hayzen/core build && pnpm --filter @hayzen/server build && pnpm --filter @hayzen/web build && pnpm --filter @hayzen/desktop build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
