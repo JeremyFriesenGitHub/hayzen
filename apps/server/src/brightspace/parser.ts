@@ -18,6 +18,8 @@ import {
   getUniversity,
   htmlToPlainText,
   inferAssessmentKind,
+  isAssessmentMissed,
+  isDueAtInPast,
   parseAcademicTerm,
   parseDueAt,
   selectCurrentTermCourses,
@@ -286,6 +288,8 @@ export function parseCourseBrightspacePayload(input: {
   const origin = getUniversity(input.universityId).brightspaceOrigin;
   const orgId = input.course.brightspaceOrgId ?? input.course.id;
   const courseHome = `${origin}/d2l/home/${orgId}`;
+  const observedMs = Date.parse(input.observedAt);
+  const observedNow = Number.isFinite(observedMs) ? new Date(observedMs) : new Date();
   const assessments: Assessment[] = [];
   const sources: Source[] = [];
 
@@ -318,6 +322,20 @@ export function parseCourseBrightspacePayload(input: {
     const idStr = String(r.Id);
     const title = cleanAssessmentTitle(r.Name);
     const due = parseDueAt(r.DueDate, input.timezone);
+    const availability =
+      r.Availability && typeof r.Availability === "object"
+        ? (r.Availability as { EndDate?: unknown; StartDate?: unknown })
+        : null;
+    const closesAt = parseDueAt(availability?.EndDate ?? r.EndDate, input.timezone);
+    const isClosed =
+      r.IsHidden === true ||
+      (closesAt !== undefined && isDueAtInPast(closesAt, observedNow, input.timezone));
+    const submittable =
+      r.IsHidden === true
+        ? false
+        : closesAt !== undefined
+          ? !isClosed
+          : undefined;
     const body = extractRichText(r.CustomInstructions);
     const srcId = `src_bs_${orgId}_asmt_${idStr}` as SourceId;
     const fullText = `${r.Name}\n${due?.date ? `Due: ${due.date}\n` : ""}${body}`.trim();
@@ -334,18 +352,26 @@ export function parseCourseBrightspacePayload(input: {
       authority: "official",
       contentHash: sha256(fullText),
     });
-    assessments.push({
+    const draft: Assessment = {
       id: `asmt_bs_${orgId}_drop_${idStr}` as AssessmentId,
       courseId: input.course.id,
       title,
       rawTitle: r.Name.slice(0, 300),
       kind: inferAssessmentKind(title),
       ...(due ? { due } : {}),
+      ...(closesAt ? { closesAt } : {}),
+      ...(submittable !== undefined ? { submittable } : {}),
       weight: null,
       score: null,
       state: "upcoming",
       sourceIds: [srcId],
       brightspaceKey: `${orgId}:assignment:${idStr}`,
+    };
+    const state = isAssessmentMissed(draft, observedNow, input.timezone) ? "missed" : "upcoming";
+    assessments.push({
+      ...draft,
+      state,
+      ...(state === "missed" && draft.submittable === undefined ? { submittable: false } : {}),
     });
   }
 
@@ -356,7 +382,14 @@ export function parseCourseBrightspacePayload(input: {
     }
     const idStr = String(r.QuizId);
     const title = cleanAssessmentTitle(r.Name);
-    const due = parseDueAt(r.DueDate ?? r.EndDate, input.timezone);
+    const availability =
+      r.Availability && typeof r.Availability === "object"
+        ? (r.Availability as { EndDate?: unknown; StartDate?: unknown })
+        : null;
+    const due = parseDueAt(r.DueDate ?? r.EndDate ?? availability?.EndDate, input.timezone);
+    const closesAt = parseDueAt(r.EndDate ?? availability?.EndDate, input.timezone);
+    const submittable =
+      closesAt !== undefined ? !isDueAtInPast(closesAt, observedNow, input.timezone) : undefined;
     const body = extractRichText(r.Description);
     const srcId = `src_bs_${orgId}_quiz_${idStr}` as SourceId;
     const fullText = `${r.Name}\n${due?.date ? `Due: ${due.date}\n` : ""}${body}`.trim();
@@ -373,18 +406,26 @@ export function parseCourseBrightspacePayload(input: {
       authority: "official",
       contentHash: sha256(fullText),
     });
-    assessments.push({
+    const draft: Assessment = {
       id: `asmt_bs_${orgId}_quiz_${idStr}` as AssessmentId,
       courseId: input.course.id,
       title,
       rawTitle: r.Name.slice(0, 300),
       kind: inferAssessmentKind(title),
       ...(due ? { due } : {}),
+      ...(closesAt ? { closesAt } : {}),
+      ...(submittable !== undefined ? { submittable } : {}),
       weight: null,
       score: null,
       state: "upcoming",
       sourceIds: [srcId],
       brightspaceKey: `${orgId}:quiz:${idStr}`,
+    };
+    const state = isAssessmentMissed(draft, observedNow, input.timezone) ? "missed" : "upcoming";
+    assessments.push({
+      ...draft,
+      state,
+      ...(state === "missed" && draft.submittable === undefined ? { submittable: false } : {}),
     });
   }
 

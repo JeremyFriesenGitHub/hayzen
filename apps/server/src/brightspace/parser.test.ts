@@ -182,4 +182,74 @@ describe("Brightspace D2L parser", () => {
     expect(semesters).toHaveLength(1);
     expect(semesters[0]!.orgId).toBe("901");
   });
+
+  it("marks closed or far-past unsubmitted Brightspace dropboxes and quizzes as missed, not overdue", () => {
+    const course = enrollmentToCourse(
+      { orgId: "700", code: "CS 201", name: "Data Structures", term: "Fall 2026", canAccess: true },
+      0,
+      "carleton",
+    );
+    const payload = parseCourseBrightspacePayload({
+      course,
+      universityId: "carleton",
+      timezone: "America/Toronto",
+      observedAt: "2026-12-05T19:00:00.000Z",
+      assignmentsRaw: [
+        // September lab with no submission -> missed
+        {
+          Id: 1,
+          Name: "Lab 1",
+          DueDate: "2026-09-20T03:59:00Z",
+          Availability: { EndDate: "2026-09-22T03:59:00Z" },
+        },
+        // Due 2 days ago, late window still open -> stays upcoming (actionable overdue in Today)
+        {
+          Id: 2,
+          Name: "Lab 5",
+          DueDate: "2026-12-04T04:59:00Z",
+          Availability: { EndDate: "2026-12-08T04:59:00Z" },
+        },
+        // September lab that WAS graded -> transitions cleanly to graded
+        {
+          Id: 3,
+          Name: "Lab 2",
+          DueDate: "2026-09-27T03:59:00Z",
+          Availability: { EndDate: "2026-09-29T03:59:00Z" },
+        },
+      ],
+      quizzesRaw: [
+        {
+          QuizId: 91,
+          Name: "Quiz 1",
+          IsActive: true,
+          DueDate: "2026-10-01T03:59:00Z",
+          EndDate: "2026-10-01T03:59:00Z",
+        },
+      ],
+      gradesRaw: [
+        {
+          GradeObjectType: 1,
+          GradeObjectIdentifier: "300",
+          GradeObjectName: "Lab 2",
+          PointsNumerator: 9,
+          PointsDenominator: 10,
+          DisplayedGrade: "90%",
+        },
+      ],
+    });
+
+    const byTitle = new Map(payload.assessments.map((a) => [a.title, a]));
+    expect(byTitle.get("Lab 1")?.state).toBe("missed");
+    expect(byTitle.get("Lab 1")?.submittable).toBe(false);
+    expect(byTitle.get("Lab 1")?.closesAt?.date).toBe("2026-09-21");
+
+    expect(byTitle.get("Lab 5")?.state).toBe("upcoming");
+    expect(byTitle.get("Lab 5")?.submittable).toBe(true);
+
+    expect(byTitle.get("Lab 2")?.state).toBe("graded");
+    expect(byTitle.get("Lab 2")?.score).toBe(90);
+
+    expect(byTitle.get("Quiz 1")?.state).toBe("missed");
+    expect(byTitle.get("Quiz 1")?.submittable).toBe(false);
+  });
 });

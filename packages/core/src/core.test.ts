@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { Assessment, AssessmentId, CourseId } from "@hayzen/contracts";
 import {
   addCalendarDays,
+  classifyUrgency,
   cleanAssessmentTitle,
   cleanCourseTitle,
   createDemoSemester,
@@ -8,9 +10,11 @@ import {
   diffCalendarDays,
   evaluateCourseGrades,
   inferAssessmentKind,
+  isAssessmentMissed,
   KeyedLock,
   meetingsOverlap,
   parseDueAt,
+  resolveEffectiveAssessmentState,
   resolveQuoteAnchor,
   selectToday,
   universityLetterGrade,
@@ -136,5 +140,91 @@ describe("citations, KeyedLock, and selectToday", () => {
     expect(today.pendingChanges.length).toBe(2);
     expect(today.urgentAssessments.length).toBeGreaterThan(0);
     expect(today.openTasks.length).toBe(3);
+  });
+
+  it("distinguishes missed vs actionable overdue and keeps missed items out of urgentAssessments", () => {
+    const now = new Date("2026-12-05T14:00:00-05:00");
+    const courseId = "course_synth_1" as CourseId;
+    const base = {
+      courseId,
+      kind: "Lab" as const,
+      weight: 5,
+      score: null,
+      state: "upcoming" as const,
+      sourceIds: [],
+    };
+
+    // 1. Far past due (September lab in December) with no submission -> missed, never urgent
+    const septLab: Assessment = {
+      ...base,
+      id: "asmt_sept_lab" as AssessmentId,
+      title: "Lab 1",
+      due: parseDueAt("2026-09-18T23:59:00-04:00"),
+    };
+    expect(isAssessmentMissed(septLab, now)).toBe(true);
+    expect(resolveEffectiveAssessmentState(septLab, now)).toBe("missed");
+    expect(classifyUrgency(septLab, now)).toMatchObject({ status: "missed", missed: true });
+
+    // 2. Due yesterday, dropbox closed yesterday -> missed immediately (not overdue)
+    const closedYesterday: Assessment = {
+      ...base,
+      id: "asmt_closed" as AssessmentId,
+      title: "Lab 5",
+      due: parseDueAt("2026-12-04T23:59:00-05:00"),
+      closesAt: parseDueAt("2026-12-04T23:59:00-05:00"),
+      submittable: false,
+    };
+    expect(isAssessmentMissed(closedYesterday, now)).toBe(true);
+    expect(classifyUrgency(closedYesterday, now)).toMatchObject({ status: "missed", missed: true });
+
+    // 3. Due 2 days ago, late dropbox still open until Dec 7 -> actionable overdue
+    const lateOpen: Assessment = {
+      ...base,
+      id: "asmt_late_open" as AssessmentId,
+      title: "Assignment 4",
+      kind: "Assignment",
+      due: parseDueAt("2026-12-03T23:59:00-05:00"),
+      closesAt: parseDueAt("2026-12-07T23:59:00-05:00"),
+      submittable: true,
+    };
+    expect(isAssessmentMissed(lateOpen, now)).toBe(false);
+    expect(classifyUrgency(lateOpen, now)).toMatchObject({
+      urgency: "overdue",
+      status: "overdue",
+      missed: false,
+    });
+
+    // 4. Due 2 days ago with no explicit closesAt (within default 14d late window) -> overdue
+    const recentNoClose: Assessment = {
+      ...base,
+      id: "asmt_recent" as AssessmentId,
+      title: "Assignment 5",
+      kind: "Assignment",
+      due: parseDueAt("2026-12-03T23:59:00-05:00"),
+    };
+    expect(isAssessmentMissed(recentNoClose, now)).toBe(false);
+    expect(classifyUrgency(recentNoClose, now)).toMatchObject({
+      urgency: "overdue",
+      status: "overdue",
+      missed: false,
+    });
+
+    // 5. selectToday keeps missed items out of urgentAssessments and puts them in missedAssessments
+    const demo = createDemoSemester(now);
+    const snapshot = selectToday(
+      {
+        ...demo,
+        assessments: [septLab, closedYesterday, lateOpen, recentNoClose],
+      },
+      now,
+    );
+    expect(snapshot.urgentAssessments.map((u) => u.assessment.id).sort()).toEqual([
+      "asmt_late_open",
+      "asmt_recent",
+    ]);
+    expect(snapshot.missedAssessments.map((m) => m.assessment.id).sort()).toEqual([
+      "asmt_closed",
+      "asmt_sept_lab",
+    ]);
   });
 });

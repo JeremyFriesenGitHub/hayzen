@@ -77,7 +77,18 @@ export const HAYZEN_TOOLS = [
             dueLabel: formatDueLabel(u.assessment.due, now, settings.timezone),
             weight: u.assessment.weight,
             urgency: u.urgency,
+            status: u.status,
             sourceIds: u.assessment.sourceIds,
+          })),
+          missedAssessments: today.missedAssessments.map((m) => ({
+            id: m.assessment.id,
+            courseCode: m.course?.code,
+            title: m.assessment.title,
+            kind: m.assessment.kind,
+            dueLabel: formatDueLabel(m.assessment.due, now, settings.timezone),
+            weight: m.assessment.weight,
+            status: m.status,
+            sourceIds: m.assessment.sourceIds,
           })),
           pendingChanges: today.pendingChanges.map((c) => ({
             id: c.id,

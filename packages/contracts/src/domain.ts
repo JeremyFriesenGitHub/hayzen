@@ -143,7 +143,14 @@ export type Course = z.infer<typeof CourseSchema>;
 export const AssessmentKindSchema = z.enum(["Assignment", "Quiz", "Lab", "Project", "Exam"]);
 export type AssessmentKind = z.infer<typeof AssessmentKindSchema>;
 
-export const AssessmentStateSchema = z.enum(["upcoming", "submitted", "graded", "missing", "excused"]);
+export const AssessmentStateSchema = z.enum([
+  "upcoming",
+  "submitted",
+  "graded",
+  "missing",
+  "missed",
+  "excused",
+]);
 export type AssessmentState = z.infer<typeof AssessmentStateSchema>;
 
 export const AssessmentSchema = z.object({
@@ -153,6 +160,10 @@ export const AssessmentSchema = z.object({
   rawTitle: z.string().max(300).optional(),
   kind: AssessmentKindSchema,
   due: DueAtSchema.optional(),
+  /** Optional hard submission close time (e.g. Brightspace Dropbox/Quiz EndDate). */
+  closesAt: DueAtSchema.optional(),
+  /** Explicitly false when the LMS reports the dropbox/quiz is closed and no longer accepts submissions. */
+  submittable: z.boolean().optional(),
   weight: z.number().min(0).max(100).nullable(),
   categoryId: CategoryIdSchema.optional(),
   categoryWeight: z.number().min(0).max(100).optional(),

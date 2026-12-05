@@ -8,6 +8,7 @@ import {
   evaluateCourseGrades,
   findFreeStudySlots,
   formatDueLabel,
+  resolveEffectiveAssessmentState,
   selectToday,
   universityLetterGrade,
 } from "@hayzen/core";
@@ -133,7 +134,8 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
     lines.push(`- ${c.code}: ${c.name} | Standing: ${cur} | Graded: ${grades.summary.gradedWeight.toFixed(0)}% | For 85%: ${req}`);
     for (const a of asmt) {
       const dueStr = formatDueLabel(a.due, now, settings.timezone);
-      const scoreStr = a.score !== null ? `score=${a.score}%` : a.state;
+      const effectiveState = resolveEffectiveAssessmentState(a, now, settings.timezone);
+      const scoreStr = a.score !== null ? `score=${a.score}%` : effectiveState;
       const wStr = a.weight !== null ? `${a.weight}%` : "unweighted";
       const cites = a.sourceIds.length ? ` sources=[${a.sourceIds.map((s) => `S:${s}`).join(", ")}]` : "";
       lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr} | weight: ${wStr} | ${scoreStr}${cites}`);
