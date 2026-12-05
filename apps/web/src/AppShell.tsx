@@ -1,16 +1,19 @@
-import { Outlet } from "@tanstack/react-router";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { Outlet, useRouterState } from "@tanstack/react-router";
+import { AlertTriangle, Loader2, PanelLeftOpen, Search } from "lucide-react";
 import { AddDialogs } from "./components/AddDialogs";
+import { MOD_KEY } from "./components/bits";
+import { CommandPalette } from "./components/CommandPalette";
 import { ConnectSheet } from "./components/ConnectSheet";
 import { DemoBanner } from "./components/DemoBanner";
 import { EvidenceMargin } from "./components/EvidenceMargin";
-import { BottomNav, Rail } from "./components/Rail";
-import { useHayzen } from "./state/store";
+import { Sidebar } from "./components/Sidebar";
+import { cx } from "./lib/format";
+import { useHayzen, useUi } from "./state/store";
 
 /** Full-page state before the first semester snapshot arrives. Honest about why. */
 function Boot() {
   const { status, loadError, retry } = useHayzen();
-  let title = "Opening your notebook…";
+  let title = "Starting Hayzen…";
   let body: string | null = null;
   let problem = false;
   if (status.kind === "incompatible") {
@@ -34,18 +37,18 @@ function Boot() {
     problem = true;
   }
   return (
-    <div className="grid h-full place-items-center p-6">
-      <div className="sheet max-w-md px-8 py-7 text-center">
-        <img src="./icon.png" alt="" width={44} height={44} className="mx-auto mb-3 size-11 rounded-xl" />
-        <h1 className="font-title text-[1.8rem] leading-tight">{title}</h1>
-        {body && <p className="mt-2 text-sm text-pencil">{body}</p>}
+    <div className="grid h-full place-items-center bg-bg p-6">
+      <div className="card w-full max-w-sm px-7 py-6 text-center">
+        <img src="./icon.png" alt="" width={36} height={36} className="mx-auto mb-3 size-9 rounded-[9px]" />
+        <h1 className="text-[0.95rem] font-semibold tracking-tight">{title}</h1>
+        {body && <p className="mt-1.5 text-[0.8125rem] text-fg-muted">{body}</p>}
         <div className="mt-5 flex justify-center">
           {problem ? (
-            <button type="button" className="btn btn-paper" onClick={retry}>
-              <AlertTriangle size={15} /> Try again
+            <button type="button" className="btn btn-secondary" onClick={retry}>
+              <AlertTriangle size={14} /> Try again
             </button>
           ) : (
-            <Loader2 className="animate-spin text-pencil" size={20} aria-label="Loading" />
+            <Loader2 className="animate-spin text-fg-subtle" size={18} aria-label="Loading" />
           )}
         </div>
       </div>
@@ -53,22 +56,86 @@ function Boot() {
   );
 }
 
+const TITLES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^\/$/, "Assistant"],
+  [/^\/today/, "Today"],
+  [/^\/calendar/, "Schedule & Exams"],
+  [/^\/courses\/.+/, "Course"],
+  [/^\/courses/, "Courses & Grades"],
+  [/^\/degree/, "Degree & Transcript"],
+  [/^\/inbox/, "Inbox"],
+  [/^\/settings/, "Settings"],
+];
+
+function TopBar() {
+  const { sidebarOpen, setSidebarOpen, setPaletteOpen } = useUi();
+  const { semester, threads } = useHayzen();
+  const location = useRouterState({ select: (s) => s.location });
+  let title = TITLES.find(([re]) => re.test(location.pathname))?.[1] ?? "Hayzen";
+  if (location.pathname.startsWith("/courses/")) {
+    const id = location.pathname.split("/")[2];
+    const course = semester?.courses.find((c) => c.id === id);
+    if (course) title = `${course.code} · ${course.name}`;
+  }
+  if (location.pathname === "/") {
+    const threadId = (location.search as { thread?: string }).thread;
+    const thread = threadId ? threads.find((t) => t.id === threadId) : undefined;
+    if (thread) title = thread.title || "Thread";
+    else if (!threadId) title = "New chat";
+  }
+
+  return (
+    <header className="flex h-12 flex-none items-center gap-2 border-b border-line px-3">
+      {!sidebarOpen && (
+        <button type="button" className="btn btn-ghost btn-icon" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar" title={`Open sidebar (${MOD_KEY}+B)`}>
+          <PanelLeftOpen size={15} />
+        </button>
+      )}
+      <h1 className="min-w-0 truncate text-[0.8125rem] font-medium text-fg">{title}</h1>
+      {semester?.termLabel && location.pathname !== "/" && (
+        <span className="hidden flex-none rounded-md border border-line px-1.5 py-px text-[0.68rem] text-fg-subtle sm:inline">{semester.termLabel}</span>
+      )}
+      <button
+        type="button"
+        onClick={() => setPaletteOpen(true)}
+        className="ml-auto flex h-7 w-[min(260px,40vw)] items-center gap-2 rounded-md border border-line bg-surface px-2 text-[0.75rem] text-fg-subtle transition-colors hover:border-line-strong hover:text-fg-muted"
+      >
+        <Search size={13} />
+        <span className="truncate">Search or ask…</span>
+        <span className="ml-auto flex gap-0.5">
+          <kbd className="kbd">{MOD_KEY}</kbd>
+          <kbd className="kbd">K</kbd>
+        </span>
+      </button>
+    </header>
+  );
+}
+
 export function AppShell() {
   const { semester } = useHayzen();
+  const location = useRouterState({ select: (s) => s.location.pathname });
   if (!semester) return <Boot />;
+  const isAssistant = location === "/";
   return (
-    <div className="flex h-full">
-      <Rail />
+    <div className="flex h-full bg-bg">
+      <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar />
         <DemoBanner />
-        <main id="main" className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[1080px] px-6 pb-28 pt-9 md:px-10 md:pb-16">
-            <Outlet />
-          </div>
-        </main>
+        <div className="flex min-h-0 flex-1">
+          <main id="main" className={cx("min-h-0 min-w-0 flex-1", isAssistant ? "flex flex-col overflow-hidden" : "overflow-y-auto")}>
+            {isAssistant ? (
+              <Outlet />
+            ) : (
+              <div className="mx-auto w-full max-w-[1120px] px-5 pb-16 pt-7 md:px-8">
+                <Outlet />
+              </div>
+            )}
+          </main>
+          <EvidenceMargin />
+        </div>
       </div>
-      <EvidenceMargin />
-      <BottomNav />
+      <CommandPalette />
       <ConnectSheet />
       <AddDialogs />
     </div>

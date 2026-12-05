@@ -118,7 +118,7 @@ export function AddDialogs() {
             <FieldLabel label="Weight">
               <div className="relative">
                 <input className="field nums pr-7 text-right" inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="—" />
-                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-pencil">%</span>
+                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-fg-subtle">%</span>
               </div>
             </FieldLabel>
           </div>
@@ -136,7 +136,7 @@ export function AddDialogs() {
           <button type="button" className="btn btn-ghost" onClick={() => setAddDialog(null)}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-ink" disabled={busy}>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? "Saving…" : addDialog === "assessment" ? "Add assessment" : "Add task"}
           </button>
         </div>

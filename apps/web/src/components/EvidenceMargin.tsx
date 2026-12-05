@@ -1,6 +1,6 @@
 import type { Source, SourceKind } from "@hayzen/contracts";
 import { resolveQuoteAnchor } from "@hayzen/core";
-import { ExternalLink, MapPin, X } from "lucide-react";
+import { ExternalLink, FileSearch, MapPin, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useUi } from "~/state/store";
@@ -13,6 +13,12 @@ const KIND_LABEL: Readonly<Record<SourceKind, string>> = {
   brightspace_grade: "Grade entry",
   brightspace_calendar: "Calendar entry",
   brightspace_file: "Course file",
+  banner_schedule: "SIS timetable",
+  banner_exam: "Official exam schedule",
+  banner_grades: "Official final grades",
+  banner_status: "Registration status",
+  banner_holds: "Account holds",
+  uachieve_audit: "Degree audit",
   syllabus: "Course outline",
   manual: "Added by you",
 };
@@ -38,16 +44,16 @@ function Excerpt({ source }: { readonly source: Source }) {
     return { before: "", quote: source.quote, after: "", anchored: false };
   }, [source]);
 
-  if (!parts.quote) return <p className="text-sm text-pencil">This source has no archived text.</p>;
+  if (!parts.quote) return <p className="text-[0.8125rem] text-fg-subtle">This source has no archived text.</p>;
   return (
     <div>
-      <blockquote className="whitespace-pre-line border-l-2 border-rule-strong pl-3 text-[0.86rem] leading-relaxed text-ink-soft">
+      <blockquote className="whitespace-pre-line rounded-md border border-line bg-surface-2 px-3 py-2.5 text-[0.8rem] leading-relaxed text-fg-muted">
         {parts.before}
         <mark className="evidence">{parts.quote}</mark>
         {parts.after}
       </blockquote>
       {!parts.anchored && source.fullText && (
-        <p className="mt-2 text-xs text-amber">The quote couldn't be located in the latest copy of this document.</p>
+        <p className="mt-2 text-[0.72rem] text-warn">The quote couldn't be located in the latest copy of this document.</p>
       )}
     </div>
   );
@@ -102,16 +108,19 @@ export function EvidenceMargin() {
   return (
     <aside
       aria-label="Evidence"
-      className="enter fixed inset-y-0 right-0 z-30 w-[min(100vw,320px)] flex-none overflow-y-auto border-l border-rule bg-paper px-5 pb-8 pt-5 shadow-[var(--shadow-pop)] lg:static lg:w-[280px] lg:shadow-none"
+      className="enter fixed inset-y-0 right-0 z-40 flex w-[min(100vw,340px)] flex-none flex-col border-l border-line bg-surface shadow-[var(--shadow-pop)] lg:static lg:z-auto lg:w-[320px] lg:shadow-none"
     >
-      <div className="mb-3 flex items-center justify-between">
-        <span className="margin-note">where this came from</span>
-        <button type="button" onClick={closeEvidence} className="btn btn-ghost btn-sm -mr-2 px-1.5" aria-label="Close evidence">
-          <X size={16} />
+      <div className="flex h-11 flex-none items-center gap-2 border-b border-line px-4">
+        <FileSearch size={14} className="text-fg-subtle" />
+        <span className="text-[0.8125rem] font-medium">Evidence</span>
+        <span className="text-[0.72rem] text-fg-subtle">where this came from</span>
+        <button type="button" onClick={closeEvidence} className="btn btn-ghost btn-icon ml-auto -mr-1.5" aria-label="Close evidence">
+          <X size={15} />
         </button>
       </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-4">
 
-      {!source && !error && <p className="text-sm text-pencil">Opening source…</p>}
+      {!source && !error && <p className="text-[0.8125rem] text-fg-subtle">Opening source…</p>}
       <InlineError message={error} />
 
       {source && (
@@ -121,8 +130,8 @@ export function EvidenceMargin() {
               <AuthorityBadge authority={source.authority} />
               <CourseTag course={course} />
             </div>
-            <h2 className="font-title text-[1.35rem] leading-tight">{source.title}</h2>
-            <p className="mt-1 text-xs text-pencil">
+            <h2 className="text-[0.9rem] font-semibold leading-snug">{source.title}</h2>
+            <p className="mt-1 text-[0.72rem] text-fg-subtle">
               {KIND_LABEL[source.kind]} · archived{" "}
               <span className="nums">
                 {new Date(source.observedAt).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" })}
@@ -132,21 +141,21 @@ export function EvidenceMargin() {
 
           <Excerpt source={source} />
 
-          <p className="flex items-start gap-1.5 text-xs text-pencil">
+          <p className="flex items-start gap-1.5 text-[0.72rem] text-fg-subtle">
             <MapPin size={13} className="mt-px flex-none" />
             {source.location}
           </p>
 
           {source.url && (
-            <button type="button" className="btn btn-paper btn-sm w-full" onClick={() => openOriginal(source.url!)}>
+            <button type="button" className="btn btn-secondary btn-sm w-full" onClick={() => openOriginal(source.url!)}>
               <ExternalLink size={14} /> Open original
             </button>
           )}
 
           {usedBy.length > 0 && (
-            <div className="border-t border-rule pt-3">
+            <div className="border-t border-line pt-3">
               <p className="eyebrow mb-1.5">Used for</p>
-              <ul className="space-y-1 text-[0.82rem] text-ink-soft">
+              <ul className="space-y-1 text-[0.78rem] text-fg-muted">
                 {usedBy.map((u) => (
                   <li key={u} className="truncate">
                     {u}
@@ -157,6 +166,7 @@ export function EvidenceMargin() {
           )}
         </div>
       )}
+      </div>
     </aside>
   );
 }

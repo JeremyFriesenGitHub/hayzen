@@ -4,15 +4,17 @@ import {
   evaluateCourseGrades,
   formatClock12h,
   formatDueLabel,
+  getLocalParts,
+  getUniversity,
   universityLetterGrade,
-  UNIVERSITIES,
 } from "@hayzen/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Mail, RotateCcw } from "lucide-react";
+import { ArrowLeft, Mail, MapPin, RotateCcw, Sparkles, Timer, User } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
 import { Slider } from "~/components/controls";
-import { COURSE_COLOR, cx, parseScoreInput, pct, WEEK_ORDER } from "~/lib/format";
+import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER } from "~/lib/format";
+import { examCourse } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useSemester } from "~/state/store";
 
@@ -73,7 +75,7 @@ function NumberCell(props: {
           }
         }}
       />
-      <span className="pointer-events-none absolute right-1.5 text-xs text-pencil">%</span>
+      <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">%</span>
     </span>
   );
 }
@@ -104,10 +106,10 @@ function AssessmentTable(props: {
 
   return (
     <Section title={props.title} aside={<span className="nums">{props.items.length}</span>}>
-      <div className="sheet overflow-x-auto">
-        <table className="w-full min-w-[520px] border-collapse text-[0.88rem]">
+      <div className="card overflow-x-auto">
+        <table className="w-full min-w-[520px] border-collapse text-[0.8125rem]">
           <thead>
-            <tr className="border-b border-rule text-left">
+            <tr className="border-b border-line text-left">
               <th className="eyebrow px-4 py-2.5 font-semibold">Assessment</th>
               <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>
               <th className="eyebrow px-2 py-2.5 text-right font-semibold">{props.categoryMode ? "Counts" : "Weight"}</th>
@@ -118,20 +120,20 @@ function AssessmentTable(props: {
             {props.items.map((a) => {
               const cat = a.categoryId ? categories.get(a.categoryId) : undefined;
               return (
-                <tr key={a.id} className="border-b border-rule last:border-b-0 hover:bg-[rgb(246_242_233/0.6)]">
+                <tr key={a.id} className="border-b border-line last:border-b-0 hover:bg-hover">
                   <td className="px-4 py-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate font-medium">{a.title}</span>
-                      {a.state === "missing" && <span className="chip bg-brick-soft text-brick">Missing</span>}
-                      {a.state === "excused" && <span className="chip bg-oat text-pencil">Excused</span>}
+                      {a.state === "missing" && <span className="chip bg-bad-soft text-bad">Missing</span>}
+                      {a.state === "excused" && <span className="chip bg-surface-2 text-fg-muted">Excused</span>}
                       {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="ml-auto flex-none" />}
                     </div>
-                    {cat && <div className="text-xs text-pencil">{cat.name}</div>}
+                    {cat && <div className="text-xs text-fg-subtle">{cat.name}</div>}
                   </td>
-                  <td className="nums whitespace-nowrap px-2 py-2 text-pencil">{a.due ? formatDueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
+                  <td className="nums whitespace-nowrap px-2 py-2 text-fg-subtle">{a.due ? formatDueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
                   <td className="px-2 py-2 text-right">
                     {props.categoryMode ? (
-                      <span className="nums text-ink-soft" title={cat ? `${cat.name}: ${cat.weight}% of the course` : undefined}>
+                      <span className="nums text-fg-muted" title={cat ? `${cat.name}: ${cat.weight}% of the course` : undefined}>
                         {cat ? pct(props.effectiveWeights[a.id] ?? 0) : "—"}
                       </span>
                     ) : (
@@ -140,7 +142,7 @@ function AssessmentTable(props: {
                   </td>
                   <td className="py-2 pl-2 pr-4 text-right">
                     <NumberCell value={a.score} max={150} label={`Score on ${a.title}`} onCommit={(score) => update(a, { score })} placeholder="add" />
-                    {a.displayedGrade && a.score === null && <div className="text-xs text-pencil">{a.displayedGrade}</div>}
+                    {a.displayedGrade && a.score === null && <div className="text-xs text-fg-subtle">{a.displayedGrade}</div>}
                   </td>
                 </tr>
               );
@@ -170,7 +172,7 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
   const sim = result.simulation;
   const open = items.filter((a) => a.score === null && a.state !== "excused");
   const letter = universityLetterGrade(target, course.universityId);
-  const letters = UNIVERSITIES[course.universityId].letterGrades;
+  const letters = getUniversity(course.universityId).letterGrades;
   const hasWhatIf = Object.keys(scenario).length > 0;
 
   let headline: { text: string; tone: "ink" | "brick" | "ok" | "quiet"; sub: string };
@@ -189,17 +191,17 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
   }
 
   return (
-    <div className="sheet px-5 py-5">
+    <div className="card px-4 py-4">
       <div className="flex items-baseline justify-between">
-        <h2 className="font-title text-[1.45rem] leading-none">Grade simulator</h2>
-        <span className="margin-note">what if…</span>
+        <h2 className="text-[0.875rem] font-semibold">Grade simulator</h2>
+        <span className="text-[0.7rem] text-fg-subtle">what if…</span>
       </div>
 
       <div className="mt-4">
         <div className="mb-1 flex items-baseline justify-between">
-          <span className="text-[0.82rem] font-semibold text-ink-soft">Target final</span>
+          <span className="text-[0.82rem] font-semibold text-fg-muted">Target final</span>
           <span className="nums text-[0.95rem] font-semibold">
-            {pct(target, 0)} <span className="text-pencil">· {letter}</span>
+            {pct(target, 0)} <span className="text-fg-subtle">· {letter}</span>
           </span>
         </div>
         <Slider value={target} onChange={setTarget} min={50} max={100} label="Target final grade" />
@@ -209,7 +211,7 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
               key={l}
               type="button"
               onClick={() => setTarget(min)}
-              className={cx("nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors", target === min ? "bg-hl text-hl-ink" : "text-pencil hover:bg-oat")}
+              className={cx("nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors", target === min ? "bg-accent-soft text-accent-ink" : "text-fg-subtle hover:bg-hover")}
             >
               {l}
             </button>
@@ -217,30 +219,30 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
         </div>
       </div>
 
-      <div className="mt-4 rounded-xl border border-rule bg-canvas/50 px-4 py-3" aria-live="polite">
+      <div className="mt-4 rounded-xl border border-line bg-surface-2 px-4 py-3" aria-live="polite">
         <div
           className={cx(
-            "nums font-title text-[2rem] leading-none",
-            headline.tone === "brick" && "text-brick",
+            "nums text-[1.6rem] font-semibold leading-none",
+            headline.tone === "brick" && "text-bad",
             headline.tone === "ok" && "text-ok",
-            headline.tone === "quiet" && "text-[1.4rem] text-pencil",
+            headline.tone === "quiet" && "text-[1.1rem] text-fg-subtle",
           )}
         >
           {headline.text}
         </div>
-        <p className="mt-1 text-[0.8rem] text-pencil">{headline.sub}</p>
+        <p className="mt-1 text-[0.8rem] text-fg-subtle">{headline.sub}</p>
         {sim.complete && sim.minimumPossible !== null && sim.maximumPossible !== null && (
-          <p className="nums mt-2 border-t border-rule pt-2 text-[0.8rem] text-ink-soft">
+          <p className="nums mt-2 border-t border-line pt-2 text-[0.8rem] text-fg-muted">
             Possible final: {pct(sim.minimumPossible)} – {pct(sim.maximumPossible)}
           </p>
         )}
         {sim.heaviestOpen && sim.requiredOnOpen !== null && sim.requiredOnOpen > 0 && sim.requiredOnOpen <= 100 && (
-          <p className="mt-1 text-[0.8rem] text-pencil">Biggest lever: {sim.heaviestOpen.title}</p>
+          <p className="mt-1 text-[0.8rem] text-fg-subtle">Biggest lever: {sim.heaviestOpen.title}</p>
         )}
       </div>
 
       {result.examBlocked && (
-        <p className="mt-3 rounded-lg bg-brick-soft px-3 py-2 text-[0.8rem] text-brick">Minimum exam rule not met in this scenario.</p>
+        <p className="mt-3 rounded-lg bg-bad-soft px-3 py-2 text-[0.8rem] text-bad">Minimum exam rule not met in this scenario.</p>
       )}
 
       {open.length > 0 && (
@@ -248,26 +250,26 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
           <div className="mb-1.5 flex items-center justify-between">
             <span className="eyebrow">Try scores</span>
             {hasWhatIf && (
-              <button type="button" className="btn btn-ghost btn-sm -mr-2 text-pencil" onClick={() => setWhatIf({})}>
+              <button type="button" className="btn btn-ghost btn-sm -mr-2 text-fg-subtle" onClick={() => setWhatIf({})}>
                 <RotateCcw size={13} /> Reset
               </button>
             )}
           </div>
-          <ul className="ruled">
+          <ul className="divided">
             {open.map((a) => (
               <li key={a.id} className="flex items-center gap-2 py-1.5">
                 <span className="min-w-0 flex-1 truncate text-[0.84rem]">{a.title}</span>
-                <span className="nums text-xs text-pencil">{pct(result.effectiveWeights[a.id] ?? 0)}</span>
+                <span className="nums text-xs text-fg-subtle">{pct(result.effectiveWeights[a.id] ?? 0)}</span>
                 <span className="relative inline-flex items-center">
                   <input
-                    className="cell-input border-rule pr-4"
+                    className="cell-input border-line-strong pr-4"
                     inputMode="decimal"
                     aria-label={`What-if score on ${a.title}`}
                     placeholder="?"
                     value={whatIf[a.id] ?? ""}
                     onChange={(e) => setWhatIf((w) => ({ ...w, [a.id]: e.target.value }))}
                   />
-                  <span className="pointer-events-none absolute right-1.5 text-xs text-pencil">%</span>
+                  <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">%</span>
                 </span>
               </li>
             ))}
@@ -276,7 +278,7 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
       )}
 
       {(result.notes.length > 0 || (course.grading?.categories ?? []).some((c) => c.dropLowest > 0)) && (
-        <ul className="mt-4 space-y-1.5 border-t border-rule pt-3 text-[0.78rem] text-pencil">
+        <ul className="mt-4 space-y-1.5 border-t border-line pt-3 text-[0.78rem] text-fg-subtle">
           {(course.grading?.categories ?? [])
             .filter((c) => c.dropLowest > 0)
             .map((c) => (
@@ -289,7 +291,7 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
           ))}
         </ul>
       )}
-      <p className="mt-3 text-[0.72rem] text-pencil">Calculated on this computer from your course's confirmed weights. Nothing here is saved.</p>
+      <p className="mt-3 text-[0.72rem] text-fg-subtle">Calculated on this computer from your course's confirmed weights. Nothing here is saved.</p>
     </div>
   );
 }
@@ -297,6 +299,9 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
 export default function CourseDetailPage() {
   const { courseId } = useParams({ from: "/courses/$courseId" });
   const semester = useSemester();
+  const now = useNow();
+  const { settings } = useHayzen();
+  const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
   const [error, setError] = useState<string | null>(null);
   const course = semester.courses.find((c) => c.id === courseId);
   const items = useMemo(() => semester.assessments.filter((a) => a.courseId === courseId), [semester.assessments, courseId]);
@@ -306,7 +311,7 @@ export default function CourseDetailPage() {
     return (
       <div className="enter">
         <PageHeader title="Course not found" />
-        <EmptyNote action={<Link to="/courses" className="btn btn-paper btn-sm">All courses</Link>}>This course isn't in your semester anymore.</EmptyNote>
+        <EmptyNote action={<Link to="/courses" className="btn btn-secondary btn-sm">All courses</Link>}>This course isn't in your semester anymore.</EmptyNote>
       </div>
     );
   }
@@ -321,36 +326,44 @@ export default function CourseDetailPage() {
     .filter((m) => m.courseId === course.id)
     .sort((a, b) => WEEK_ORDER.indexOf(a.day) - WEEK_ORDER.indexOf(b.day) || a.startTime.localeCompare(b.startTime));
   const s = grades.summary;
+  const exams = (semester.exams ?? [])
+    .filter((e) => examCourse(semester, e)?.id === course.id)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
 
   const tableProps = { course, effectiveWeights: grades.effectiveWeights, categoryMode: grades.categoryMode, onError: setError };
 
   return (
     <div className="enter">
-      <Link to="/courses" className="mb-3 inline-flex items-center gap-1 text-sm text-pencil hover:text-ink">
+      <Link to="/courses" className="mb-3 inline-flex items-center gap-1 text-[0.75rem] text-fg-subtle hover:text-fg">
         <ArrowLeft size={14} /> Courses
       </Link>
       <PageHeader
         title={course.name}
         note={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className={cx("chip", COURSE_COLOR[course.color].chip)}>{course.code}</span>
+            <span className={cx("chip font-mono", COURSE_COLOR[course.color].chip)}>{course.code}</span>
             {course.instructor && <span>{course.instructor}</span>}
             {course.email && (
-              <a href={`mailto:${course.email}`} className="inline-flex items-center gap-1 hover:text-ink">
+              <a href={`mailto:${course.email}`} className="inline-flex items-center gap-1 hover:text-fg">
                 <Mail size={13} /> {course.email}
               </a>
             )}
           </span>
         }
         actions={
-          s.currentPercent !== null ? (
+          <div className="flex items-center gap-4">
+          <Link to="/" search={{ q: `Give me a status report on ${course.code}: where I stand, what's next, and what I need on the rest.`, send: true }} className="btn btn-secondary btn-sm">
+            <Sparkles size={13} /> Ask about {course.code}
+          </Link>
+          {s.currentPercent !== null ? (
             <div className="text-right">
-              <div className="nums font-title text-[2.2rem] leading-none">
-                {pct(s.currentPercent)} <span className="text-[1.3rem] text-ink-soft">{universityLetterGrade(s.currentPercent, course.universityId)}</span>
+              <div className="nums text-[1.6rem] font-semibold leading-none">
+                {pct(s.currentPercent)} <span className="text-[1rem] text-fg-muted">{universityLetterGrade(s.currentPercent, course.universityId)}</span>
               </div>
-              <div className="nums text-xs text-pencil">standing on {pct(s.gradedWeight, 0)} of the course graded</div>
+              <div className="nums text-xs text-fg-subtle">standing on {pct(s.gradedWeight, 0)} of the course graded</div>
             </div>
-          ) : undefined
+          ) : null}
+          </div>
         }
       />
       <InlineError message={error} />
@@ -363,23 +376,67 @@ export default function CourseDetailPage() {
           <AssessmentTable title="Graded" items={graded} {...tableProps} />
           <AssessmentTable title="Excused" items={excused} {...tableProps} />
           {!grades.categoryMode && Math.abs(s.totalWeight - 100) > 0.01 && items.length > 0 && (
-            <p className="nums -mt-4 mb-8 text-[0.82rem] text-amber">
+            <p className="nums -mt-4 mb-8 text-[0.82rem] text-warn">
               Weights add up to {pct(s.totalWeight)}, not 100%. Fix them above so projections can be trusted.
             </p>
           )}
         </div>
-        <div className="space-y-8">
+        <div className="space-y-6">
           {items.length > 0 && <Simulator course={course} items={items} />}
+          {exams.length > 0 && (
+            <Section title="Exams" icon={<Timer size={13} />} className="!mb-0">
+              <ul className="space-y-2">
+                {exams.map((e) => {
+                  const days = daysBetween(today, e.date);
+                  return (
+                    <li key={e.id} className={cx("card px-3.5 py-2.5", days < 0 && "opacity-50")}>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[0.8125rem] font-semibold">{e.examType} exam</span>
+                        {days >= 0 && <span className={cx("chip ml-auto", days <= 7 ? "bg-warn-soft text-warn" : "bg-surface-2 text-fg-muted")}>{countdownLabel(days)}</span>}
+                      </div>
+                      <p className="nums mt-1 text-[0.75rem] text-fg-muted">
+                        {formatDay(e.date, { weekday: "short", month: "short", day: "numeric" })} · {formatClock12h(e.startTime)}–{formatClock12h(e.endTime)}
+                        {durationLabel(e.durationMinutes) ? ` · ${durationLabel(e.durationMinutes)}` : ""}
+                      </p>
+                      <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[0.75rem]">
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          <MapPin size={11} className="text-fg-subtle" /> {e.delivery === "online" ? "Online" : (e.location ?? "Room TBA")}
+                        </span>
+                        {e.rows && <span className="nums text-fg-subtle">Rows {e.rows}</span>}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Section>
+          )}
           {meetings.length > 0 && (
-            <Section title="Schedule" className="!mb-0">
-              <ul className="space-y-1 text-[0.86rem]">
+            <Section title="Class meetings" className="!mb-0">
+              <ul className="card divided overflow-hidden text-[0.75rem]">
                 {meetings.map((m) => (
-                  <li key={m.id} className="nums flex gap-2">
-                    <span className="w-9 font-semibold">{m.day}</span>
-                    <span className="text-ink-soft">
-                      {formatClock12h(m.startTime)}–{formatClock12h(m.endTime)}
-                    </span>
-                    <span className="truncate text-pencil">{m.kind === "Lecture" ? m.location : `${m.kind}${m.location ? ` · ${m.location}` : ""}`}</span>
+                  <li key={m.id} className="flex items-start gap-2.5 px-3.5 py-2">
+                    <span className="w-8 flex-none font-mono font-semibold">{m.day}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="nums flex items-center gap-1.5">
+                        <span className="text-fg">
+                          {formatClock12h(m.startTime)}–{formatClock12h(m.endTime)}
+                        </span>
+                        <span className="chip bg-surface-2 font-mono text-fg-muted">{MEETING_KIND_SHORT[m.kind]}</span>
+                        {m.section && <span className="text-fg-subtle">Sec {m.section}</span>}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap gap-x-2.5 text-fg-subtle">
+                        {m.location && (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin size={11} /> {m.location}
+                          </span>
+                        )}
+                        {m.instructor && (
+                          <span className="inline-flex items-center gap-1">
+                            <User size={11} /> {m.instructor}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </li>
                 ))}
               </ul>

@@ -22,9 +22,9 @@ export function Switch(props: {
       onCheckedChange={(c) => props.onCheckedChange(c)}
       disabled={props.disabled ?? false}
       aria-label={props.label}
-      className="relative inline-flex h-6 w-11 flex-none items-center rounded-full border border-rule-strong bg-oat p-0.5 transition-colors duration-150 data-[checked]:border-ink data-[checked]:bg-ink data-[disabled]:opacity-50"
+      className="relative inline-flex h-[18px] w-8 flex-none items-center rounded-full border border-line-strong bg-surface-3 p-px transition-colors duration-150 data-[checked]:border-accent data-[checked]:bg-accent data-[disabled]:opacity-50"
     >
-      <BaseSwitch.Thumb className="block size-[18px] rounded-full bg-paper shadow-[0_1px_2px_rgb(38_34_28/0.3)] transition-transform duration-150 data-[checked]:translate-x-5" />
+      <BaseSwitch.Thumb className="block size-[14px] rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.35)] transition-transform duration-150 data-[checked]:translate-x-[14px]" />
     </BaseSwitch.Root>
   );
 }
@@ -55,13 +55,13 @@ export function Select<V extends string>(props: {
       <BaseSelect.Trigger
         aria-label={props.label}
         className={cx(
-          "field flex items-center justify-between gap-2 text-left data-[popup-open]:border-hl-ink",
+          "field flex items-center justify-between gap-2 text-left data-[popup-open]:border-accent",
           props.className,
         )}
       >
         <BaseSelect.Value className="truncate" />
-        <BaseSelect.Icon className="flex text-pencil">
-          <ChevronDown size={15} />
+        <BaseSelect.Icon className="flex text-fg-subtle">
+          <ChevronDown size={14} />
         </BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
@@ -102,11 +102,11 @@ export function Slider(props: {
       className="w-full"
     >
       <BaseSlider.Control className="flex h-6 w-full touch-none items-center">
-        <BaseSlider.Track className="relative h-1.5 w-full rounded-full bg-rule">
-          <BaseSlider.Indicator className="rounded-full bg-hl-ink" />
+        <BaseSlider.Track className="relative h-1 w-full rounded-full bg-surface-3">
+          <BaseSlider.Indicator className="rounded-full bg-accent" />
           <BaseSlider.Thumb
             aria-label={props.label}
-            className="size-[18px] rounded-full border-2 border-hl-ink bg-paper shadow-[0_1px_3px_rgb(38_34_28/0.25)] outline-none transition-shadow focus-visible:shadow-[0_0_0_4px_var(--color-hl)] data-[dragging]:shadow-[0_0_0_6px_var(--color-hl)]"
+            className="size-[14px] rounded-full border-2 border-accent bg-white shadow-[0_1px_3px_rgb(0_0_0/0.3)] outline-none transition-shadow focus-visible:shadow-[0_0_0_4px_var(--accent-soft)] data-[dragging]:shadow-[0_0_0_6px_var(--accent-soft)]"
           />
         </BaseSlider.Track>
       </BaseSlider.Control>
@@ -114,7 +114,7 @@ export function Slider(props: {
   );
 }
 
-// ── Date picker: a paper month page, never the browser default ─────────────────
+// ── Date picker: a compact month grid, never the browser default ─────────────
 function monthGrid(anchor: IsoDate): IsoDate[] {
   const first = `${anchor.slice(0, 7)}-01` as IsoDate;
   const lead = WEEK_ORDER.indexOf(weekdayOf(first));
@@ -147,9 +147,9 @@ export function DatePicker(props: {
         if (o) setView(props.value ?? props.today);
       }}
     >
-      <Popover.Trigger aria-label={props.label} className="field flex items-center gap-2 text-left data-[popup-open]:border-hl-ink">
-        <CalendarDays size={15} className="flex-none text-pencil" />
-        <span className={cx("nums truncate", !props.value && "text-pencil")}>
+      <Popover.Trigger aria-label={props.label} className="field flex items-center gap-2 text-left data-[popup-open]:border-accent">
+        <CalendarDays size={14} className="flex-none text-fg-subtle" />
+        <span className={cx("nums truncate", !props.value && "text-fg-subtle")}>
           {props.value ? formatDay(props.value, { weekday: "short", month: "short", day: "numeric", year: "numeric" }) : "No date"}
         </span>
       </Popover.Trigger>
@@ -157,17 +157,17 @@ export function DatePicker(props: {
         <Popover.Positioner sideOffset={6} align="start" className="z-50">
           <Popover.Popup className="popup w-[272px] p-3">
             <div className="mb-2 flex items-center justify-between">
-              <button type="button" className="btn btn-ghost btn-sm px-1.5" aria-label="Previous month" onClick={() => setView(shiftMonth(view, -1))}>
+              <button type="button" className="btn btn-ghost btn-icon" aria-label="Previous month" onClick={() => setView(shiftMonth(view, -1))}>
                 <ChevronLeft size={16} />
               </button>
-              <span className="font-title text-lg">{formatDay(`${month}-15`, { month: "long", year: "numeric" })}</span>
-              <button type="button" className="btn btn-ghost btn-sm px-1.5" aria-label="Next month" onClick={() => setView(shiftMonth(view, 1))}>
+              <span className="text-[0.8125rem] font-semibold">{formatDay(`${month}-15`, { month: "long", year: "numeric" })}</span>
+              <button type="button" className="btn btn-ghost btn-icon" aria-label="Next month" onClick={() => setView(shiftMonth(view, 1))}>
                 <ChevronRight size={16} />
               </button>
             </div>
             <div className="grid grid-cols-7 gap-0.5 text-center">
               {WEEK_ORDER.map((d) => (
-                <span key={d} className="eyebrow py-1 text-[0.62rem]">
+                <span key={d} className="eyebrow py-1 text-[0.6rem]">
                   {d.slice(0, 2)}
                 </span>
               ))}
@@ -185,10 +185,10 @@ export function DatePicker(props: {
                     aria-label={formatDay(d, { weekday: "long", month: "long", day: "numeric" })}
                     aria-pressed={selected}
                     className={cx(
-                      "nums h-8 rounded-md text-[0.82rem] transition-colors",
-                      selected ? "bg-ink font-semibold text-paper" : "hover:bg-hl hover:text-hl-ink",
-                      !selected && !inMonth && "text-rule-strong",
-                      !selected && d === props.today && "font-bold text-hl-ink underline decoration-2 underline-offset-4",
+                      "nums h-7 rounded-md text-[0.78rem] transition-colors",
+                      selected ? "bg-accent font-semibold text-accent-fg" : "hover:bg-hover",
+                      !selected && !inMonth && "text-fg-subtle/50",
+                      !selected && d === props.today && "font-bold text-accent-ink",
                     )}
                   >
                     {Number(d.slice(8))}
@@ -196,12 +196,12 @@ export function DatePicker(props: {
                 );
               })}
             </div>
-            <div className="mt-2 flex justify-between border-t border-rule pt-2">
+            <div className="mt-2 flex justify-between border-t border-line pt-2">
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => { props.onChange(props.today); setOpen(false); }}>
                 Today
               </button>
               {props.value && (
-                <button type="button" className="btn btn-ghost btn-sm text-pencil" onClick={() => { props.onChange(null); setOpen(false); }}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => { props.onChange(null); setOpen(false); }}>
                   Clear
                 </button>
               )}
@@ -237,7 +237,7 @@ export function TimeSelect(props: { readonly value: string | null; readonly onCh
   );
 }
 
-// ── Sheet: a paper dialog ────────────────────────────────────────────────────
+// ── Sheet: a centred dialog ──────────────────────────────────────────────────
 export function Sheet(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -249,22 +249,22 @@ export function Sheet(props: {
   return (
     <Dialog.Root open={props.open} onOpenChange={(o) => props.onOpenChange(o)}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-40 bg-[rgb(38_34_28/0.28)] transition-opacity duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px] transition-opacity duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
         <Dialog.Popup
           className={cx(
-            "sheet fixed left-1/2 top-[12vh] z-50 max-h-[80vh] w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto p-6 shadow-[var(--shadow-pop)] outline-none transition-[opacity,transform] duration-200 data-[ending-style]:translate-y-1 data-[ending-style]:opacity-0 data-[starting-style]:translate-y-1 data-[starting-style]:opacity-0",
+            "card fixed left-1/2 top-[10vh] z-50 max-h-[80vh] w-[calc(100vw-2rem)] -translate-x-1/2 overflow-y-auto p-5 shadow-[var(--shadow-pop)] outline-none transition-[opacity,transform] duration-200 data-[ending-style]:translate-y-1 data-[ending-style]:opacity-0 data-[starting-style]:translate-y-1 data-[starting-style]:opacity-0",
             props.width ?? "max-w-[460px]",
           )}
         >
           <div className="mb-4 flex items-start justify-between gap-4">
             <div>
-              <Dialog.Title className="font-title text-[1.7rem] leading-tight">{props.title}</Dialog.Title>
+              <Dialog.Title className="text-[1rem] font-semibold tracking-tight">{props.title}</Dialog.Title>
               {props.description && (
-                <Dialog.Description className="mt-1 text-sm text-pencil">{props.description}</Dialog.Description>
+                <Dialog.Description className="mt-1 text-[0.8125rem] text-fg-muted">{props.description}</Dialog.Description>
               )}
             </div>
-            <Dialog.Close className="btn btn-ghost btn-sm -mr-2 -mt-1 px-1.5" aria-label="Close">
-              <X size={17} />
+            <Dialog.Close className="btn btn-ghost btn-icon -mr-1.5 -mt-1" aria-label="Close">
+              <X size={15} />
             </Dialog.Close>
           </div>
           {props.children}
@@ -277,9 +277,9 @@ export function Sheet(props: {
 export function FieldLabel(props: { readonly label: string; readonly children: ReactNode; readonly hint?: string }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[0.8rem] font-semibold text-ink-soft">{props.label}</span>
+      <span className="mb-1.5 block text-[0.75rem] font-medium text-fg-muted">{props.label}</span>
       {props.children}
-      {props.hint && <span className="mt-1 block text-xs text-pencil">{props.hint}</span>}
+      {props.hint && <span className="mt-1 block text-[0.72rem] text-fg-subtle">{props.hint}</span>}
     </label>
   );
 }

@@ -1,53 +1,119 @@
-import type { Connection, UniversityId } from "@hayzen/contracts";
-import { UNIVERSITIES } from "@hayzen/core";
-import { LogIn, RefreshCw, Unplug } from "lucide-react";
+import type { Connection, UniversityId, UniversityManifestSummary } from "@hayzen/contracts";
+import { getUniversity, listUniversitySummaries } from "@hayzen/core";
+import { Check, GitPullRequest, KeyRound, LogIn, Minus, RefreshCw, Unplug } from "lucide-react";
 import { useEffect, useState } from "react";
-import { errorMessage } from "~/rpc/client";
+import { CONNECTION_WORD, connectionOf, PROVIDER_LABEL, PROVIDER_ORDER, stateDot } from "~/lib/connections";
 import { cx, relativeTime } from "~/lib/format";
+import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useUi } from "~/state/store";
-import { InlineError } from "./bits";
+import { InlineError, Progress } from "./bits";
 import { FieldLabel, Select, Sheet } from "./controls";
-import { brightspaceOf, CONNECTION_WORD } from "./Rail";
 
-const UNI_OPTIONS = (Object.keys(UNIVERSITIES) as UniversityId[]).map((id) => ({ value: id, label: UNIVERSITIES[id].name }));
+/** University manifests from the server, falling back to the bundled list on older servers. */
+export function useUniversities(): ReadonlyArray<UniversityManifestSummary> {
+  const { transport } = useHayzen();
+  const [list, setList] = useState<ReadonlyArray<UniversityManifestSummary>>(() => listUniversitySummaries());
+  useEffect(() => {
+    let alive = true;
+    transport.call("university.list").then(
+      (l) => alive && l.length > 0 && setList(l),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [transport]);
+  return list;
+}
+
+const CAPABILITIES: ReadonlyArray<{ readonly key: keyof UniversityManifestSummary["capabilities"]; readonly label: string }> = [
+  { key: "singleSso", label: "Single sign-on" },
+  { key: "lms", label: "Brightspace LMS" },
+  { key: "timetable", label: "SIS timetable" },
+  { key: "exams", label: "Official exams" },
+  { key: "officialGrades", label: "Official grades" },
+  { key: "degreeAudit", label: "Degree audit" },
+];
+
+export function CapabilityChips({ summary }: { readonly summary: UniversityManifestSummary | undefined }) {
+  if (!summary) return null;
+  return (
+    <ul className="flex flex-wrap gap-1.5">
+      {CAPABILITIES.map(({ key, label }) => {
+        const on = summary.capabilities[key];
+        return (
+          <li key={key} className={cx("chip", on ? "bg-ok-soft text-ok" : "bg-surface-2 text-fg-subtle")}>
+            {on ? <Check size={11} /> : <Minus size={11} />}
+            {label}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function PlatformRow({ conn, provider, supported }: { readonly conn: Connection | undefined; readonly provider: (typeof PROVIDER_ORDER)[number]; readonly supported: boolean }) {
+  const now = useNow();
+  const meta = PROVIDER_LABEL[provider];
+  const state = conn?.state ?? "disconnected";
+  return (
+    <li className="flex items-center gap-3 px-3 py-2.5">
+      <span aria-hidden className={cx("size-2 flex-none rounded-full", supported ? stateDot(state) : "bg-surface-3")} />
+      <div className="min-w-0 flex-1">
+        <p className="text-[0.8125rem] font-medium">{meta.name}</p>
+        <p className="truncate text-[0.72rem] text-fg-subtle">{supported ? meta.what : "Not available for this university yet"}</p>
+        {conn?.error && (state === "error" || state === "needs_reauth") && <p className="mt-0.5 text-[0.72rem] text-bad">{conn.error}</p>}
+      </div>
+      {supported && (
+        <div className="flex-none text-right">
+          <p className={cx("text-[0.72rem] font-medium", state === "connected" ? "text-ok" : state === "error" || state === "needs_reauth" ? "text-bad" : "text-fg-muted")}>{CONNECTION_WORD[state]}</p>
+          {conn?.lastSuccessAt && <p className="nums text-[0.68rem] text-fg-subtle">{relativeTime(conn.lastSuccessAt, now)}</p>}
+        </div>
+      )}
+    </li>
+  );
+}
 
 export function ConnectSheet() {
   const { connectOpen, setConnectOpen } = useUi();
-  const { semester, settings, transport, refresh, syncProgress, mode } = useHayzen();
-  const now = useNow();
-  const [status, setStatus] = useState<Connection | null>(null);
+  const { semester, settings, transport, refresh, syncProgress, mode, syncAll, syncing, updateSettings } = useHayzen();
+  const universities = useUniversities();
   const [university, setUniversity] = useState<UniversityId>(settings?.universityId ?? "carleton");
-  const [busy, setBusy] = useState<"connect" | "sync" | "disconnect" | null>(null);
+  const [busy, setBusy] = useState<"connect" | "disconnect" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [lastResult, setLastResult] = useState<string | null>(null);
-
-  const fromSemester = brightspaceOf(semester?.connections);
-  const conn = status && fromSemester ? (Date.parse(status.lastAttemptAt ?? "0") > Date.parse(fromSemester.lastAttemptAt ?? "0") ? status : fromSemester) : (fromSemester ?? status);
+  const [result, setResult] = useState<string | null>(null);
+  const [freshBs, setFreshBs] = useState<Connection | null>(null);
 
   useEffect(() => {
     if (!connectOpen) return;
     setError(null);
-    setLastResult(null);
-    setUniversity(conn?.universityId ?? settings?.universityId ?? "carleton");
-    transport.call("brightspace.status").then(setStatus, () => undefined);
+    setResult(null);
+    setUniversity(settings?.universityId ?? semester?.universityId ?? "carleton");
+    transport.call("brightspace.status").then(setFreshBs, () => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectOpen, transport]);
 
-  const run = async (kind: "connect" | "sync" | "disconnect") => {
-    setBusy(kind);
+  const summary = universities.find((u) => u.id === university);
+  const profile = getUniversity(university);
+  const connections = semester?.connections ?? [];
+  const bsFromSemester = connectionOf(connections, "brightspace");
+  const bs =
+    freshBs && bsFromSemester
+      ? Date.parse(freshBs.lastAttemptAt ?? "0") > Date.parse(bsFromSemester.lastAttemptAt ?? "0")
+        ? freshBs
+        : bsFromSemester
+      : (bsFromSemester ?? freshBs ?? undefined);
+  const anyConnected = connections.some((c) => c.state === "connected" || c.state === "syncing") || bs?.state === "connected";
+  const progress = syncing && syncProgress ? syncProgress : null;
+  const ratio = progress && progress.total > 0 ? progress.done / progress.total : null;
+
+  const connect = async () => {
+    setBusy("connect");
     setError(null);
-    setLastResult(null);
+    setResult(null);
     try {
-      if (kind === "connect") setStatus(await transport.call("brightspace.connect", { universityId: university }));
-      if (kind === "disconnect") setStatus(await transport.call("brightspace.disconnect"));
-      if (kind === "sync") {
-        const res = await transport.call("brightspace.syncNow", { universityId: university });
-        setStatus(res.connection);
-        setLastResult(
-          `Synced ${res.coursesSynced} course${res.coursesSynced === 1 ? "" : "s"}` +
-            (res.changesProposed > 0 ? ` · ${res.changesProposed} change${res.changesProposed === 1 ? "" : "s"} waiting in Inbox` : ""),
-        );
-      }
+      if (settings && settings.universityId !== university) await updateSettings({ universityId: university });
+      setFreshBs(await transport.call("brightspace.connect", { universityId: university }));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -56,85 +122,123 @@ export function ConnectSheet() {
     }
   };
 
-  const state = busy === "connect" ? "waiting_for_signin" : busy === "sync" ? "syncing" : (conn?.state ?? "disconnected");
-  const signedIn = state === "connected" || state === "syncing";
-  const progress = syncProgress && state === "syncing" ? syncProgress : null;
-  const ratio = progress && progress.total > 0 ? progress.done / progress.total : null;
+  const disconnect = async () => {
+    setBusy("disconnect");
+    setError(null);
+    try {
+      setFreshBs(await transport.call("brightspace.disconnect"));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+      void refresh();
+    }
+  };
+
+  const sync = async () => {
+    setError(null);
+    setResult(null);
+    try {
+      const s = await syncAll();
+      const parts = [`${s.coursesSynced} course${s.coursesSynced === 1 ? "" : "s"}`];
+      if (s.meetingsSynced !== null) parts.push(`${s.meetingsSynced} class meetings`);
+      if (s.examsSynced !== null) parts.push(`${s.examsSynced} exams`);
+      setResult(`Synced ${parts.join(" · ")}${s.changesProposed > 0 ? ` — ${s.changesProposed} change${s.changesProposed === 1 ? "" : "s"} waiting in Inbox` : ""}${s.scope === "brightspace" ? " (Brightspace only on this server)" : ""}.`);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  const waiting = busy === "connect";
+  const supported = {
+    brightspace: summary?.capabilities.lms ?? true,
+    banner_sis: summary?.capabilities.timetable ?? false,
+    uachieve_audit: summary?.capabilities.degreeAudit ?? false,
+  } as const;
 
   return (
     <Sheet
       open={connectOpen}
       onOpenChange={setConnectOpen}
-      title="Brightspace"
-      description="Hayzen signs in through your university's own Brightspace page and reads your courses on this computer."
+      width="max-w-[560px]"
+      title="Connect your university"
+      description="Sign in once through your university's own login page. Hayzen reads your courses, timetable, exams and audit on this computer — nothing is sent anywhere else."
     >
-      <div className="space-y-5">
+      <div className="space-y-4">
         <FieldLabel label="University">
-          <Select label="University" value={university} options={UNI_OPTIONS} onChange={setUniversity} disabled={signedIn || busy !== null} />
+          <Select
+            label="University"
+            value={university}
+            options={universities.map((u) => ({ value: u.id, label: u.name }))}
+            onChange={setUniversity}
+            disabled={anyConnected || busy !== null}
+          />
         </FieldLabel>
 
-        <div className="rounded-xl border border-rule bg-canvas/60 px-4 py-3" role="status" aria-live="polite">
-          <div className="flex items-center gap-2.5">
-            <span
-              aria-hidden
-              className={cx(
-                "size-2.5 flex-none rounded-full",
-                state === "connected" && "bg-ok",
-                state === "syncing" && "pulse-dot bg-hl-ink",
-                state === "waiting_for_signin" && "pulse-dot bg-amber",
-                (state === "needs_reauth" || state === "error") && "bg-brick",
-                state === "disconnected" && "border-[1.5px] border-pencil",
-              )}
-            />
-            <span className="font-semibold">{CONNECTION_WORD[state]}</span>
-            {conn?.lastSuccessAt && (
-              <span className="nums ml-auto text-xs text-pencil">Last sync {relativeTime(conn.lastSuccessAt, now)}</span>
-            )}
-          </div>
-          {state === "waiting_for_signin" && (
-            <p className="mt-1.5 text-[0.82rem] text-pencil">Finish signing in to {UNIVERSITIES[university].shortName} in the window that opened.</p>
-          )}
-          {state === "needs_reauth" && (
-            <p className="mt-1.5 text-[0.82rem] text-pencil">Your Brightspace session expired. Sign in again to keep syncing; your saved data is untouched.</p>
-          )}
-          {conn?.error && state === "error" && <p className="mt-1.5 text-[0.82rem] text-brick">{conn.error}</p>}
-          {state === "syncing" && (
-            <div className="mt-3">
-              <div className="h-1.5 overflow-hidden rounded-full bg-rule" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={ratio === null ? undefined : Math.round(ratio * 100)}>
-                {ratio === null ? (
-                  <div className="h-full w-2/5 rounded-full bg-hl-ink [animation:hz-indeterminate_1.2s_ease-in-out_infinite]" />
-                ) : (
-                  <div className="h-full rounded-full bg-hl-ink transition-[width] duration-300" style={{ width: `${Math.max(4, ratio * 100)}%` }} />
-                )}
-              </div>
-              {progress && <p className="nums mt-1.5 text-xs text-pencil">{progress.message}</p>}
-            </div>
-          )}
-          {lastResult && <p className="mt-1.5 text-[0.82rem] text-ok">{lastResult}</p>}
-        </div>
+        <CapabilityChips summary={summary} />
 
+        {summary?.capabilities.singleSso && (
+          <div className="flex gap-2.5 rounded-lg border border-accent/25 bg-accent-soft px-3 py-2.5 text-[0.78rem] text-fg-muted">
+            <KeyRound size={14} className="mt-0.5 flex-none text-accent-ink" />
+            <p>
+              <span className="font-medium text-fg">One sign-in, every platform.</span> {profile.shortName}'s SSO session unlocks Brightspace, the {summary.portalName} SIS and the degree audit together. Hayzen keeps the session in an isolated, encrypted browser profile and never sees your password.
+            </p>
+          </div>
+        )}
+
+        <ul className="card divided" role="status" aria-live="polite">
+          {PROVIDER_ORDER.map((p) => (
+            <PlatformRow key={p} provider={p} conn={p === "brightspace" ? bs : connectionOf(connections, p)} supported={supported[p]} />
+          ))}
+        </ul>
+
+        {syncing && (
+          <div>
+            {ratio === null ? (
+              <div className="h-1.5 overflow-hidden rounded-full bg-surface-3">
+                <div className="h-full w-2/5 rounded-full bg-accent [animation:hz-indeterminate_1.2s_ease-in-out_infinite]" />
+              </div>
+            ) : (
+              <Progress value={ratio} />
+            )}
+            {progress && <p className="nums mt-1.5 text-[0.72rem] text-fg-subtle">{progress.message}</p>}
+          </div>
+        )}
+        {waiting && <p className="text-[0.78rem] text-fg-muted">Finish signing in to {profile.shortName} in the window that opened.</p>}
+        {result && <p className="rounded-md bg-ok-soft px-3 py-2 text-[0.78rem] text-ok">{result}</p>}
         <InlineError message={error} />
 
         <div className="flex flex-wrap gap-2">
-          {!signedIn && (
-            <button type="button" className="btn btn-ink" disabled={busy !== null || mode === "offline"} onClick={() => void run("connect")}>
-              <LogIn size={16} /> Open Brightspace sign-in
+          {!anyConnected && (
+            <button type="button" className="btn btn-primary" disabled={busy !== null || syncing || mode === "offline"} onClick={() => void connect()}>
+              <LogIn size={14} /> {waiting ? "Waiting for sign-in…" : `Sign in with ${profile.shortName}`}
             </button>
           )}
-          {(signedIn || state === "error") && (
-            <button type="button" className="btn btn-ink" disabled={busy !== null} onClick={() => void run("sync")}>
-              <RefreshCw size={15} className={busy === "sync" ? "animate-spin" : ""} /> Sync now
+          {(anyConnected || bs?.state === "error" || bs?.state === "needs_reauth") && (
+            <button type="button" className="btn btn-primary" disabled={busy !== null || syncing || mode === "offline"} onClick={() => void sync()}>
+              <RefreshCw size={14} className={syncing ? "animate-spin" : ""} /> {syncing ? "Syncing…" : "Sync all"}
             </button>
           )}
-          {conn && conn.state !== "disconnected" && (
-            <button type="button" className="btn btn-ghost text-pencil" disabled={busy !== null} onClick={() => void run("disconnect")}>
-              <Unplug size={15} /> Disconnect
+          {bs?.state === "needs_reauth" && (
+            <button type="button" className="btn btn-secondary" disabled={busy !== null || mode === "offline"} onClick={() => void connect()}>
+              <LogIn size={14} /> Sign in again
+            </button>
+          )}
+          {bs && bs.state !== "disconnected" && (
+            <button type="button" className="btn btn-ghost ml-auto" disabled={busy !== null || syncing} onClick={() => void disconnect()}>
+              <Unplug size={14} /> Disconnect
             </button>
           )}
         </div>
-        {mode === "offline" && (
-          <p className="text-xs text-pencil">Connecting needs the Hayzen desktop app. This window is an offline preview.</p>
-        )}
+        {mode === "offline" && <p className="text-[0.72rem] text-fg-subtle">Connecting needs the Hayzen desktop app. This window is an offline preview.</p>}
+
+        <div className="flex gap-2.5 border-t border-line pt-3.5 text-[0.75rem] text-fg-subtle">
+          <GitPullRequest size={14} className="mt-0.5 flex-none" />
+          <p>
+            <span className="font-medium text-fg-muted">Don't see your university?</span> Hayzen is open source. Each school is a small manifest (Brightspace origin, SIS SSO entry, audit URLs) in{" "}
+            <code className="rounded bg-surface-2 px-1 font-mono text-[0.7rem]">packages/core/src/universities.ts</code>. Add yours and open a pull request — every student at your school benefits.
+          </p>
+        </div>
       </div>
     </Sheet>
   );

@@ -29,9 +29,9 @@ export function urgencyLabel(urgency: UrgencyLevel, daysUntil: number | null): {
 }
 
 export const TONE_CLASS: Readonly<Record<UrgencyTone, string>> = {
-  brick: "bg-brick-soft text-brick",
-  amber: "bg-amber-soft text-amber",
-  quiet: "bg-oat text-pencil",
+  brick: "bg-bad-soft text-bad",
+  amber: "bg-warn-soft text-warn",
+  quiet: "bg-surface-2 text-fg-muted",
 };
 
 // ── Numbers ──────────────────────────────────────────────────────────────────
@@ -108,4 +108,44 @@ export function makeDueAt(date: IsoDate, time: string | null, tz = DEFAULT_TIMEZ
 
 export function cx(...parts: ReadonlyArray<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
+}
+
+// ── Calendar helpers ─────────────────────────────────────────────────────────
+export const MEETING_KIND_SHORT: Readonly<Record<ClassMeeting["kind"], string>> = {
+  Lecture: "LEC",
+  Lab: "LAB",
+  Tutorial: "TUT",
+  Seminar: "SEM",
+  OfficeHours: "OH",
+};
+
+/** Whole calendar days from `from` to `to` (both YYYY-MM-DD). */
+export function daysBetween(from: IsoDate, to: IsoDate): number {
+  return Math.round((noonUtc(to).getTime() - noonUtc(from).getTime()) / 86_400_000);
+}
+
+export function countdownLabel(days: number): string {
+  if (days < 0) return days === -1 ? "Yesterday" : `${-days} days ago`;
+  if (days === 0) return "Today";
+  if (days === 1) return "Tomorrow";
+  if (days < 14) return `In ${days} days`;
+  const weeks = Math.round(days / 7);
+  return `In ${weeks} weeks`;
+}
+
+export function durationLabel(minutes: number | undefined): string | null {
+  if (!minutes || minutes <= 0) return null;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+export function initials(text: string): string {
+  return text
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? "")
+    .join("");
 }

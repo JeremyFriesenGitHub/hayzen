@@ -1,4 +1,4 @@
-import type { Assessment, ClassMeeting, Course, IsoDate } from "@hayzen/contracts";
+import type { Assessment, ClassMeeting, Course, ExamEvent, IsoDate } from "@hayzen/contracts";
 import {
   addCalendarDays,
   classifyUrgency,
@@ -10,16 +10,18 @@ import {
   getLocalParts,
 } from "@hayzen/core";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, MapPin, Timer } from "lucide-react";
 import { useMemo, useState } from "react";
-import { CourseTag, EmptyNote, PageHeader, UrgencyTag } from "~/components/bits";
-import { COURSE_COLOR, cx, formatDay, meetingOccursOn, WEEK_ORDER, weekdayOf } from "~/lib/format";
+import { CourseTag, EmptyNote, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
+import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, meetingOccursOn, WEEK_ORDER, weekdayOf } from "~/lib/format";
+import { examCourse } from "~/lib/schedule";
 import { useHayzen, useNow, useSemester } from "~/state/store";
 
 interface DayPlan {
   readonly date: IsoDate;
   readonly meetings: ReadonlyArray<ClassMeeting>;
   readonly due: ReadonlyArray<Assessment>;
+  readonly exams: ReadonlyArray<ExamEvent>;
 }
 
 function usePlanner(start: IsoDate, days: number): DayPlan[] {
@@ -37,10 +39,9 @@ function usePlanner(start: IsoDate, days: number): DayPlan[] {
       const date = addCalendarDays(start, i);
       return {
         date,
-        meetings: semester.meetings
-          .filter((m) => meetingOccursOn(m, date))
-          .sort((a, b) => clockToMinutes(a.startTime) - clockToMinutes(b.startTime)),
+        meetings: semester.meetings.filter((m) => meetingOccursOn(m, date)).sort((a, b) => clockToMinutes(a.startTime) - clockToMinutes(b.startTime)),
         due: (dueByDate.get(date) ?? []).sort((a, b) => dueSortKeyMs(a.due) - dueSortKeyMs(b.due)),
+        exams: (semester.exams ?? []).filter((e) => e.date === date),
       };
     });
   }, [semester, start, days]);
@@ -50,115 +51,85 @@ function isDone(a: Assessment): boolean {
   return a.state === "submitted" || a.state === "graded" || a.score !== null;
 }
 
-function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly today: IsoDate; readonly courses: ReadonlyMap<string, Course> }) {
-  const plan = usePlanner(start, 14);
-  const now = useNow();
-  const busy = plan.filter((d) => d.meetings.length > 0 || d.due.length > 0);
-  if (busy.length === 0) return <EmptyNote>Nothing scheduled in these two weeks.</EmptyNote>;
-  return (
-    <ol className="space-y-6">
-      {busy.map((day) => (
-        <li key={day.date} className="grid gap-x-6 gap-y-2 sm:grid-cols-[8.5rem_minmax(0,1fr)]">
-          <div className="sm:pt-2">
-            <div className={cx("font-title text-[1.3rem] leading-none", day.date === today && "text-hl-ink")}>
-              {day.date === today ? "Today" : formatDay(day.date, { weekday: "long" })}
-            </div>
-            <div className="nums mt-0.5 text-xs text-pencil">{formatDay(day.date, { month: "short", day: "numeric" })}</div>
-          </div>
-          <ul className="sheet ruled px-4">
-            {day.due.map((a) => {
-              const u = classifyUrgency(a, now);
-              return (
-                <li key={a.id} className={cx("flex items-center gap-3 py-2.5", isDone(a) && "opacity-55")}>
-                  <span className="nums w-[4.6rem] flex-none text-[0.82rem] font-semibold">
-                    {a.due && !a.due.dateOnly ? formatDueLabel(a.due, now, a.due.tz).split(" · ")[1] : "Due"}
-                  </span>
-                  <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="min-w-0 flex-1 truncate font-medium hover:underline">
-                    {a.title}
-                  </Link>
-                  <CourseTag course={courses.get(a.courseId)} />
-                  {isDone(a) ? <span className="chip bg-ok-soft text-ok">Done</span> : <UrgencyTag urgency={u.urgency} daysUntil={u.daysUntil} />}
-                </li>
-              );
-            })}
-            {day.meetings.map((m) => (
-              <li key={m.id} className="flex items-center gap-3 py-2.5 text-[0.88rem]">
-                <span className="nums w-[4.6rem] flex-none text-[0.82rem] text-pencil">{formatClock12h(m.startTime)}</span>
-                <span className="min-w-0 flex-1 truncate text-ink-soft">
-                  {m.kind}
-                  {m.location && <span className="text-pencil"> · {m.location}</span>}
-                </span>
-                <CourseTag course={courses.get(m.courseId)} />
-              </li>
-            ))}
-          </ul>
-        </li>
-      ))}
-    </ol>
-  );
+// ── Weekly timetable ─────────────────────────────────────────────────────────
+const HOUR_PX = 44;
+const DAY_START = 8;
+const DAY_END = 21;
+
+function hourLabel(h: number): string {
+  return `${String(h).padStart(2, "0")}:00`;
 }
 
-const HOUR_PX = 46;
-
-function WeekGrid({ start, today, courses }: { readonly start: IsoDate; readonly today: IsoDate; readonly courses: ReadonlyMap<string, Course> }) {
+function Timetable({ start, today, courses }: { readonly start: IsoDate; readonly today: IsoDate; readonly courses: ReadonlyMap<string, Course> }) {
   const plan = usePlanner(start, 7);
   const now = useNow();
+  const semester = useSemester();
   const { settings } = useHayzen();
   const local = getLocalParts(now, settings?.timezone ?? "America/Toronto");
-  const allMeetings = plan.flatMap((d) => d.meetings);
-  const firstHour = Math.min(8, ...allMeetings.map((m) => Math.floor(clockToMinutes(m.startTime) / 60)));
-  const lastHour = Math.max(18, ...allMeetings.map((m) => Math.ceil(clockToMinutes(m.endTime) / 60)));
+  const blocks = plan.flatMap((d) => [...d.meetings.map((m) => [m.startTime, m.endTime] as const), ...d.exams.map((e) => [e.startTime, e.endTime] as const)]);
+  const firstHour = Math.min(DAY_START, ...blocks.map(([s]) => Math.floor(clockToMinutes(s) / 60)));
+  const lastHour = Math.max(DAY_END, ...blocks.map(([, e]) => Math.ceil(clockToMinutes(e) / 60)));
   const hours = Array.from({ length: lastHour - firstHour }, (_, i) => firstHour + i);
-  const hasWeekend = plan.slice(5).some((d) => d.meetings.length > 0 || d.due.length > 0);
+  const hasWeekend = plan.slice(5).some((d) => d.meetings.length > 0 || d.exams.length > 0);
   const days = hasWeekend ? plan : plan.slice(0, 5);
+  const anyDue = days.some((d) => d.due.length > 0);
 
   return (
-    <div className="sheet overflow-x-auto">
-      <div className="min-w-[640px]" style={{ display: "grid", gridTemplateColumns: `3.4rem repeat(${days.length}, minmax(0, 1fr))` }}>
-        {/* Header */}
-        <div className="border-b border-rule" />
+    <div className="card overflow-x-auto">
+      <div className="min-w-[680px]" style={{ display: "grid", gridTemplateColumns: `3.25rem repeat(${days.length}, minmax(0, 1fr))` }}>
+        <div className="border-b border-line" />
         {days.map((d) => (
-          <div key={d.date} className={cx("border-b border-l border-rule px-2 py-2", d.date === today && "bg-hl/40")}>
-            <div className={cx("text-[0.8rem] font-semibold", d.date === today ? "text-hl-ink" : "text-ink-soft")}>{weekdayOf(d.date)}</div>
-            <div className="nums font-title text-[1.35rem] leading-none">{Number(d.date.slice(8))}</div>
+          <div key={d.date} className={cx("flex items-baseline gap-1.5 border-b border-l border-line px-2.5 py-2", d.date === today && "bg-accent-soft")}>
+            <span className={cx("text-[0.72rem] font-medium uppercase tracking-wide", d.date === today ? "text-accent-ink" : "text-fg-subtle")}>{weekdayOf(d.date)}</span>
+            <span className={cx("nums text-[0.95rem] font-semibold", d.date === today && "text-accent-ink")}>{Number(d.date.slice(8))}</span>
           </div>
         ))}
-        {/* Due strip */}
-        <div className="eyebrow border-b border-rule px-1.5 py-2 text-[0.6rem]">Due</div>
-        {days.map((d) => (
-          <div key={d.date} className="min-h-9 space-y-1 border-b border-l border-rule p-1">
-            {d.due.map((a) => {
-              const course = courses.get(a.courseId);
-              const u = classifyUrgency(a, now);
-              return (
-                <Link
-                  key={a.id}
-                  to="/courses/$courseId"
-                  params={{ courseId: a.courseId }}
-                  title={`${course?.code ?? ""} ${a.title} · ${formatDueLabel(a.due, now, a.due?.tz)}`}
-                  className={cx(
-                    "block truncate rounded-md border-l-[3px] px-1.5 py-0.5 text-[0.72rem] font-medium leading-tight",
-                    isDone(a) ? "border-rule-strong bg-oat text-pencil line-through" : (u.urgency === "overdue" || u.urgency === "due_today") ? "border-brick bg-brick-soft text-brick" : u.urgency === "due_soon" ? "border-amber bg-amber-soft text-amber" : "border-pencil bg-canvas text-ink-soft",
-                  )}
-                >
-                  <span className="font-bold">{course?.code}</span> {a.title}
-                </Link>
-              );
-            })}
-          </div>
-        ))}
-        {/* Time gutter */}
+
+        {anyDue && (
+          <>
+            <div className="eyebrow border-b border-line px-1.5 py-1.5 text-[0.58rem]">Due</div>
+            {days.map((d) => (
+              <div key={d.date} className="min-h-8 space-y-1 border-b border-l border-line p-1">
+                {d.due.map((a) => {
+                  const course = courses.get(a.courseId);
+                  const u = classifyUrgency(a, now);
+                  return (
+                    <Link
+                      key={a.id}
+                      to="/courses/$courseId"
+                      params={{ courseId: a.courseId }}
+                      title={`${course?.code ?? ""} ${a.title} · ${formatDueLabel(a.due, now, a.due?.tz)}`}
+                      className={cx(
+                        "block truncate rounded border-l-2 px-1.5 py-0.5 text-[0.68rem] leading-tight",
+                        isDone(a)
+                          ? "border-fg-subtle bg-surface-2 text-fg-subtle line-through"
+                          : u.urgency === "overdue" || u.urgency === "due_today"
+                            ? "border-bad bg-bad-soft text-bad"
+                            : u.urgency === "due_soon"
+                              ? "border-warn bg-warn-soft text-warn"
+                              : "border-line-strong bg-surface-2 text-fg-muted",
+                      )}
+                    >
+                      <span className="font-mono font-semibold">{course?.code}</span> {a.title}
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+          </>
+        )}
+
         <div className="relative" style={{ height: hours.length * HOUR_PX }}>
           {hours.map((h, i) => (
-            <span key={h} className="nums absolute right-1.5 -translate-y-1/2 text-[0.66rem] text-pencil" style={{ top: i * HOUR_PX }}>
-              {i === 0 ? "" : `${h % 12 === 0 ? 12 : h % 12}${h < 12 ? "a" : "p"}`}
+            <span key={h} className="nums absolute right-1.5 -translate-y-1/2 font-mono text-[0.6rem] text-fg-subtle" style={{ top: i * HOUR_PX }}>
+              {i === 0 ? "" : hourLabel(h)}
             </span>
           ))}
         </div>
         {days.map((d) => (
-          <div key={d.date} className="relative border-l border-rule" style={{ height: hours.length * HOUR_PX }}>
+          <div key={d.date} className={cx("relative border-l border-line", d.date === today && "bg-accent-soft/40")} style={{ height: hours.length * HOUR_PX }}>
             {hours.map((h, i) => (
-              <div key={h} className="absolute inset-x-0 border-t border-dashed border-rule/80" style={{ top: i * HOUR_PX }} />
+              <div key={h} className="absolute inset-x-0 border-t border-line" style={{ top: i * HOUR_PX }} />
             ))}
             {d.meetings.map((m) => {
               const course = courses.get(m.courseId);
@@ -168,27 +139,191 @@ function WeekGrid({ start, today, courses }: { readonly start: IsoDate; readonly
               return (
                 <div
                   key={m.id}
-                  className={cx("absolute inset-x-1 overflow-hidden rounded-md border-l-[3px] px-1.5 py-1 text-[0.72rem] leading-tight", color ? `${color.soft} ${color.text}` : "bg-oat")}
+                  className={cx(
+                    "absolute inset-x-1 overflow-hidden rounded-md border-l-[3px] px-1.5 py-1 text-[0.68rem] leading-tight",
+                    color ? `${color.soft} ${color.text}` : "bg-surface-2 text-fg-muted",
+                  )}
                   style={{ top: top + 1, height, borderLeftColor: "currentColor" }}
-                  title={`${course?.code ?? ""} ${m.kind} ${formatClock12h(m.startTime)}–${formatClock12h(m.endTime)}${m.location ? ` · ${m.location}` : ""}`}
+                  title={`${course?.code ?? m.courseCode ?? ""} ${m.kind} ${formatClock12h(m.startTime)}–${formatClock12h(m.endTime)}${m.location ? ` · ${m.location}` : ""}${m.instructor ? ` · ${m.instructor}` : ""}`}
                 >
-                  <div className="font-bold">{course?.code}</div>
-                  <div className="truncate text-ink-soft">
-                    {m.kind !== "Lecture" ? m.kind : ""}
-                    {m.location ? `${m.kind !== "Lecture" ? " · " : ""}${m.location}` : ""}
+                  <div className="flex items-center gap-1">
+                    <span className="truncate font-mono font-bold">{course?.code ?? m.courseCode}</span>
+                    <span className="flex-none rounded bg-black/10 px-1 font-mono text-[0.56rem] font-semibold dark:bg-white/10">{MEETING_KIND_SHORT[m.kind]}</span>
                   </div>
+                  {height > 34 && m.location && <div className="mt-0.5 truncate text-fg">{m.location}</div>}
+                  {height > 52 && m.instructor && <div className="truncate text-fg-muted">{m.instructor}</div>}
+                </div>
+              );
+            })}
+            {d.exams.map((e) => {
+              const top = ((clockToMinutes(e.startTime) - firstHour * 60) / 60) * HOUR_PX;
+              const height = Math.max(26, ((clockToMinutes(e.endTime) - clockToMinutes(e.startTime)) / 60) * HOUR_PX - 2);
+              return (
+                <div
+                  key={e.id}
+                  className="absolute inset-x-1 z-[5] overflow-hidden rounded-md border border-warn/50 bg-warn-soft px-1.5 py-1 text-[0.68rem] leading-tight text-warn [background-image:repeating-linear-gradient(135deg,transparent_0_6px,color-mix(in_srgb,var(--warn)_10%,transparent)_6px_12px)]"
+                  style={{ top: top + 1, height }}
+                  title={`${e.courseCode} ${e.examType} exam ${formatClock12h(e.startTime)}–${formatClock12h(e.endTime)}${e.location ? ` · ${e.location}` : ""}${e.rows ? ` · Rows ${e.rows}` : ""}`}
+                >
+                  <div className="flex items-center gap-1">
+                    <span className="truncate font-mono font-bold">{e.courseCode}</span>
+                    <span className="flex-none rounded bg-warn px-1 text-[0.56rem] font-bold text-bg">EXAM</span>
+                  </div>
+                  {height > 34 && <div className="mt-0.5 truncate text-fg">{e.delivery === "online" ? "Online" : (e.location ?? "Room TBA")}</div>}
+                  {height > 52 && e.rows && <div className="truncate text-fg-muted">Rows {e.rows}</div>}
                 </div>
               );
             })}
             {d.date === today && local.minutesOfDay >= firstHour * 60 && local.minutesOfDay <= lastHour * 60 && (
-              <div className="absolute inset-x-0 z-10 h-0.5 bg-brick" style={{ top: ((local.minutesOfDay - firstHour * 60) / 60) * HOUR_PX }} aria-label="Now">
-                <span className="absolute -left-1 -top-[3px] size-2 rounded-full bg-brick" />
+              <div className="absolute inset-x-0 z-10 h-px bg-bad" style={{ top: ((local.minutesOfDay - firstHour * 60) / 60) * HOUR_PX }} aria-label="Now">
+                <span className="absolute -left-1 -top-[3px] size-[7px] rounded-full bg-bad" />
               </div>
             )}
           </div>
         ))}
       </div>
+      {semester.meetings.length === 0 && (
+        <p className="border-t border-line px-4 py-3 text-[0.75rem] text-fg-subtle">No class meetings yet. Your SIS timetable fills this grid after you connect and sync.</p>
+      )}
     </div>
+  );
+}
+
+// ── Agenda ───────────────────────────────────────────────────────────────────
+function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly today: IsoDate; readonly courses: ReadonlyMap<string, Course> }) {
+  const plan = usePlanner(start, 14);
+  const now = useNow();
+  const busy = plan.filter((d) => d.meetings.length > 0 || d.due.length > 0 || d.exams.length > 0);
+  if (busy.length === 0) return <EmptyNote>Nothing scheduled in these two weeks.</EmptyNote>;
+  return (
+    <ol className="space-y-4">
+      {busy.map((day) => (
+        <li key={day.date} className="grid gap-x-5 gap-y-1.5 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
+          <div className="sm:pt-2">
+            <div className={cx("text-[0.8125rem] font-semibold", day.date === today && "text-accent-ink")}>{day.date === today ? "Today" : formatDay(day.date, { weekday: "long" })}</div>
+            <div className="nums text-[0.7rem] text-fg-subtle">{formatDay(day.date, { month: "short", day: "numeric" })}</div>
+          </div>
+          <ul className="card divided overflow-hidden">
+            {day.exams.map((e) => (
+              <li key={e.id} className="flex items-center gap-3 bg-warn-soft/60 px-3.5 py-2">
+                <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-semibold text-warn">{formatClock12h(e.startTime)}</span>
+                <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium">
+                  {e.examType} exam <span className="text-fg-subtle">· {e.delivery === "online" ? "Online" : (e.location ?? "Room TBA")}{e.rows ? ` · Rows ${e.rows}` : ""}</span>
+                </span>
+                <CourseTag course={undefined} code={e.courseCode} />
+              </li>
+            ))}
+            {day.due.map((a) => {
+              const u = classifyUrgency(a, now);
+              return (
+                <li key={a.id} className={cx("flex items-center gap-3 px-3.5 py-2", isDone(a) && "opacity-50")}>
+                  <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-medium">
+                    {a.due && !a.due.dateOnly ? formatDueLabel(a.due, now, a.due.tz).split(" · ")[1] : "Due"}
+                  </span>
+                  <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium hover:text-accent-ink">
+                    {a.title}
+                  </Link>
+                  <CourseTag course={courses.get(a.courseId)} />
+                  {isDone(a) ? <span className="chip bg-ok-soft text-ok">Done</span> : <UrgencyTag urgency={u.urgency} daysUntil={u.daysUntil} />}
+                </li>
+              );
+            })}
+            {day.meetings.map((m) => (
+              <li key={m.id} className="flex items-center gap-3 px-3.5 py-2 text-[0.8125rem]">
+                <span className="nums w-[4.4rem] flex-none text-[0.75rem] text-fg-subtle">{formatClock12h(m.startTime)}</span>
+                <span className="min-w-0 flex-1 truncate text-fg-muted">
+                  <span className="font-mono text-[0.68rem]">{MEETING_KIND_SHORT[m.kind]}</span>
+                  {m.location && <span className="text-fg-subtle"> · {m.location}</span>}
+                </span>
+                <CourseTag course={courses.get(m.courseId)} code={m.courseCode} />
+              </li>
+            ))}
+          </ul>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+// ── Official exam schedule ───────────────────────────────────────────────────
+function ExamSchedule({ today }: { readonly today: IsoDate }) {
+  const semester = useSemester();
+  const exams = useMemo(
+    () => [...(semester.exams ?? [])].sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime)),
+    [semester.exams],
+  );
+  return (
+    <Section title="Official exam schedule" icon={<Timer size={13} />} aside={exams.length > 0 ? <span className="nums">{exams.length} exam{exams.length === 1 ? "" : "s"}</span> : undefined}>
+      {exams.length === 0 ? (
+        <EmptyNote>Your official exam schedule appears here once it's published in your SIS and synced.</EmptyNote>
+      ) : (
+        <div className="card overflow-x-auto">
+          <table className="w-full min-w-[760px] border-collapse text-[0.78rem]">
+            <thead>
+              <tr className="border-b border-line text-left">
+                {["Course", "Date", "Time", "Duration", "Location", "Rows", "Mode", ""].map((h) => (
+                  <th key={h} className="eyebrow whitespace-nowrap px-3 py-2 text-[0.6rem] font-semibold first:pl-4">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {exams.map((e) => {
+                const days = daysBetween(today, e.date);
+                const past = days < 0;
+                const course = examCourse(semester, e);
+                return (
+                  <tr key={e.id} className={cx("border-b border-line last:border-b-0 hover:bg-hover", past && "opacity-45")}>
+                    <td className="py-2 pl-4 pr-3">
+                      <div className="flex items-center gap-2">
+                        <CourseTag course={course} code={e.courseCode} />
+                        <span className="text-[0.68rem] text-fg-subtle">
+                          {e.examType}
+                          {e.section ? ` · ${e.section}` : ""}
+                          {e.alternate ? " · Alternate" : ""}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 max-w-[16rem] truncate text-[0.72rem] text-fg-muted">{e.title}</div>
+                    </td>
+                    <td className="nums whitespace-nowrap px-3 py-2 font-medium">{formatDay(e.date, { weekday: "short", month: "short", day: "numeric" })}</td>
+                    <td className="nums whitespace-nowrap px-3 py-2 text-fg-muted">
+                      {formatClock12h(e.startTime)}–{formatClock12h(e.endTime)}
+                    </td>
+                    <td className="nums whitespace-nowrap px-3 py-2 text-fg-muted">{durationLabel(e.durationMinutes) ?? "—"}</td>
+                    <td className="px-3 py-2">
+                      {e.location ? (
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          <MapPin size={11} className="text-fg-subtle" /> {e.location}
+                        </span>
+                      ) : (
+                        <span className="text-fg-subtle">TBA</span>
+                      )}
+                    </td>
+                    <td className="nums whitespace-nowrap px-3 py-2 font-mono text-fg-muted">{e.rows ?? "—"}</td>
+                    <td className="px-3 py-2">
+                      {e.delivery === "online" ? (
+                        <span className="chip bg-info-soft text-info">Online</span>
+                      ) : e.delivery === "tba" ? (
+                        <span className="chip bg-surface-2 text-fg-muted">TBA</span>
+                      ) : (
+                        <span className="chip bg-surface-2 text-fg-muted">In person</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {e.sourceIds[0] && <SourceChip sourceId={e.sourceIds[0]} label="Source" />}
+                        {!past && <span className={cx("chip", days <= 7 ? "bg-warn-soft text-warn" : "bg-surface-2 text-fg-muted")}>{countdownLabel(days)}</span>}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
   );
 }
 
@@ -198,16 +333,16 @@ export default function CalendarPage() {
   const { settings } = useHayzen();
   const search = useSearch({ from: "/calendar" });
   const navigate = useNavigate({ from: "/calendar" });
-  const view = search.view ?? "agenda";
+  const view = search.view ?? "week";
   const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
   const monday = addCalendarDays(today, -WEEK_ORDER.indexOf(weekdayOf(today)));
   const [offset, setOffset] = useState(0);
   const step = view === "week" ? 7 : 14;
   const start = view === "week" ? addCalendarDays(monday, offset * 7) : addCalendarDays(today, offset * 14);
-  const end = addCalendarDays(start, step - 1);
+  const end = addCalendarDays(start, view === "week" ? 4 : step - 1);
   const courses = useMemo(() => new Map<string, Course>(semester.courses.map((c) => [c.id, c])), [semester.courses]);
 
-  const setView = (v: "agenda" | "week") => {
+  const setView = (v: "week" | "agenda") => {
     setOffset(0);
     void navigate({ search: { view: v } });
   };
@@ -215,7 +350,7 @@ export default function CalendarPage() {
   return (
     <div className="enter">
       <PageHeader
-        title="Calendar"
+        title="Schedule & Exams"
         note={
           <span className="nums">
             {formatDay(start, { month: "short", day: "numeric" })} – {formatDay(end, { month: "short", day: "numeric", year: "numeric" })}
@@ -223,41 +358,43 @@ export default function CalendarPage() {
         }
         actions={
           <>
-            <div role="tablist" aria-label="Calendar view" className="flex rounded-[10px] border border-rule-strong bg-paper p-0.5">
-              {(["agenda", "week"] as const).map((v) => (
+            <div role="tablist" aria-label="Schedule view" className="flex rounded-md border border-line bg-surface p-0.5">
+              {(
+                [
+                  ["week", "Timetable"],
+                  ["agenda", "Agenda"],
+                ] as const
+              ).map(([v, label]) => (
                 <button
                   key={v}
                   role="tab"
                   type="button"
                   aria-selected={view === v}
                   onClick={() => setView(v)}
-                  className={cx("rounded-lg px-3 py-1 text-sm font-semibold capitalize transition-colors", view === v ? "bg-hl text-hl-ink" : "text-pencil hover:text-ink")}
+                  className={cx("rounded px-2.5 py-1 text-[0.75rem] font-medium transition-colors", view === v ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg")}
                 >
-                  {v}
+                  {label}
                 </button>
               ))}
             </div>
-            <div className="flex items-center">
-              <button type="button" className="btn btn-ghost btn-sm px-1.5" aria-label="Earlier" onClick={() => setOffset((o) => o - 1)}>
-                <ChevronLeft size={17} />
+            <div className="flex items-center rounded-md border border-line bg-surface p-0.5">
+              <button type="button" className="btn btn-ghost btn-icon size-6" aria-label="Earlier" onClick={() => setOffset((o) => o - 1)}>
+                <ChevronLeft size={14} />
               </button>
-              <button type="button" className="btn btn-ghost btn-sm" disabled={offset === 0} onClick={() => setOffset(0)}>
-                {view === "week" ? "This week" : "Today"}
+              <button type="button" className="btn btn-ghost btn-sm h-6" disabled={offset === 0} onClick={() => setOffset(0)}>
+                <CalendarDays size={12} /> {view === "week" ? "This week" : "Today"}
               </button>
-              <button type="button" className="btn btn-ghost btn-sm px-1.5" aria-label="Later" onClick={() => setOffset((o) => o + 1)}>
-                <ChevronRight size={17} />
+              <button type="button" className="btn btn-ghost btn-icon size-6" aria-label="Later" onClick={() => setOffset((o) => o + 1)}>
+                <ChevronRight size={14} />
               </button>
             </div>
           </>
         }
       />
-      {semester.courses.length === 0 ? (
-        <EmptyNote>Classes and due dates appear here after your first Brightspace sync.</EmptyNote>
-      ) : view === "week" ? (
-        <WeekGrid start={start} today={today} courses={courses} />
-      ) : (
-        <Agenda start={start} today={today} courses={courses} />
-      )}
+      <Section title={view === "week" ? "Weekly timetable" : "Next two weeks"}>
+        {view === "week" ? <Timetable start={start} today={today} courses={courses} /> : <Agenda start={start} today={today} courses={courses} />}
+      </Section>
+      <ExamSchedule today={today} />
     </div>
   );
 }
