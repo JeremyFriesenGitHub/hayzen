@@ -20,6 +20,7 @@ import {
   SunMoon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Kbd, KbdGroup } from "~/components/ui/kbd";
 import { cx, relativeTime } from "~/lib/format";
 import { useHayzen, useNow, useUi } from "~/state/store";
 
@@ -41,7 +42,6 @@ function score(cmd: Command, q: string): number {
   const needle = q.toLowerCase().trim();
   if (hay.startsWith(needle)) return 3;
   if (cmd.label.toLowerCase().includes(needle)) return 2;
-  // every word must appear somewhere
   return needle.split(/\s+/).every((w) => hay.includes(w)) ? 1 : 0;
 }
 
@@ -79,6 +79,8 @@ export function CommandPalette() {
     }
   }, [paletteOpen]);
 
+  const anyConnected = Boolean(semester?.connections.some((c) => c.state === "connected"));
+
   const commands = useMemo<Command[]>(() => {
     const close = () => setPaletteOpen(false);
     const go = (fn: () => void) => () => {
@@ -86,36 +88,80 @@ export function CommandPalette() {
       fn();
     };
     const list: Command[] = [
-      { id: "new-chat", group: "Actions", label: "New chat", icon: <SquarePen size={15} />, keywords: "thread conversation ask", run: go(() => { requestNewChat(); void navigate({ to: "/", search: {} }); }) },
       {
-        id: "sync",
+        id: "new-chat",
         group: "Actions",
-        label: "Sync all platforms",
-        hint: mode === "offline" ? "Desktop app only" : "Brightspace · SIS · Audit",
-        icon: <RefreshCw size={15} />,
-        keywords: "refresh brightspace banner university",
-        run: go(() => void syncAll().catch(() => undefined)),
+        label: "New chat",
+        icon: <SquarePen className="size-4" />,
+        keywords: "thread conversation ask",
+        run: go(() => {
+          requestNewChat();
+          void navigate({ to: "/", search: {} });
+        }),
       },
-      { id: "connect", group: "Actions", label: "Manage university connection", icon: <Plug size={15} />, keywords: "sso sign in brightspace sis audit", run: go(() => setConnectOpen(true)) },
-      { id: "add-task", group: "Actions", label: "Add task", icon: <ListChecks size={15} />, keywords: "todo new", run: go(() => setAddDialog("task")) },
-      ...((semester?.courses.length ?? 0) > 0
-        ? [{ id: "add-assessment", group: "Actions" as const, label: "Add assessment", icon: <BookOpen size={15} />, keywords: "assignment exam quiz new", run: go(() => setAddDialog("assessment")) }]
+      ...(mode === "live" && anyConnected
+        ? [
+            {
+              id: "sync",
+              group: "Actions" as const,
+              label: "Sync all platforms",
+              hint: "Brightspace · SIS · Audit",
+              icon: <RefreshCw className="size-4" />,
+              keywords: "refresh brightspace banner university",
+              run: go(() => void syncAll().catch(() => undefined)),
+            },
+          ]
         : []),
-      { id: "toggle-sidebar", group: "Actions", label: "Toggle sidebar", hint: "Ctrl B", icon: <PanelLeft size={15} />, run: go(toggleSidebar) },
-      { id: "nav-assistant", group: "Go to", label: "Assistant", icon: <MessageSquare size={15} />, keywords: "ai chat home", run: go(() => void navigate({ to: "/", search: {} })) },
-      { id: "nav-today", group: "Go to", label: "Today", icon: <Sun size={15} />, keywords: "due next class", run: go(() => void navigate({ to: "/today" })) },
-      { id: "nav-calendar", group: "Go to", label: "Schedule & Exams", icon: <CalendarClock size={15} />, keywords: "calendar timetable exam week", run: go(() => void navigate({ to: "/calendar" })) },
-      { id: "nav-courses", group: "Go to", label: "Courses & Grades", icon: <BookOpen size={15} />, keywords: "grades simulator", run: go(() => void navigate({ to: "/courses" })) },
-      { id: "nav-degree", group: "Go to", label: "Degree & Transcript", icon: <GraduationCap size={15} />, keywords: "cgpa gpa audit transcript program", run: go(() => void navigate({ to: "/degree" })) },
-      { id: "nav-inbox", group: "Go to", label: "Inbox", icon: <Inbox size={15} />, keywords: "changes approve review", run: go(() => void navigate({ to: "/inbox", search: {} })) },
-      { id: "nav-settings", group: "Go to", label: "Settings", icon: <Settings size={15} />, keywords: "providers ai mcp data", run: go(() => void navigate({ to: "/settings" })) },
+      {
+        id: "connect",
+        group: "Actions",
+        label: "Manage university connection",
+        icon: <Plug className="size-4" />,
+        keywords: "sso sign in brightspace sis audit",
+        run: go(() => setConnectOpen(true)),
+      },
+      {
+        id: "add-task",
+        group: "Actions",
+        label: "Add task",
+        icon: <ListChecks className="size-4" />,
+        keywords: "todo new",
+        run: go(() => setAddDialog("task")),
+      },
+      ...((semester?.courses.length ?? 0) > 0
+        ? [
+            {
+              id: "add-assessment",
+              group: "Actions" as const,
+              label: "Add assessment",
+              icon: <BookOpen className="size-4" />,
+              keywords: "assignment exam quiz new",
+              run: go(() => setAddDialog("assessment")),
+            },
+          ]
+        : []),
+      {
+        id: "toggle-sidebar",
+        group: "Actions",
+        label: "Toggle sidebar",
+        hint: "Ctrl B",
+        icon: <PanelLeft className="size-4" />,
+        run: go(toggleSidebar),
+      },
+      { id: "nav-assistant", group: "Go to", label: "Assistant", icon: <MessageSquare className="size-4" />, keywords: "ai chat home", run: go(() => void navigate({ to: "/", search: {} })) },
+      { id: "nav-today", group: "Go to", label: "Today", icon: <Sun className="size-4" />, keywords: "due next class", run: go(() => void navigate({ to: "/today" })) },
+      { id: "nav-calendar", group: "Go to", label: "Schedule & Exams", icon: <CalendarClock className="size-4" />, keywords: "calendar timetable exam week", run: go(() => void navigate({ to: "/calendar" })) },
+      { id: "nav-courses", group: "Go to", label: "Courses & Grades", icon: <BookOpen className="size-4" />, keywords: "grades simulator", run: go(() => void navigate({ to: "/courses" })) },
+      { id: "nav-degree", group: "Go to", label: "Degree & Transcript", icon: <GraduationCap className="size-4" />, keywords: "cgpa gpa audit transcript program", run: go(() => void navigate({ to: "/degree" })) },
+      { id: "nav-inbox", group: "Go to", label: "Inbox", icon: <Inbox className="size-4" />, keywords: "changes approve review", run: go(() => void navigate({ to: "/inbox", search: {} })) },
+      { id: "nav-settings", group: "Go to", label: "Settings", icon: <Settings className="size-4" />, keywords: "providers ai mcp data", run: go(() => void navigate({ to: "/settings" })) },
     ];
     for (const c of semester?.courses ?? []) {
       list.push({
         id: `course-${c.id}`,
         group: "Courses",
         label: `${c.code} · ${c.name}`,
-        icon: <BookOpen size={15} />,
+        icon: <BookOpen className="size-4" />,
         keywords: c.instructor ?? "",
         run: go(() => void navigate({ to: "/courses/$courseId", params: { courseId: c.id } })),
       });
@@ -126,19 +172,20 @@ export function CommandPalette() {
         group: "Threads",
         label: t.title || "Untitled thread",
         hint: relativeTime(t.updatedAt, now),
-        icon: <MessageSquare size={15} />,
+        icon: <MessageSquare className="size-4" />,
         run: go(() => void navigate({ to: "/", search: { thread: t.id } })),
       });
     }
     const theme = settings?.theme === "paper" ? "light" : settings?.theme;
-    const setTheme = (t: "dark" | "light" | "system") => go(() => void updateSettings({ theme: t }).catch(() => undefined));
+    const setTheme = (t: "dark" | "light" | "system") =>
+      go(() => void updateSettings({ theme: t }).catch(() => undefined));
     list.push(
-      { id: "theme-dark", group: "Appearance", label: "Dark theme", hint: theme === "dark" ? "Current" : undefined, icon: <Moon size={15} />, keywords: "appearance", run: setTheme("dark") },
-      { id: "theme-light", group: "Appearance", label: "Light theme", hint: theme === "light" ? "Current" : undefined, icon: <Sun size={15} />, keywords: "appearance", run: setTheme("light") },
-      { id: "theme-system", group: "Appearance", label: "System theme", hint: theme === "system" ? "Current" : undefined, icon: <SunMoon size={15} />, keywords: "appearance auto", run: setTheme("system") },
+      { id: "theme-dark", group: "Appearance", label: "Dark theme", hint: theme === "dark" ? "Current" : undefined, icon: <Moon className="size-4" />, keywords: "appearance", run: setTheme("dark") },
+      { id: "theme-light", group: "Appearance", label: "Light theme", hint: theme === "light" ? "Current" : undefined, icon: <Sun className="size-4" />, keywords: "appearance", run: setTheme("light") },
+      { id: "theme-system", group: "Appearance", label: "System theme", hint: theme === "system" ? "Current" : undefined, icon: <SunMoon className="size-4" />, keywords: "appearance auto", run: setTheme("system") },
     );
     return list;
-  }, [semester?.courses, threads, now, mode, settings?.theme, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, updateSettings]);
+  }, [semester?.courses, threads, now, mode, anyConnected, settings?.theme, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, updateSettings]);
 
   const results = useMemo(() => {
     const q = query.trim();
@@ -152,7 +199,7 @@ export function CommandPalette() {
         id: "ask",
         group: "Ask",
         label: `Ask Hayzen: “${q}”`,
-        icon: <Sparkles size={15} />,
+        icon: <Sparkles className="size-4" />,
         run: () => {
           setPaletteOpen(false);
           void navigate({ to: "/", search: { q, send: true } });
@@ -161,8 +208,9 @@ export function CommandPalette() {
     }
     let threadCount = 0;
     const limited = q ? scored.slice(0, 24) : scored.filter((x) => x.c.group !== "Threads" || threadCount++ < 6);
-    // Keep grouping stable for display.
-    const grouped = [...limited].sort((a, b) => GROUP_ORDER.indexOf(a.c.group) - GROUP_ORDER.indexOf(b.c.group) || (q ? b.s - a.s : 0));
+    const grouped = [...limited].sort(
+      (a, b) => GROUP_ORDER.indexOf(a.c.group) - GROUP_ORDER.indexOf(b.c.group) || (q ? b.s - a.s : 0),
+    );
     out.push(...grouped.map((x) => x.c));
     return out;
   }, [commands, query, navigate, setPaletteOpen]);
@@ -190,13 +238,13 @@ export function CommandPalette() {
   return (
     <Dialog.Root open={paletteOpen} onOpenChange={setPaletteOpen}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
         <Dialog.Popup
           aria-label="Command palette"
-          className="popup fixed left-1/2 top-[14vh] z-50 flex max-h-[min(560px,72vh)] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden"
+          className="fixed left-1/2 top-[14vh] z-50 flex max-h-[min(560px,72vh)] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-lg/20 outline-none"
         >
-          <div className="flex items-center gap-2.5 border-b border-line px-3.5">
-            <Search size={15} className="flex-none text-fg-subtle" />
+          <div className="flex items-center gap-2.5 border-b border-border/70 px-3.5">
+            <Search className="size-4 flex-none text-muted-foreground" />
             <input
               autoFocus
               value={query}
@@ -204,43 +252,61 @@ export function CommandPalette() {
               onKeyDown={onKeyDown}
               placeholder="Jump to a view, course or thread — or ask Hayzen…"
               aria-label="Search commands"
-              className="h-12 min-w-0 flex-1 bg-transparent text-[0.875rem] outline-none placeholder:text-fg-subtle focus-visible:outline-none"
+              className="h-12 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
             />
-            <kbd className="kbd">Esc</kbd>
+            <Kbd>Esc</Kbd>
           </div>
+
           <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="Commands">
-            {results.length === 0 && <p className="px-3 py-6 text-center text-[0.8125rem] text-fg-subtle">No matches.</p>}
+            {results.length === 0 && (
+              <p className="px-3 py-6 text-center text-sm text-muted-foreground">No matches.</p>
+            )}
             {results.map((cmd, i) => {
               const header = cmd.group !== lastGroup ? cmd.group : null;
               lastGroup = cmd.group;
+              const selected = i === index;
               return (
                 <div key={cmd.id}>
-                  {header && <div className="eyebrow px-2 pb-1 pt-2.5 text-[0.62rem]">{header}</div>}
+                  {header && (
+                    <div className="px-2.5 pb-1 pt-2.5 text-[0.65rem] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {header}
+                    </div>
+                  )}
                   <button
                     type="button"
                     role="option"
                     data-index={i}
-                    aria-selected={i === index}
+                    aria-selected={selected}
                     onMouseMove={() => setIndex(i)}
                     onClick={cmd.run}
-                    className={cx("menu-item w-full text-left", cmd.group === "Ask" && "text-brand-ink")}
+                    className={cx(
+                      "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors",
+                      selected ? "bg-accent text-accent-foreground" : "text-foreground/90",
+                      cmd.group === "Ask" && "text-primary",
+                    )}
                   >
-                    <span className={cx("flex-none", cmd.group === "Ask" ? "text-brand-ink" : "text-fg-subtle")}>{cmd.icon}</span>
+                    <span className={cx("flex-none", cmd.group === "Ask" ? "text-primary" : "text-muted-foreground")}>
+                      {cmd.icon}
+                    </span>
                     <span className="min-w-0 flex-1 truncate">{cmd.label}</span>
-                    {cmd.hint && <span className="nums flex-none text-[0.7rem] text-fg-subtle">{cmd.hint}</span>}
-                    {i === index && <CornerDownLeft size={13} className="flex-none text-fg-subtle" />}
+                    {cmd.hint && <span className="flex-none text-xs tabular-nums text-muted-foreground">{cmd.hint}</span>}
+                    {selected && <CornerDownLeft className="size-3.5 flex-none text-muted-foreground" />}
                   </button>
                 </div>
               );
             })}
           </div>
-          <div className="flex items-center gap-3 border-t border-line px-3.5 py-2 text-[0.68rem] text-fg-subtle">
+
+          <div className="flex items-center gap-3 border-t border-border/70 bg-muted/30 px-3.5 py-2 text-[0.7rem] text-muted-foreground">
             <span className="flex items-center gap-1">
-              <kbd className="kbd">↑</kbd>
-              <kbd className="kbd">↓</kbd> navigate
+              <KbdGroup>
+                <Kbd>↑</Kbd>
+                <Kbd>↓</Kbd>
+              </KbdGroup>
+              navigate
             </span>
             <span className="flex items-center gap-1">
-              <kbd className="kbd">↵</kbd> run
+              <Kbd>↵</Kbd> run
             </span>
             <span className="ml-auto">Type a question to ask Hayzen</span>
           </div>

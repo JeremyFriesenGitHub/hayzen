@@ -1,11 +1,29 @@
 import type { AssessmentKind, CourseId, IsoDate } from "@hayzen/contracts";
 import { getLocalParts } from "@hayzen/core";
+import { AlertCircle } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { errorMessage } from "~/rpc/client";
+import { Alert, AlertDescription } from "~/components/ui/alert";
+import { Button } from "~/components/ui/button";
+import {
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
+import { Input } from "~/components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 import { makeDueAt, parseScoreInput } from "~/lib/format";
+import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useUi } from "~/state/store";
-import { InlineError } from "./bits";
-import { DatePicker, FieldLabel, Select, Sheet, TimeSelect } from "./controls";
+import { DatePicker, TimeSelect } from "./controls";
 
 const KINDS: ReadonlyArray<{ value: AssessmentKind; label: string }> = [
   { value: "Assignment", label: "Assignment" },
@@ -87,60 +105,111 @@ export function AddDialogs() {
     ...(addDialog === "task" ? [{ value: "none", label: "No course" }] : []),
     ...courses.map((c) => ({ value: c.id as string, label: `${c.code} · ${c.name}` })),
   ];
+  const selectedCourseLabel = courseOptions.find((o) => o.value === courseId)?.label ?? "Select course";
+  const selectedKindLabel = KINDS.find((k) => k.value === kind)?.label ?? kind;
 
   return (
-    <Sheet
-      open={addDialog !== null}
-      onOpenChange={(o) => !o && setAddDialog(null)}
-      title={addDialog === "assessment" ? "New assessment" : "New task"}
-    >
-      <form onSubmit={submit} className="space-y-4">
-        <FieldLabel label="Title">
-          <input
-            className="field"
-            autoFocus
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder={addDialog === "assessment" ? "Assignment 4: Transactions" : "Review lecture 9 notes"}
-            maxLength={240}
-          />
-        </FieldLabel>
-        {courseOptions.length > 0 && (
-          <FieldLabel label="Course">
-            <Select label="Course" value={courseId} options={courseOptions} onChange={setCourseId} />
-          </FieldLabel>
-        )}
-        {addDialog === "assessment" && (
-          <div className="grid grid-cols-[1fr_7rem] gap-3">
-            <FieldLabel label="Kind">
-              <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
-            </FieldLabel>
-            <FieldLabel label="Weight">
-              <div className="relative">
-                <input className="field nums pr-7 text-right" inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="—" />
-                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-fg-subtle">%</span>
+    <Dialog open={addDialog !== null} onOpenChange={(o) => !o && setAddDialog(null)}>
+      <DialogPopup className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{addDialog === "assessment" ? "New assessment" : "New task"}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+          <DialogPanel className="space-y-4">
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-foreground">Title</span>
+              <Input
+                autoFocus
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={addDialog === "assessment" ? "Assignment 4: Transactions" : "Review lecture 9 notes"}
+                maxLength={240}
+              />
+            </label>
+
+            {courseOptions.length > 0 && (
+              <div className="space-y-1">
+                <span className="block text-xs font-medium text-foreground">Course</span>
+                <Select value={courseId} onValueChange={(v) => v && setCourseId(v)}>
+                  <SelectTrigger aria-label="Course">
+                    <SelectValue>{selectedCourseLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {courseOptions.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
               </div>
-            </FieldLabel>
-          </div>
-        )}
-        <div className="grid grid-cols-[1fr_9rem] gap-3">
-          <FieldLabel label="Due">
-            <DatePicker label="Due date" value={date} onChange={setDate} today={today} />
-          </FieldLabel>
-          <FieldLabel label="Time">
-            <TimeSelect label="Due time" value={date ? time : null} onChange={setTime} />
-          </FieldLabel>
-        </div>
-        <InlineError message={error} />
-        <div className="flex justify-end gap-2 pt-1">
-          <button type="button" className="btn btn-ghost" onClick={() => setAddDialog(null)}>
-            Cancel
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? "Saving…" : addDialog === "assessment" ? "Add assessment" : "Add task"}
-          </button>
-        </div>
-      </form>
-    </Sheet>
+            )}
+
+            {addDialog === "assessment" && (
+              <div className="grid grid-cols-[1fr_7rem] gap-3">
+                <div className="space-y-1">
+                  <span className="block text-xs font-medium text-foreground">Kind</span>
+                  <Select value={kind} onValueChange={(v) => v && setKind(v as AssessmentKind)}>
+                    <SelectTrigger aria-label="Kind">
+                      <SelectValue>{selectedKindLabel}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {KINDS.map((k) => (
+                        <SelectItem key={k.value} value={k.value}>
+                          {k.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-foreground">Weight</span>
+                  <div className="relative">
+                    <Input
+                      className="pr-6"
+                      font="mono"
+                      inputMode="decimal"
+                      value={weight}
+                      onChange={(e) => setWeight(e.target.value)}
+                      placeholder="—"
+                    />
+                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                      %
+                    </span>
+                  </div>
+                </label>
+              </div>
+            )}
+
+            <div className="grid grid-cols-[1fr_9rem] gap-3">
+              <div className="space-y-1">
+                <span className="block text-xs font-medium text-foreground">Due</span>
+                <DatePicker label="Due date" value={date} onChange={setDate} today={today} />
+              </div>
+              <div className="space-y-1">
+                <span className="block text-xs font-medium text-foreground">Time</span>
+                <TimeSelect label="Due time" value={date ? time : null} onChange={setTime} />
+              </div>
+            </div>
+
+            {error && (
+              <Alert variant="error">
+                <AlertCircle />
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+          </DialogPanel>
+
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setAddDialog(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {busy ? "Saving…" : addDialog === "assessment" ? "Add assessment" : "Add task"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogPopup>
+    </Dialog>
   );
 }

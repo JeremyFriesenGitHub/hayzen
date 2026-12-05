@@ -1,5 +1,6 @@
 import { FlaskConical } from "lucide-react";
 import { useState } from "react";
+import { Button } from "~/components/ui/button";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useUi } from "~/state/store";
 
@@ -12,19 +13,19 @@ export function DemoBanner() {
   if (semester?.origin !== "demo") return null;
 
   return (
-    <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line bg-brand-soft px-4 py-1.5 text-[0.75rem]">
-      <span className="flex items-center gap-1.5 font-semibold text-brand-ink">
-        <FlaskConical size={13} /> Demo semester
+    <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border/70 bg-primary/8 px-4 py-1.5 text-xs">
+      <span className="flex items-center gap-1.5 font-semibold text-primary">
+        <FlaskConical className="size-3.5" /> Demo semester
       </span>
-      <span className="text-fg-muted">Sample data, stored separately from your own.</span>
-      {error && <span className="text-bad">{error}</span>}
-      <span className="ml-auto flex gap-1.5">
-        <button type="button" className="btn btn-primary btn-sm h-6" onClick={() => setConnectOpen(true)}>
+      <span className="text-muted-foreground">Sample data, stored separately from your own.</span>
+      {error && <span className="text-destructive-foreground">{error}</span>}
+      <span className="ml-auto flex items-center gap-1.5">
+        <Button size="xs" onClick={() => setConnectOpen(true)}>
           Connect your university
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm h-6"
+        </Button>
+        <Button
+          size="xs"
+          variant="ghost"
           disabled={busy}
           onClick={async () => {
             setBusy(true);
@@ -39,7 +40,7 @@ export function DemoBanner() {
           }}
         >
           Clear demo
-        </button>
+        </Button>
       </span>
     </div>
   );

@@ -1,11 +1,64 @@
-import type { AiProviderId, ChatGptAuthStatus, McpStatus, ProviderConfig } from "@hayzen/contracts";
+import type {
+  AiProviderId,
+  ChatGptAuthStatus,
+  ConnectionProvider,
+  McpStatus,
+  ProviderConfig,
+  UniversityId,
+} from "@hayzen/contracts";
 import { useRouterState } from "@tanstack/react-router";
-import { Check, ChevronRight, Copy, Download, KeyRound, LogIn, LogOut, Monitor, Moon, Plug, RotateCcw, Star, Sun, Trash2, Zap } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  Download,
+  KeyRound,
+  LogIn,
+  LogOut,
+  Monitor,
+  Moon,
+  Plug,
+  RefreshCw,
+  RotateCcw,
+  Star,
+  Sun,
+  Trash2,
+  Zap,
+} from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { InlineError, PageHeader } from "~/components/bits";
+import { PageHeader } from "~/components/bits";
 import { CapabilityChips, useUniversities } from "~/components/ConnectSheet";
-import { FieldLabel, Select, Sheet, Switch } from "~/components/controls";
-import { CONNECTION_WORD, connectionOf, PROVIDER_LABEL, PROVIDER_ORDER, stateDot } from "~/lib/connections";
+import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
+import { Input } from "~/components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
+import { Spinner } from "~/components/ui/spinner";
+import { Switch } from "~/components/ui/switch";
+import {
+  CONNECTION_WORD,
+  connectionOf,
+  PROVIDER_LABEL,
+  PROVIDER_ORDER,
+  stateDot,
+} from "~/lib/connections";
 import { cx, relativeTime } from "~/lib/format";
 import { errorMessage } from "~/rpc/client";
 import { themePreference, useHayzen, useNow, useUi, type ThemePreference } from "~/state/store";
@@ -18,35 +71,94 @@ const SECTIONS = [
   ["data", "Data"],
 ] as const;
 
-function Group(props: { readonly id: string; readonly title: string; readonly note?: string; readonly children: ReactNode }) {
+// Adapted from t3code apps/web/src/components/settings/{SettingsGroup,settingsLayout}.tsx (MIT).
+function SettingsSection(props: {
+  readonly id: string;
+  readonly title: string;
+  readonly note?: string;
+  readonly children: ReactNode;
+}) {
   return (
-    <section id={props.id} className="scroll-mt-16 border-t border-line py-7 first-of-type:border-t-0 first-of-type:pt-2">
-      <div className="mb-3">
-        <h2 className="text-[0.9rem] font-semibold">{props.title}</h2>
-        {props.note && <p className="mt-0.5 text-[0.75rem] text-fg-muted">{props.note}</p>}
+    <section id={props.id} className="scroll-mt-16 space-y-2.5 py-5 first-of-type:pt-2">
+      <div className="px-1">
+        <h2 className="text-base font-semibold text-foreground">{props.title}</h2>
+        {props.note && <p className="mt-0.5 text-xs text-muted-foreground">{props.note}</p>}
       </div>
       <div className="min-w-0 space-y-3">{props.children}</div>
     </section>
   );
 }
 
-function Row(props: { readonly title: string; readonly detail?: ReactNode; readonly children?: ReactNode }) {
+function SettingsGroup(props: {
+  readonly divided?: boolean;
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3">
-      <div className="min-w-0">
-        <p className="text-[0.8125rem] font-medium">{props.title}</p>
-        {props.detail && <div className="mt-0.5 text-[0.75rem] text-fg-muted">{props.detail}</div>}
-      </div>
-      {props.children && <div className="flex flex-wrap items-center gap-2">{props.children}</div>}
+    <div
+      className={cx(
+        "relative overflow-hidden rounded-xl border border-border/60 bg-card/40 text-foreground shadow-xs/5",
+        props.divided !== false && "*:not-first:border-t *:not-first:border-border/50",
+        props.className,
+      )}
+    >
+      {props.children}
     </div>
   );
 }
 
+function SettingsRow(props: {
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+  readonly control?: ReactNode;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <div className="px-4 py-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <h3 className="text-sm font-medium text-foreground">{props.title}</h3>
+          {props.description && (
+            <div className="max-w-2xl text-xs leading-normal text-muted-foreground">
+              {props.description}
+            </div>
+          )}
+        </div>
+        {props.control && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+            {props.control}
+          </div>
+        )}
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+function FieldBlock(props: {
+  readonly label: string;
+  readonly hint?: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <label className="block space-y-1">
+      <span className="block text-xs font-medium text-foreground">{props.label}</span>
+      {props.children}
+      {props.hint && <span className="block text-[0.7rem] text-muted-foreground">{props.hint}</span>}
+    </label>
+  );
+}
+
 // ── Appearance ───────────────────────────────────────────────────────────────
-const THEMES: ReadonlyArray<{ readonly value: ThemePreference; readonly label: string; readonly icon: ReactNode; readonly swatch: [string, string, string] }> = [
-  { value: "dark", label: "Dark", icon: <Moon size={13} />, swatch: ["#0c0c0e", "#17171b", "#6b74ff"] },
-  { value: "light", label: "Light", icon: <Sun size={13} />, swatch: ["#fafafa", "#ffffff", "#3d4fd6"] },
-  { value: "system", label: "System", icon: <Monitor size={13} />, swatch: ["#0c0c0e", "#fafafa", "#5462eb"] },
+const THEMES: ReadonlyArray<{
+  readonly value: ThemePreference;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly swatch: [string, string, string];
+}> = [
+  { value: "dark", label: "Dark", icon: <Moon className="size-3.5" />, swatch: ["#0c0c0e", "#17171b", "#6b74ff"] },
+  { value: "light", label: "Light", icon: <Sun className="size-3.5" />, swatch: ["#fafafa", "#ffffff", "#3d4fd6"] },
+  { value: "system", label: "System", icon: <Monitor className="size-3.5" />, swatch: ["#0c0c0e", "#fafafa", "#5462eb"] },
 ];
 
 function Appearance({ onError }: { readonly onError: (m: string | null) => void }) {
@@ -56,9 +168,10 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
     onError(null);
     updateSettings(p).catch((e) => onError(errorMessage(e)));
   };
+
   return (
     <>
-      <div role="radiogroup" aria-label="Theme" className="grid max-w-md grid-cols-3 gap-2">
+      <div role="radiogroup" aria-label="Theme" className="grid max-w-md grid-cols-3 gap-2.5">
         {THEMES.map((t) => {
           const active = current === t.value;
           return (
@@ -69,89 +182,239 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
               aria-checked={active}
               disabled={!settings}
               onClick={() => patch({ theme: t.value })}
-              className={cx("card overflow-hidden text-left transition-colors", active ? "!border-brand shadow-[0_0_0_1px_var(--brand)]" : "hover:border-line-strong")}
+              className={cx(
+                "cursor-pointer overflow-hidden rounded-xl border bg-card/50 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                active
+                  ? "border-primary ring-1 ring-primary"
+                  : "border-border/60 hover:border-border",
+              )}
             >
-              <div className="flex h-14 gap-1 p-2" style={{ background: t.value === "system" ? `linear-gradient(135deg, ${t.swatch[0]} 50%, ${t.swatch[1]} 50%)` : t.swatch[0] }}>
-                <span className="w-5 rounded-sm opacity-90" style={{ background: t.swatch[1], border: "1px solid rgb(128 128 128 / 0.25)" }} />
+              <div
+                className="flex h-14 gap-1 p-2"
+                style={{
+                  background:
+                    t.value === "system"
+                      ? `linear-gradient(135deg, ${t.swatch[0]} 50%, ${t.swatch[1]} 50%)`
+                      : t.swatch[0],
+                }}
+              >
+                <span
+                  className="w-5 rounded-sm opacity-90"
+                  style={{ background: t.swatch[1], border: "1px solid rgb(128 128 128 / 0.25)" }}
+                />
                 <span className="flex flex-1 flex-col justify-end gap-1">
                   <span className="h-1.5 w-3/4 rounded-sm" style={{ background: t.swatch[2] }} />
                   <span className="h-1.5 w-1/2 rounded-sm opacity-40" style={{ background: t.swatch[2] }} />
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 border-t border-line px-2.5 py-1.5 text-[0.75rem] font-medium">
+              <div className="flex items-center gap-1.5 border-t border-border/50 px-2.5 py-1.5 text-xs font-medium text-foreground">
                 {t.icon} {t.label}
-                {active && <Check size={12} className="ml-auto text-brand-ink" />}
+                {active && <Check className="ml-auto size-3.5 text-primary" />}
               </div>
             </button>
           );
         })}
       </div>
-      <div className="card">
-        <Row title="Calm mode" detail="Turns off animations and shimmer across the app.">
-          <Switch label="Calm mode" checked={settings?.calmMode ?? false} disabled={!settings} onCheckedChange={(v) => patch({ calmMode: v })} />
-        </Row>
-      </div>
+
+      <SettingsGroup>
+        <SettingsRow
+          title="Calm mode"
+          description="Turns off animations and shimmer across the app."
+          control={
+            <Switch
+              aria-label="Calm mode"
+              checked={settings?.calmMode ?? false}
+              disabled={!settings}
+              onCheckedChange={(v) => patch({ calmMode: v })}
+            />
+          }
+        />
+      </SettingsGroup>
     </>
   );
 }
 
 // ── University ───────────────────────────────────────────────────────────────
 function University({ onError }: { readonly onError: (m: string | null) => void }) {
-  const { settings, updateSettings, semester } = useHayzen();
+  const { settings, updateSettings, semester, transport, syncAll, syncing, syncProgress, refresh, mode } = useHayzen();
   const { setConnectOpen } = useUi();
   const now = useNow();
   const universities = useUniversities();
   const current = settings?.universityId ?? semester?.universityId ?? "carleton";
   const summary = universities.find((u) => u.id === current);
+  const [signingInPlatform, setSigningInPlatform] = useState<ConnectionProvider | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const visiblePlatforms = PROVIDER_ORDER.filter((p) => {
+    if (p === "brightspace") return true;
+    if (p === "banner_sis") return summary?.capabilities.timetable ?? Boolean(connectionOf(semester?.connections, p));
+    if (p === "uachieve_audit") return summary?.capabilities.degreeAudit ?? Boolean(connectionOf(semester?.connections, p));
+    return false;
+  });
+
+  const anyConnected = visiblePlatforms.some((p) => connectionOf(semester?.connections, p)?.state === "connected");
+
+  const signInPlatform = async (platform: ConnectionProvider) => {
+    setSigningInPlatform(platform);
+    setLocalError(null);
+    onError(null);
+    try {
+      await transport.call("brightspace.connect", { universityId: current, platform });
+      await refresh();
+      await syncAll();
+    } catch (e) {
+      setLocalError(errorMessage(e));
+    } finally {
+      setSigningInPlatform(null);
+    }
+  };
+
   return (
-    <div className="card divided overflow-hidden">
-      <Row title="Your university" detail="Sets letter grades, the GPA scale and which platforms Hayzen connects to.">
-        <div className="w-64">
-          <Select
-            label="University"
-            value={current}
-            disabled={!settings}
-            options={universities.map((u) => ({ value: u.id, label: u.name }))}
-            onChange={(v) => {
-              onError(null);
-              updateSettings({ universityId: v }).catch((e) => onError(errorMessage(e)));
-            }}
-          />
+    <div className="space-y-2.5">
+      <SettingsGroup>
+        <SettingsRow
+          title="Your university"
+          description="Sets letter grades, the GPA scale and which platforms Hayzen connects to."
+          control={
+            <div className="w-64">
+              <Select
+                value={current}
+                disabled={!settings}
+                onValueChange={(v) => {
+                  if (!v) return;
+                  onError(null);
+                  updateSettings({ universityId: v as UniversityId }).catch((e) => onError(errorMessage(e)));
+                }}
+              >
+                <SelectTrigger size="sm" aria-label="University">
+                  <SelectValue>{summary?.name ?? current}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {universities.map((u) => (
+                    <SelectItem key={u.id} value={u.id}>
+                      {u.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+
+        <div className="px-4 py-3">
+          <CapabilityChips summary={summary} />
         </div>
-      </Row>
-      <div className="px-4 py-3">
-        <CapabilityChips summary={summary} />
-      </div>
-      {PROVIDER_ORDER.map((p) => {
-        const c = connectionOf(semester?.connections, p);
-        if (!c && p !== "brightspace") return null;
-        return (
-          <div key={p} className="flex items-center gap-3 px-4 py-2.5 text-[0.8rem]">
-            <span className={cx("size-2 flex-none rounded-full", stateDot(c?.state))} />
-            <span className="font-medium">{PROVIDER_LABEL[p].name}</span>
-            <span className="text-fg-subtle">{CONNECTION_WORD[c?.state ?? "disconnected"]}</span>
-            {c?.lastSuccessAt && <span className="nums ml-auto text-[0.7rem] text-fg-subtle">Synced {relativeTime(c.lastSuccessAt, now)}</span>}
-          </div>
-        );
-      })}
-      <div className="flex justify-end px-4 py-2.5">
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setConnectOpen(true)}>
-          <Plug size={13} /> Manage connection
-        </button>
-      </div>
+
+        {visiblePlatforms.map((p) => {
+          const c = connectionOf(semester?.connections, p);
+          const isThisSyncing = syncing && syncProgress?.platform === p;
+          const isThisSigningIn = signingInPlatform === p;
+          const effectiveState = isThisSigningIn
+            ? "waiting_for_signin"
+            : isThisSyncing
+              ? "syncing"
+              : c?.state ?? "disconnected";
+          const needsAction =
+            !isThisSyncing &&
+            !isThisSigningIn &&
+            (effectiveState === "needs_reauth" || effectiveState === "disconnected" || effectiveState === "error");
+
+          return (
+            <div key={p} className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <span className={cx("size-2 flex-none rounded-full", stateDot(effectiveState))} />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-foreground">{PROVIDER_LABEL[p].name}</span>
+                  <span
+                    className={cx(
+                      "text-xs",
+                      effectiveState === "connected"
+                        ? "text-success"
+                        : effectiveState === "needs_reauth" || effectiveState === "error"
+                          ? "text-destructive-foreground"
+                          : effectiveState === "syncing" || effectiveState === "waiting_for_signin"
+                            ? "text-primary"
+                            : "text-muted-foreground",
+                    )}
+                  >
+                    {isThisSigningIn
+                      ? "Waiting for sign-in…"
+                      : isThisSyncing
+                        ? "Syncing…"
+                        : CONNECTION_WORD[effectiveState]}
+                  </span>
+                  {c?.lastSuccessAt && !isThisSyncing && !isThisSigningIn && (
+                    <span className="text-[0.7rem] tabular-nums text-muted-foreground">
+                      · Synced {relativeTime(c.lastSuccessAt, now)}
+                    </span>
+                  )}
+                </div>
+                {c?.error && !isThisSyncing && !isThisSigningIn && (
+                  <p className="mt-0.5 text-xs text-destructive-foreground">{c.error}</p>
+                )}
+              </div>
+              {needsAction && mode === "live" && (
+                <Button
+                  size="xs"
+                  variant={effectiveState === "needs_reauth" ? "default" : "outline"}
+                  disabled={syncing || signingInPlatform !== null}
+                  onClick={() => void signInPlatform(p)}
+                >
+                  <LogIn />
+                  {effectiveState === "needs_reauth" ? "Sign in again" : "Sign in"}
+                </Button>
+              )}
+              {(isThisSyncing || isThisSigningIn) && <Spinner className="size-3.5 text-primary" />}
+            </div>
+          );
+        })}
+
+        <div className="flex flex-wrap items-center justify-end gap-2 bg-muted/20 px-4 py-2.5">
+          {anyConnected && mode === "live" && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={syncing || signingInPlatform !== null}
+              onClick={() => void syncAll().catch((e) => setLocalError(errorMessage(e)))}
+            >
+              <RefreshCw className={syncing ? "animate-spin" : ""} />
+              {syncing ? "Syncing…" : "Sync now"}
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => setConnectOpen(true)}>
+            <Plug /> Manage connection
+          </Button>
+        </div>
+      </SettingsGroup>
+
+      {localError && (
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertTitle>Connection error</AlertTitle>
+          <AlertDescription>{localError}</AlertDescription>
+        </Alert>
+      )}
     </div>
   );
 }
 
 // ── AI providers ─────────────────────────────────────────────────────────────
 function KeyBadge({ p }: { readonly p: ProviderConfig }) {
-  if (!p.requiresKey) return <span className="chip bg-surface-2 text-fg-muted">No key needed</span>;
+  if (!p.requiresKey) {
+    return (
+      <Badge variant="secondary" size="sm">
+        No key needed
+      </Badge>
+    );
+  }
   return p.hasKey ? (
-    <span className="chip bg-ok-soft text-ok">
-      <KeyRound size={10} /> Key saved
-    </span>
+    <Badge variant="success" size="sm">
+      <KeyRound /> Key saved
+    </Badge>
   ) : (
-    <span className="chip bg-surface-2 text-fg-subtle">No key yet</span>
+    <Badge variant="outline" size="sm">
+      No key yet
+    </Badge>
   );
 }
 
@@ -159,9 +422,9 @@ function DefaultButton({ id, onChanged }: { readonly id: AiProviderId; readonly 
   const { transport } = useHayzen();
   const [busy, setBusy] = useState(false);
   return (
-    <button
-      type="button"
-      className="btn btn-secondary btn-sm"
+    <Button
+      size="sm"
+      variant="outline"
       disabled={busy}
       onClick={async () => {
         setBusy(true);
@@ -173,12 +436,18 @@ function DefaultButton({ id, onChanged }: { readonly id: AiProviderId; readonly 
         }
       }}
     >
-      <Star size={12} /> Set default
-    </button>
+      <Star /> Set default
+    </Button>
   );
 }
 
-function ChatGptCard({ provider, onChanged }: { readonly provider: ProviderConfig | undefined; readonly onChanged: () => void }) {
+function ChatGptCard({
+  provider,
+  onChanged,
+}: {
+  readonly provider: ProviderConfig | undefined;
+  readonly onChanged: () => void;
+}) {
   const { transport } = useHayzen();
   const [status, setStatus] = useState<ChatGptAuthStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -203,43 +472,57 @@ function ChatGptCard({ provider, onChanged }: { readonly provider: ProviderConfi
 
   const waiting = busy || status?.inProgress;
   return (
-    <div className="card px-4 py-3.5">
+    <SettingsGroup divided={false} className="p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 max-w-md">
-          <p className="flex items-center gap-2 text-[0.8125rem] font-semibold">
-            ChatGPT plan
-            {status?.signedIn && <span className="chip bg-ok-soft text-ok">Signed in</span>}
-            {provider?.isDefault && <span className="chip bg-brand-soft text-brand-ink">Default</span>}
-          </p>
-          <p className="mt-0.5 text-[0.75rem] text-fg-muted">
+        <div className="min-w-0 max-w-md space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-foreground">ChatGPT plan</h3>
+            {status?.signedIn && (
+              <Badge variant="success" size="sm">
+                Signed in
+              </Badge>
+            )}
+            {provider?.isDefault && (
+              <Badge variant="info" size="sm">
+                Default
+              </Badge>
+            )}
+          </div>
+          <p className="text-xs leading-normal text-muted-foreground">
             {status?.signedIn
               ? `Signed in${status.email ? ` as ${status.email}` : ""}. Hayzen uses your existing subscription.`
               : "Sign in once with your ChatGPT account — no API key, nothing extra to pay for."}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {status?.signedIn ? (
             <>
               {provider && !provider.isDefault && <DefaultButton id="chatgpt_oauth" onChanged={onChanged} />}
-              <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void act("ai.chatgpt.signOut")}>
-                <LogOut size={13} /> Sign out
-              </button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act("ai.chatgpt.signOut")}>
+                <LogOut /> Sign out
+              </Button>
             </>
           ) : (
-            <button type="button" className="btn btn-primary btn-sm" disabled={!!waiting} onClick={() => void act("ai.chatgpt.signIn")}>
-              <LogIn size={13} /> {waiting ? "Waiting for browser sign-in…" : "Sign in with ChatGPT"}
-            </button>
+            <Button size="sm" disabled={!!waiting} onClick={() => void act("ai.chatgpt.signIn")}>
+              {waiting ? <Spinner /> : <LogIn />}
+              {waiting ? "Waiting for browser sign-in…" : "Sign in with ChatGPT"}
+            </Button>
           )}
         </div>
       </div>
-      <InlineError message={error} />
-    </div>
+      {error && (
+        <Alert variant="error" className="mt-3">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+    </SettingsGroup>
   );
 }
 
 const PROVIDER_BLURB: Partial<Record<AiProviderId, string>> = {
   claude_cli: "Your local Claude Code subscription — no API key.",
-  agy_cli: "Your Antigravity / Google subscription via `agy` — no API key.",
+  agy_cli: "Your Antigravity / Google subscription via agy — no API key.",
   codex_cli: "Your local ChatGPT / Codex CLI login — no API key.",
   ollama: "Free and fully local. Runs models on this computer.",
   openai_compat: "OpenAI, OpenRouter, Groq, LM Studio or any OpenAI-compatible endpoint.",
@@ -249,6 +532,7 @@ const PROVIDER_BLURB: Partial<Record<AiProviderId, string>> = {
 
 function ProviderCard({ p, onChanged }: { readonly p: ProviderConfig; readonly onChanged: () => void }) {
   const { transport } = useHayzen();
+  const [open, setOpen] = useState(p.isDefault);
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState(p.model);
   const [baseUrl, setBaseUrl] = useState(p.baseUrl ?? "");
@@ -306,6 +590,7 @@ function ProviderCard({ p, onChanged }: { readonly p: ProviderConfig; readonly o
     setError(null);
     try {
       await transport.call("ai.provider.remove", { id: p.id });
+      setResult(null);
       onChanged();
     } catch (e) {
       setError(errorMessage(e));
@@ -314,88 +599,163 @@ function ProviderCard({ p, onChanged }: { readonly p: ProviderConfig; readonly o
     }
   };
 
-  const modelOptions = models ? Array.from(new Set([p.model, ...models])).filter(Boolean).map((m) => ({ value: m, label: m })) : null;
+  const modelOptions = models ? Array.from(new Set([p.model, ...models])).filter(Boolean) : null;
 
   return (
-    <details className="group card overflow-hidden" open={p.isDefault || undefined}>
-      <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 transition-colors hover:bg-hover [&::-webkit-details-marker]:hidden">
-        <ChevronRight size={13} className="flex-none text-fg-subtle transition-transform group-open:rotate-90" />
-        <span className={cx("size-1.5 flex-none rounded-full", ready ? "bg-ok" : "border border-fg-subtle")} />
-        <span className="text-[0.8125rem] font-medium">{p.label}</span>
+    <div className="overflow-hidden rounded-xl border border-border/60 bg-card/40 shadow-xs/5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full cursor-pointer items-center gap-2.5 px-4 py-3 text-left transition-colors hover:bg-accent/40"
+      >
+        <ChevronRight
+          className={cx("size-3.5 flex-none text-muted-foreground transition-transform", open && "rotate-90")}
+        />
+        <span className={cx("size-1.5 flex-none rounded-full", ready ? "bg-success" : "border border-muted-foreground/60")} />
+        <span className="text-sm font-medium text-foreground">{p.label}</span>
         <KeyBadge p={p} />
-        {p.isDefault && <span className="chip bg-brand-soft text-brand-ink">Default</span>}
-        <span className="ml-auto hidden max-w-[45%] truncate text-[0.72rem] text-fg-subtle sm:block">{PROVIDER_BLURB[p.id]}</span>
-      </summary>
-      <div className="space-y-3.5 border-t border-line px-4 pb-4 pt-3.5">
-        <div className="grid gap-3 sm:grid-cols-2">
-          {p.requiresKey && (
-            <FieldLabel label="API key" hint={p.hasKey ? "A key is saved. Paste a new one to replace it." : "Stored encrypted on this computer. Never shown again."}>
-              <input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                className="field font-mono text-[0.75rem]"
-                placeholder={p.hasKey ? "••••••••••••" : "Paste your key"}
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-              />
-            </FieldLabel>
-          )}
-          <FieldLabel label="Default model" hint="You can also switch models per message from the composer.">
-            {modelOptions ? (
-              <Select label="Model" value={model} options={modelOptions} onChange={setModel} />
-            ) : (
-              <input className="field font-mono text-[0.75rem]" value={model} onChange={(e) => setModel(e.target.value)} spellCheck={false} />
-            )}
-          </FieldLabel>
-          {showBaseUrl && (
-            <FieldLabel label="Server URL">
-              <input
-                className="field font-mono text-[0.75rem]"
-                value={baseUrl}
-                spellCheck={false}
-                placeholder={p.id === "ollama" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1"}
-                onChange={(e) => setBaseUrl(e.target.value)}
-              />
-            </FieldLabel>
-          )}
-        </div>
-        {result && (
-          <p className={cx("rounded-md px-3 py-2 text-[0.75rem]", result.ok ? "bg-ok-soft text-ok" : "bg-bad-soft text-bad")}>
-            {result.ok ? "Works. " : "Didn't work. "}
-            {result.message}
-          </p>
+        {p.isDefault && (
+          <Badge variant="info" size="sm">
+            Default
+          </Badge>
         )}
-        <InlineError message={error} />
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn btn-primary btn-sm" disabled={!dirty || busy !== null} onClick={() => void save()}>
-            {busy === "save" ? "Saving…" : "Save"}
-          </button>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busy !== null || (p.requiresKey && !p.hasKey)} onClick={() => void test()}>
-            <Zap size={12} /> {busy === "test" ? "Testing…" : "Test connection"}
-          </button>
-          {!p.isDefault && ready && <DefaultButton id={p.id} onChanged={onChanged} />}
-          {p.requiresKey && p.hasKey && (
-            <button type="button" className="btn btn-ghost btn-sm ml-auto" disabled={busy !== null} onClick={() => void remove()}>
-              <Trash2 size={12} /> Remove key
-            </button>
+        <span className="ml-auto hidden max-w-[44%] truncate text-xs text-muted-foreground sm:block">
+          {PROVIDER_BLURB[p.id]}
+        </span>
+      </button>
+
+      {open && (
+        <div className="space-y-3.5 border-t border-border/50 px-4 py-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {p.requiresKey && (
+              <FieldBlock
+                label="API key"
+                hint={p.hasKey ? "A key is saved. Paste a new one to replace it." : "Stored encrypted on this computer. Never shown again."}
+              >
+                <Input
+                  type="password"
+                  size="sm"
+                  font="mono"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={p.hasKey ? "••••••••••••" : "Paste your key"}
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                />
+              </FieldBlock>
+            )}
+
+            <FieldBlock label="Default model" hint="You can also switch models per message from the composer.">
+              {modelOptions ? (
+                <Select value={model} onValueChange={(v) => v && setModel(v)}>
+                  <SelectTrigger size="sm" aria-label="Default model">
+                    <SelectValue>{model}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {modelOptions.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {m}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : (
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  spellCheck={false}
+                />
+              )}
+            </FieldBlock>
+
+            {showBaseUrl && (
+              <FieldBlock label="Server URL">
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={baseUrl}
+                  spellCheck={false}
+                  placeholder={p.id === "ollama" ? "http://127.0.0.1:11434" : "https://api.openai.com/v1"}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                />
+              </FieldBlock>
+            )}
+          </div>
+
+          {result && (
+            <Alert variant={result.ok ? "success" : "error"}>
+              {result.ok ? <CheckCircle2 /> : <AlertCircle />}
+              <AlertTitle>{result.ok ? "Connection works" : "Connection failed"}</AlertTitle>
+              <AlertDescription>{result.message}</AlertDescription>
+            </Alert>
           )}
+
+          {error && (
+            <Alert variant="error">
+              <AlertCircle />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={!dirty || busy !== null} onClick={() => void save()}>
+              {busy === "save" ? <Spinner /> : null}
+              {busy === "save" ? "Saving…" : "Save"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null || (p.requiresKey && !p.hasKey)}
+              onClick={() => void test()}
+            >
+              {busy === "test" ? <Spinner /> : <Zap />}
+              {busy === "test" ? "Testing…" : "Test connection"}
+            </Button>
+            {!p.isDefault && ready && <DefaultButton id={p.id} onChanged={onChanged} />}
+            {p.requiresKey && p.hasKey && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="ml-auto text-destructive-foreground"
+                disabled={busy !== null}
+                onClick={() => void remove()}
+              >
+                <Trash2 /> Remove key
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
-    </details>
+      )}
+    </div>
   );
 }
 
-const PROVIDER_GROUPS: ReadonlyArray<{ readonly title: string; readonly note: string; readonly ids: readonly AiProviderId[] }> = [
-  { title: "Local subscriptions", note: "Use the AI plans you already pay for, through their official CLIs on this computer.", ids: ["claude_cli", "agy_cli", "codex_cli"] },
+const PROVIDER_GROUPS: ReadonlyArray<{
+  readonly title: string;
+  readonly note: string;
+  readonly ids: readonly AiProviderId[];
+}> = [
+  {
+    title: "Local subscriptions",
+    note: "Use the AI plans you already pay for, through their official CLIs on this computer.",
+    ids: ["claude_cli", "agy_cli", "codex_cli"],
+  },
   { title: "Local models", note: "Private and free — nothing leaves this computer.", ids: ["ollama"] },
-  { title: "API keys", note: "Bring your own key. Stored encrypted with your OS keychain.", ids: ["anthropic", "gemini", "openai_compat"] },
+  {
+    title: "API keys",
+    note: "Bring your own key. Stored encrypted with your OS keychain.",
+    ids: ["anthropic", "gemini", "openai_compat"],
+  },
 ];
 
 function AiProviders() {
   const { transport, mode } = useHayzen();
   const [providers, setProviders] = useState<ReadonlyArray<ProviderConfig> | null>(null);
   const [error, setError] = useState<string | null>(null);
+
   const load = useCallback(() => {
     transport.call("ai.providers.list").then(
       (l) => {
@@ -408,34 +768,49 @@ function AiProviders() {
   useEffect(load, [load]);
 
   if (mode === "offline") {
-    return <p className="rounded-[10px] border border-dashed border-line-strong px-4 py-3 text-[0.8125rem] text-fg-muted">AI providers are set up in the Hayzen desktop app. This window is an offline preview.</p>;
+    return (
+      <div className="rounded-xl border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
+        AI providers are set up in the Hayzen desktop app. This window is an offline preview.
+      </div>
+    );
   }
+
   const chatgpt = providers?.find((p) => p.id === "chatgpt_oauth");
   const grouped = new Set(PROVIDER_GROUPS.flatMap((g) => g.ids));
   const others = (providers ?? []).filter((p) => p.id !== "chatgpt_oauth" && !grouped.has(p.id));
+
   return (
-    <>
+    <div className="space-y-4">
       <ChatGptCard provider={chatgpt} onChanged={load} />
-      <InlineError message={error} />
+      {error && (
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
       {PROVIDER_GROUPS.map((g) => {
         const items = (providers ?? []).filter((p) => g.ids.includes(p.id));
         if (items.length === 0) return null;
         return (
-          <div key={g.title} className="space-y-2 pt-2">
-            <div>
-              <p className="eyebrow text-[0.62rem]">{g.title}</p>
-              <p className="text-[0.72rem] text-fg-subtle">{g.note}</p>
+          <div key={g.title} className="space-y-2">
+            <div className="px-1">
+              <p className="text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground">
+                {g.title}
+              </p>
+              <p className="text-xs text-muted-foreground">{g.note}</p>
             </div>
-            {items.map((p) => (
-              <ProviderCard key={p.id} p={p} onChanged={load} />
-            ))}
+            <div className="space-y-2">
+              {items.map((p) => (
+                <ProviderCard key={p.id} p={p} onChanged={load} />
+              ))}
+            </div>
           </div>
         );
       })}
       {others.map((p) => (
         <ProviderCard key={p.id} p={p} onChanged={load} />
       ))}
-    </>
+    </div>
   );
 }
 
@@ -445,6 +820,7 @@ function McpGroup() {
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
   useEffect(() => {
     transport.call("mcp.status").then(setStatus, () => undefined);
   }, [transport]);
@@ -457,6 +833,7 @@ function McpGroup() {
       setError(errorMessage(e));
     }
   };
+
   const copy = async () => {
     setError(null);
     try {
@@ -470,32 +847,46 @@ function McpGroup() {
   };
 
   return (
-    <div className="card divided">
-      <Row
-        title="Let other AI apps read Hayzen"
-        detail={
-          status?.enabled ? (
-            <span className="font-mono text-[0.7rem]">
-              On · {status.toolCount} read-only tools{status.endpointUrl ? ` · ${status.endpointUrl}` : ""}
-            </span>
-          ) : (
-            "Off. Claude Desktop and other MCP clients can't see your semester."
-          )
-        }
-      >
-        <Switch label="Local MCP server" checked={status?.enabled ?? false} disabled={mode === "offline" || !status} onCheckedChange={(v) => void toggle(v)} />
-      </Row>
-      {status?.enabled && (
-        <Row title="Claude Desktop" detail="Copies the config snippet, including this computer's private access token.">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>
-            {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />} {copied ? "Copied" : "Copy config"}
-          </button>
-        </Row>
-      )}
+    <div className="space-y-2.5">
+      <SettingsGroup>
+        <SettingsRow
+          title="Let other AI apps read Hayzen"
+          description={
+            status?.enabled ? (
+              <span className="font-mono text-xs">
+                On · {status.toolCount} read-only tools{status.endpointUrl ? ` · ${status.endpointUrl}` : ""}
+              </span>
+            ) : (
+              "Off. Claude Desktop and other MCP clients can't see your semester."
+            )
+          }
+          control={
+            <Switch
+              aria-label="Local MCP server"
+              checked={status?.enabled ?? false}
+              disabled={mode === "offline" || !status}
+              onCheckedChange={(v) => void toggle(v)}
+            />
+          }
+        />
+        {status?.enabled && (
+          <SettingsRow
+            title="Claude Desktop"
+            description="Copies the config snippet, including this computer's private access token."
+            control={
+              <Button size="sm" variant="outline" onClick={() => void copy()}>
+                {copied ? <Check className="text-success" /> : <Copy />}
+                {copied ? "Copied" : "Copy config"}
+              </Button>
+            }
+          />
+        )}
+      </SettingsGroup>
       {error && (
-        <div className="px-4 pb-3">
-          <InlineError message={error} />
-        </div>
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       )}
     </div>
   );
@@ -534,107 +925,184 @@ function DataGroup() {
     });
 
   return (
-    <>
-      <div className="card divided">
-        <Row title="Export" detail="Everything Hayzen knows about your semester, as one JSON file.">
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busy !== null || mode === "offline"} onClick={() => void exportJson()}>
-            <Download size={13} /> Export JSON
-          </button>
-        </Row>
-        <Row title="Demo semester" detail={semester?.origin === "demo" ? "The demo is loaded. It's stored separately from your own data." : "Explore Hayzen with sample courses, exams and a degree audit. Your own data stays separate."}>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busy !== null} onClick={() => void run("demo", async () => void (await mutate("demo.load")))}>
-            <RotateCcw size={13} /> {semester?.origin === "demo" ? "Reset demo" : "Load demo"}
-          </button>
-        </Row>
-        <Row title="Wipe all data" detail="Deletes courses, history, chats and saved keys from this computer. This can't be undone.">
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            disabled={mode === "offline"}
-            onClick={() => {
-              setConfirmText("");
-              setWipeOpen(true);
-            }}
-          >
-            <Trash2 size={13} /> Wipe…
-          </button>
-        </Row>
-      </div>
-      <InlineError message={error} />
-      <Sheet open={wipeOpen} onOpenChange={setWipeOpen} title="Wipe everything?" description="Hayzen will forget your semester, change history, chats, and every saved key and sign-in on this computer.">
-        <FieldLabel label='Type "delete" to confirm'>
-          <input className="field" value={confirmText} onChange={(e) => setConfirmText(e.target.value)} autoFocus />
-        </FieldLabel>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn btn-ghost" onClick={() => setWipeOpen(false)}>
-            Keep my data
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            disabled={confirmText.trim().toLowerCase() !== "delete" || busy !== null}
-            onClick={() =>
-              void run("wipe", async () => {
-                await transport.call("data.wipeAll", { confirm: "DELETE_MY_DATA" });
-                setWipeOpen(false);
-                await refresh();
-              })
-            }
-          >
-            {busy === "wipe" ? "Wiping…" : "Wipe all data"}
-          </button>
-        </div>
-      </Sheet>
-    </>
+    <div className="space-y-2.5">
+      <SettingsGroup>
+        <SettingsRow
+          title="Export"
+          description="Everything Hayzen knows about your semester, as one JSON file."
+          control={
+            <Button size="sm" variant="outline" disabled={busy !== null || mode === "offline"} onClick={() => void exportJson()}>
+              <Download /> Export JSON
+            </Button>
+          }
+        />
+        <SettingsRow
+          title="Demo semester"
+          description={
+            semester?.origin === "demo"
+              ? "The demo is loaded. It's stored separately from your own data."
+              : "Explore Hayzen with sample courses, exams and a degree audit. Your own data stays separate."
+          }
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null}
+              onClick={() => void run("demo", async () => void (await mutate("demo.load")))}
+            >
+              <RotateCcw /> {semester?.origin === "demo" ? "Reset demo" : "Load demo"}
+            </Button>
+          }
+        />
+        <SettingsRow
+          title="Wipe all data"
+          description="Deletes courses, history, chats and saved keys from this computer. This can't be undone."
+          control={
+            <Button
+              size="sm"
+              variant="destructive-outline"
+              disabled={mode === "offline"}
+              onClick={() => {
+                setConfirmText("");
+                setWipeOpen(true);
+              }}
+            >
+              <Trash2 /> Wipe…
+            </Button>
+          }
+        />
+      </SettingsGroup>
+
+      {error && (
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      <Dialog open={wipeOpen} onOpenChange={setWipeOpen}>
+        <DialogPopup className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Wipe everything?</DialogTitle>
+            <DialogDescription>
+              Hayzen will forget your semester, change history, chats, and every saved key and sign-in on this computer.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <FieldBlock label='Type "delete" to confirm'>
+              <Input
+                value={confirmText}
+                onChange={(e) => setConfirmText(e.target.value)}
+                placeholder="delete"
+                autoFocus
+              />
+            </FieldBlock>
+          </DialogPanel>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setWipeOpen(false)}>
+              Keep my data
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={confirmText.trim().toLowerCase() !== "delete" || busy !== null}
+              onClick={() =>
+                void run("wipe", async () => {
+                  await transport.call("data.wipeAll", { confirm: "DELETE_MY_DATA" });
+                  setWipeOpen(false);
+                  await refresh();
+                })
+              }
+            >
+              {busy === "wipe" ? "Wiping…" : "Wipe all data"}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+    </div>
   );
 }
 
 export default function SettingsPage() {
   const hash = useRouterState({ select: (s) => s.location.hash });
   const [error, setError] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<string>(hash || "appearance");
 
   useEffect(() => {
     if (!hash) return;
-    const t = setTimeout(() => document.getElementById(hash)?.scrollIntoView({ block: "start", behavior: "smooth" }), 60);
+    setActiveSection(hash);
+    const t = setTimeout(
+      () => document.getElementById(hash)?.scrollIntoView({ block: "start", behavior: "smooth" }),
+      60,
+    );
     return () => clearTimeout(t);
   }, [hash]);
 
   return (
-    <div className="enter mx-auto max-w-[820px]">
+    <div className="enter mx-auto max-w-[820px] pb-16">
       <PageHeader title="Settings" />
-      <nav aria-label="Settings sections" className="sticky top-0 z-10 -mx-1 mb-2 flex gap-1 overflow-x-auto border-b border-line bg-bg/90 px-1 py-2 backdrop-blur">
+
+      <nav
+        aria-label="Settings sections"
+        className="sticky top-0 z-10 -mx-1 mb-3 flex gap-1 overflow-x-auto border-b border-border/60 bg-background/90 px-1 py-2 backdrop-blur"
+      >
         {SECTIONS.map(([id, label]) => (
           <button
             type="button"
             key={id}
-            onClick={() => document.getElementById(id)?.scrollIntoView({ block: "start", behavior: "smooth" })}
-            className={cx("whitespace-nowrap rounded-md px-2.5 py-1 text-[0.75rem] font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg", hash === id && "bg-hover text-fg")}
+            onClick={() => {
+              setActiveSection(id);
+              document.getElementById(id)?.scrollIntoView({ block: "start", behavior: "smooth" });
+            }}
+            className={cx(
+              "cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+              activeSection === id
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+            )}
           >
             {label}
           </button>
         ))}
       </nav>
-      <InlineError message={error} />
 
-      <Group id="appearance" title="Appearance" note="Dark is the default. System follows your OS.">
+      {error && (
+        <Alert variant="error" className="mb-3">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      <SettingsSection id="appearance" title="Appearance" note="Dark is the default. System follows your OS.">
         <Appearance onError={setError} />
-      </Group>
+      </SettingsSection>
 
-      <Group id="university" title="University" note="One sign-in connects Brightspace, your SIS portal and the degree audit.">
+      <SettingsSection
+        id="university"
+        title="University"
+        note="One sign-in connects Brightspace, your SIS portal and the degree audit."
+      >
         <University onError={setError} />
-      </Group>
+      </SettingsSection>
 
-      <Group id="ai" title="AI providers" note="Pick any provider and model — switch per message from the composer. Keys never leave this computer.">
+      <SettingsSection
+        id="ai"
+        title="AI providers"
+        note="Pick any provider and model — switch per message from the composer. Keys never leave this computer."
+      >
         <AiProviders />
-      </Group>
+      </SettingsSection>
 
-      <Group id="mcp" title="Local MCP server" note="Off by default. Only apps on this computer that you give the config to can connect.">
+      <SettingsSection
+        id="mcp"
+        title="Local MCP server"
+        note="Off by default. Only apps on this computer that you give the config to can connect."
+      >
         <McpGroup />
-      </Group>
+      </SettingsSection>
 
-      <Group id="data" title="Your data" note="Stored on this computer.">
+      <SettingsSection id="data" title="Your data" note="Stored locally on this computer.">
         <DataGroup />
-      </Group>
+      </SettingsSection>
     </div>
   );
 }

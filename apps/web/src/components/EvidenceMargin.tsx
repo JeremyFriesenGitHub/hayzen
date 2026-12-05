@@ -1,10 +1,13 @@
 import type { Source, SourceKind } from "@hayzen/contracts";
 import { resolveQuoteAnchor } from "@hayzen/core";
-import { ExternalLink, FileSearch, MapPin, X } from "lucide-react";
+import { AlertCircle, ExternalLink, FileSearch, MapPin, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Alert, AlertDescription } from "~/components/ui/alert";
+import { Button } from "~/components/ui/button";
+import { Spinner } from "~/components/ui/spinner";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useUi } from "~/state/store";
-import { AuthorityBadge, CourseTag, InlineError } from "./bits";
+import { AuthorityBadge, CourseTag } from "./bits";
 
 const KIND_LABEL: Readonly<Record<SourceKind, string>> = {
   brightspace_announcement: "Announcement",
@@ -44,16 +47,18 @@ function Excerpt({ source }: { readonly source: Source }) {
     return { before: "", quote: source.quote, after: "", anchored: false };
   }, [source]);
 
-  if (!parts.quote) return <p className="text-[0.8125rem] text-fg-subtle">This source has no archived text.</p>;
+  if (!parts.quote) return <p className="text-sm text-muted-foreground">This source has no archived text.</p>;
   return (
     <div>
-      <blockquote className="whitespace-pre-line rounded-md border border-line bg-surface-2 px-3 py-2.5 text-[0.8rem] leading-relaxed text-fg-muted">
+      <blockquote className="whitespace-pre-line rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
         {parts.before}
         <mark className="evidence">{parts.quote}</mark>
         {parts.after}
       </blockquote>
       {!parts.anchored && source.fullText && (
-        <p className="mt-2 text-[0.72rem] text-warn">The quote couldn't be located in the latest copy of this document.</p>
+        <p className="mt-2 text-xs text-warning-foreground">
+          The quote couldn&apos;t be located in the latest copy of this document.
+        </p>
       )}
     </div>
   );
@@ -95,7 +100,9 @@ export function EvidenceMargin() {
   const course = source?.courseId ? semester?.courses.find((c) => c.id === source.courseId) : undefined;
   const usedBy = source
     ? [
-        ...(semester?.changes.filter((c) => c.sourceIds.includes(source.id) && c.status === "pending").map((c) => `Pending change · ${c.entityTitle}`) ?? []),
+        ...(semester?.changes
+          .filter((c) => c.sourceIds.includes(source.id) && c.status === "pending")
+          .map((c) => `Pending change · ${c.entityTitle}`) ?? []),
         ...(semester?.assessments.filter((a) => a.sourceIds.includes(source.id)).map((a) => a.title) ?? []),
       ].slice(0, 5)
     : [];
@@ -108,64 +115,85 @@ export function EvidenceMargin() {
   return (
     <aside
       aria-label="Evidence"
-      className="enter fixed inset-y-0 right-0 z-40 flex w-[min(100vw,340px)] flex-none flex-col border-l border-line bg-surface shadow-[var(--shadow-pop)] lg:static lg:z-auto lg:w-[320px] lg:shadow-none"
+      className="enter fixed inset-y-0 right-0 z-40 flex w-[min(100vw,340px)] flex-none flex-col border-l border-border bg-card text-card-foreground shadow-lg/20 lg:static lg:z-auto lg:w-[320px] lg:shadow-none"
     >
-      <div className="flex h-11 flex-none items-center gap-2 border-b border-line px-4">
-        <FileSearch size={14} className="text-fg-subtle" />
-        <span className="text-[0.8125rem] font-medium">Evidence</span>
-        <span className="text-[0.72rem] text-fg-subtle">where this came from</span>
-        <button type="button" onClick={closeEvidence} className="btn btn-ghost btn-icon ml-auto -mr-1.5" aria-label="Close evidence">
-          <X size={15} />
-        </button>
+      <div className="flex h-11 flex-none items-center gap-2 border-b border-border/70 px-4">
+        <FileSearch className="size-3.5 text-muted-foreground" />
+        <span className="text-sm font-medium">Evidence</span>
+        <span className="text-xs text-muted-foreground">where this came from</span>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          onClick={closeEvidence}
+          className="ml-auto -mr-1.5"
+          aria-label="Close evidence"
+        >
+          <X />
+        </Button>
       </div>
+
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-4">
-
-      {!source && !error && <p className="text-[0.8125rem] text-fg-subtle">Opening source…</p>}
-      <InlineError message={error} />
-
-      {source && (
-        <div className="space-y-4">
-          <div>
-            <div className="mb-2 flex flex-wrap items-center gap-1.5">
-              <AuthorityBadge authority={source.authority} />
-              <CourseTag course={course} />
-            </div>
-            <h2 className="text-[0.9rem] font-semibold leading-snug">{source.title}</h2>
-            <p className="mt-1 text-[0.72rem] text-fg-subtle">
-              {KIND_LABEL[source.kind]} · archived{" "}
-              <span className="nums">
-                {new Date(source.observedAt).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" })}
-              </span>
-            </p>
+        {!source && !error && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Spinner className="size-3.5" /> Opening source…
           </div>
+        )}
+        {error && (
+          <Alert variant="error">
+            <AlertCircle />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
 
-          <Excerpt source={source} />
-
-          <p className="flex items-start gap-1.5 text-[0.72rem] text-fg-subtle">
-            <MapPin size={13} className="mt-px flex-none" />
-            {source.location}
-          </p>
-
-          {source.url && (
-            <button type="button" className="btn btn-secondary btn-sm w-full" onClick={() => openOriginal(source.url!)}>
-              <ExternalLink size={14} /> Open original
-            </button>
-          )}
-
-          {usedBy.length > 0 && (
-            <div className="border-t border-line pt-3">
-              <p className="eyebrow mb-1.5">Used for</p>
-              <ul className="space-y-1 text-[0.78rem] text-fg-muted">
-                {usedBy.map((u) => (
-                  <li key={u} className="truncate">
-                    {u}
-                  </li>
-                ))}
-              </ul>
+        {source && (
+          <div className="space-y-4">
+            <div>
+              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                <AuthorityBadge authority={source.authority} />
+                <CourseTag course={course} />
+              </div>
+              <h2 className="text-sm font-semibold leading-snug text-foreground">{source.title}</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {KIND_LABEL[source.kind]} · archived{" "}
+                <span className="tabular-nums">
+                  {new Date(source.observedAt).toLocaleDateString("en-CA", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  })}
+                </span>
+              </p>
             </div>
-          )}
-        </div>
-      )}
+
+            <Excerpt source={source} />
+
+            <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+              <MapPin className="mt-0.5 size-3.5 flex-none" />
+              {source.location}
+            </p>
+
+            {source.url && (
+              <Button size="sm" variant="outline" className="w-full" onClick={() => openOriginal(source.url!)}>
+                <ExternalLink /> Open original
+              </Button>
+            )}
+
+            {usedBy.length > 0 && (
+              <div className="border-t border-border/70 pt-3">
+                <p className="mb-1.5 text-[0.65rem] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Used for
+                </p>
+                <ul className="space-y-1 text-xs text-muted-foreground">
+                  {usedBy.map((u) => (
+                    <li key={u} className="truncate">
+                      {u}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </aside>
   );
