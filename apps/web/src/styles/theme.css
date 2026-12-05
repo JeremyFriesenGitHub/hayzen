@@ -1,0 +1,484 @@
+@import "tailwindcss";
+
+/* Fonts are bundled locally (latin subsets only) — no CDN, no network at startup. */
+@import "@fontsource/dm-sans/latin-400.css";
+@import "@fontsource/dm-sans/latin-500.css";
+@import "@fontsource/dm-sans/latin-600.css";
+@import "@fontsource/dm-sans/latin-700.css";
+@import "@fontsource/patrick-hand/latin-400.css";
+@import "@fontsource/caveat/latin-500.css";
+
+/* ── Hayzen tokens (DESIGN.md) ─────────────────────────────────────────────── */
+@theme {
+  --color-paper: #fffdf8;
+  --color-canvas: #f6f2e9;
+  --color-oat: #ece5d6;
+  --color-ink: #26221c;
+  --color-ink-soft: #3a352d;
+  --color-pencil: #756e62;
+  --color-rule: #e7e0d1;
+  --color-rule-strong: #d6ccb8;
+  --color-hl: #ddd5ff;
+  --color-hl-ink: #4537b3;
+
+  /* Urgency — always paired with a word. Never a course colour. */
+  --color-brick: #a8341f;
+  --color-brick-soft: #f8e0d8;
+  --color-amber: #8a5a00;
+  --color-amber-soft: #fbedc9;
+  --color-ok: #3f6b3a;
+  --color-ok-soft: #e3eedb;
+
+  /* Course identity — always paired with the course code. */
+  --color-moss: #4f6b37;
+  --color-moss-soft: #e4ecd8;
+  --color-plum: #7d3f70;
+  --color-plum-soft: #f1e1ec;
+  --color-denim: #35598a;
+  --color-denim-soft: #dfe7f3;
+  --color-ochre: #85600f;
+  --color-ochre-soft: #f6eccd;
+  --color-rose: #a0394f;
+  --color-rose-soft: #f8e0e5;
+
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-hand: "Patrick Hand", "Segoe Print", ui-sans-serif, sans-serif;
+  --font-note: "Caveat", "Segoe Print", cursive;
+
+  --shadow-paper: 0 1px 0 rgb(38 34 28 / 0.04), 0 6px 18px -10px rgb(38 34 28 / 0.22);
+  --shadow-pop: 0 2px 4px rgb(38 34 28 / 0.06), 0 18px 40px -16px rgb(38 34 28 / 0.35);
+
+  --ease-paper: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+/* ── Base ─────────────────────────────────────────────────────────────────── */
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--color-ink);
+    background-color: var(--color-canvas);
+    /* Faint 26px graph paper. Removed by calm mode. */
+    background-image:
+      linear-gradient(to right, rgb(117 110 98 / 0.075) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(117 110 98 / 0.075) 1px, transparent 1px);
+    background-size: 26px 26px;
+    overflow: hidden;
+  }
+  html[data-calm="true"] body {
+    background-image: none;
+  }
+  ::selection {
+    background: var(--color-hl);
+    color: var(--color-hl-ink);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-hl-ink);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  h1,
+  h2,
+  h3 {
+    margin: 0;
+    font-weight: 400;
+  }
+  a {
+    color: inherit;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-rule-strong) transparent;
+  }
+}
+
+/* ── Type helpers ─────────────────────────────────────────────────────────── */
+@utility font-title {
+  font-family: var(--font-hand);
+  font-weight: 400;
+  letter-spacing: 0.01em;
+}
+@utility margin-note {
+  font-family: var(--font-note);
+  font-weight: 500;
+  font-size: 1.15rem;
+  line-height: 1.1;
+  color: var(--color-pencil);
+}
+@utility nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+@utility eyebrow {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-pencil);
+}
+
+/* Page title gets a lavender highlighter stroke behind the lower half. */
+@utility page-title {
+  font-family: var(--font-hand);
+  font-size: 2.35rem;
+  line-height: 1.05;
+  display: inline;
+  background-image: linear-gradient(
+    to bottom,
+    transparent 58%,
+    var(--color-hl) 58%,
+    var(--color-hl) 90%,
+    transparent 90%
+  );
+  padding: 0 0.15em;
+  margin-left: -0.15em;
+  box-decoration-break: clone;
+}
+
+/* ── Surfaces ─────────────────────────────────────────────────────────────── */
+@utility sheet {
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule);
+  border-radius: 14px;
+  box-shadow: var(--shadow-paper);
+}
+@utility ruled {
+  & > * + * {
+    border-top: 1px solid var(--color-rule);
+  }
+}
+
+/* Washi tape strip: the one collage moment per screen. Hidden in calm mode. */
+@utility tape {
+  position: absolute;
+  width: 76px;
+  height: 20px;
+  background: rgb(221 213 255 / 0.72);
+  border-left: 1px dashed rgb(69 55 179 / 0.18);
+  border-right: 1px dashed rgb(69 55 179 / 0.18);
+  transform: rotate(-2deg);
+  pointer-events: none;
+  html[data-calm="true"] & {
+    display: none;
+  }
+}
+
+/* ── Buttons ──────────────────────────────────────────────────────────────── */
+@utility btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 2.25rem;
+  padding: 0 0.95rem;
+  border-radius: 9px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition:
+    background-color 150ms var(--ease-paper),
+    border-color 150ms var(--ease-paper),
+    transform 150ms var(--ease-paper),
+    opacity 150ms;
+  &:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  &:disabled {
+    opacity: 0.5;
+  }
+}
+@utility btn-ink {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  &:hover:not(:disabled) {
+    background: var(--color-ink-soft);
+  }
+}
+@utility btn-paper {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  border-color: var(--color-rule-strong);
+  &:hover:not(:disabled) {
+    background: var(--color-canvas);
+  }
+}
+@utility btn-ghost {
+  background: transparent;
+  color: var(--color-ink);
+  &:hover:not(:disabled) {
+    background: rgb(117 110 98 / 0.09);
+  }
+}
+@utility btn-danger {
+  background: var(--color-brick);
+  color: #fff;
+  &:hover:not(:disabled) {
+    background: #8f2b18;
+  }
+}
+@utility btn-sm {
+  height: 1.85rem;
+  padding: 0 0.65rem;
+  font-size: 0.8rem;
+  border-radius: 8px;
+}
+
+/* ── Paper inputs ─────────────────────────────────────────────────────────── */
+@utility field {
+  width: 100%;
+  height: 2.35rem;
+  padding: 0 0.75rem;
+  border-radius: 9px;
+  border: 1px solid var(--color-rule-strong);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 0.9rem;
+  transition:
+    border-color 150ms,
+    box-shadow 150ms;
+  &::placeholder {
+    color: rgb(117 110 98 / 0.75);
+  }
+  &:hover:not(:disabled) {
+    border-color: var(--color-pencil);
+  }
+  &:focus,
+  &:focus-visible {
+    outline: none;
+    border-color: var(--color-hl-ink);
+    box-shadow: 0 0 0 3px var(--color-hl);
+    border-radius: 9px;
+  }
+  &[aria-invalid="true"] {
+    border-color: var(--color-brick);
+  }
+  &:disabled {
+    opacity: 0.55;
+  }
+}
+
+/* Inline table cell editor: invisible until hovered/focused. */
+@utility cell-input {
+  width: 4.25rem;
+  height: 1.9rem;
+  padding: 0 0.4rem;
+  text-align: right;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color 150ms,
+    background 150ms;
+  &:hover {
+    border-color: var(--color-rule-strong);
+    background: var(--color-paper);
+  }
+  &:focus,
+  &:focus-visible {
+    outline: none;
+    border-color: var(--color-hl-ink);
+    background: var(--color-paper);
+    box-shadow: 0 0 0 3px var(--color-hl);
+  }
+  &::placeholder {
+    color: var(--color-rule-strong);
+  }
+}
+
+/* Remove number spinners everywhere — we never show browser defaults. */
+input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Hand-drawn checkbox: a pencil box that fills with ink. */
+@utility check {
+  appearance: none;
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  border: 1.5px solid var(--color-pencil);
+  border-radius: 5px 6px 5px 6px;
+  background: var(--color-paper);
+  display: grid;
+  place-content: center;
+  cursor: pointer;
+  transition:
+    background 150ms,
+    border-color 150ms;
+  &::after {
+    content: "";
+    width: 0.62rem;
+    height: 0.34rem;
+    border-left: 2px solid var(--color-paper);
+    border-bottom: 2px solid var(--color-paper);
+    transform: translateY(-1px) rotate(-45deg) scale(0);
+    transition: transform 150ms var(--ease-paper);
+  }
+  &:checked {
+    background: var(--color-ink);
+    border-color: var(--color-ink);
+  }
+  &:checked::after {
+    transform: translateY(-1px) rotate(-45deg) scale(1);
+  }
+  &:hover:not(:checked) {
+    border-color: var(--color-ink);
+  }
+}
+
+/* ── Course + urgency chips ───────────────────────────────────────────────── */
+@utility chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 1.4rem;
+  padding: 0 0.5rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* ── Popups (Base UI) ─────────────────────────────────────────────────────── */
+@utility popup {
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  outline: none;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms var(--ease-paper),
+    transform 150ms var(--ease-paper);
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.97) translateY(-2px);
+  }
+}
+@utility menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  cursor: default;
+  user-select: none;
+  outline: none;
+  &[data-highlighted] {
+    background: var(--color-hl);
+    color: var(--color-hl-ink);
+  }
+  &[data-disabled] {
+    opacity: 0.45;
+  }
+}
+
+/* ── Motion ───────────────────────────────────────────────────────────────── */
+@keyframes hz-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes hz-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes hz-indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+@utility enter {
+  animation: hz-fade-up 200ms var(--ease-paper) both;
+}
+@utility pulse-dot {
+  animation: hz-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Decorative rotation only outside calm mode. */
+html:not([data-calm="true"]) .scrap-tilt {
+  transform: rotate(-1.2deg);
+}
+html:not([data-calm="true"]) .scrap-tilt-r {
+  transform: rotate(0.9deg);
+}
+
+/* Quote highlight in the evidence margin. */
+mark.evidence {
+  background: linear-gradient(to bottom, transparent 12%, var(--color-hl) 12%, var(--color-hl) 92%, transparent 92%);
+  color: var(--color-ink);
+  padding: 0 1px;
+}
+
+/* Streaming caret. */
+.caret::after {
+  content: "";
+  display: inline-block;
+  width: 0.5ch;
+  height: 1em;
+  margin-left: 1px;
+  vertical-align: -0.15em;
+  background: var(--color-hl-ink);
+  animation: hz-pulse 1s steps(2) infinite;
+}
