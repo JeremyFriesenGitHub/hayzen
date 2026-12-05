@@ -3,12 +3,21 @@ import {
   HayzenRpcError,
   type Assessment,
   type Connection,
+  type ConnectionProvider,
   type Course,
   type Source,
   type SyncProgressEvent,
   type UniversityId,
 } from "@hayzen/contracts";
-import { extractRegisteredCourseCodes, KeyedLock, mapWithConcurrency } from "@hayzen/core";
+import {
+  extractRegisteredCourseCodes,
+  finalizeInterruptedConnection,
+  getUniversity,
+  isBannerSessionExpired,
+  KeyedLock,
+  mapWithConcurrency,
+  transitionConnection,
+} from "@hayzen/core";
 import type { BrightspaceBridge, ProposeChangeInput, SemesterStore } from "../interfaces.js";
 import {
   enrollmentToCourse,
@@ -30,7 +39,7 @@ const REQUEST_LIMIT = 90;
 
 export interface BrightspaceService {
   readonly status: () => Promise<Connection>;
-  readonly connect: (universityId?: UniversityId) => Promise<Connection>;
+  readonly connect: (universityId?: UniversityId, platform?: ConnectionProvider) => Promise<Connection>;
   readonly syncNow: (
     universityId?: UniversityId,
     signal?: AbortSignal,
@@ -75,7 +84,7 @@ export function createBrightspaceService(deps: {
 
     emitProgress: emit,
 
-    async connect(requestedUniversity) {
+    async connect(requestedUniversity, requestedPlatform) {
       if (!deps.bridge) {
         throw new HayzenRpcError(
           "Unavailable",
@@ -84,28 +93,180 @@ export function createBrightspaceService(deps: {
       }
       const universityId = await resolveUniversity(requestedUniversity);
       await deps.store.updateSettings({ universityId });
+      const uni = getUniversity(universityId);
+      const targetPlatform: ConnectionProvider = requestedPlatform ?? "brightspace";
+
+      const prevSemester = await deps.store.getSemester();
+      const prevByProvider = new Map(prevSemester.connections.map((c) => [c.provider, c]));
+      const prevTarget = prevByProvider.get(targetPlatform);
 
       const waiting: Connection = {
-        provider: "brightspace",
+        provider: targetPlatform,
         universityId,
         state: "waiting_for_signin",
+        ...(prevTarget?.lastSuccessAt ? { lastSuccessAt: prevTarget.lastSuccessAt } : {}),
         lastAttemptAt: new Date().toISOString(),
-        courseCount: 0,
+        courseCount: prevTarget?.courseCount ?? 0,
       };
       await deps.store.saveConnection(waiting);
 
-      await deps.bridge.openSignInWindow(universityId);
-      const signedIn = await deps.bridge.checkSession(universityId);
+      try {
+        await deps.bridge.openSignInWindow(universityId, targetPlatform);
+        const now = new Date().toISOString();
 
-      const next: Connection = {
-        provider: "brightspace",
-        universityId,
-        state: signedIn ? "connected" : "disconnected",
-        lastAttemptAt: new Date().toISOString(),
-        ...(signedIn ? { lastSuccessAt: new Date().toISOString() } : {}),
-        courseCount: (await deps.store.getConnection()).courseCount,
-      };
-      return deps.store.saveConnection(next);
+        // 1. Verify Brightspace session in the shared cookie jar
+        const prevBs = prevByProvider.get("brightspace");
+        const bsSignedIn = await deps.bridge.checkSession(universityId);
+        let bsConn: Connection;
+        if (bsSignedIn) {
+          bsConn = transitionConnection(prevBs, "brightspace", universityId, {
+            kind: "connected",
+            syncedAt: now,
+            courseCount: prevBs?.courseCount ?? 0,
+          })!;
+        } else if (targetPlatform === "brightspace") {
+          bsConn = {
+            provider: "brightspace",
+            universityId,
+            state: "disconnected",
+            ...(prevBs?.lastSuccessAt ? { lastSuccessAt: prevBs.lastSuccessAt } : {}),
+            lastAttemptAt: now,
+            courseCount: prevBs?.courseCount ?? 0,
+          };
+        } else {
+          bsConn = transitionConnection(prevBs, "brightspace", universityId, {
+            kind: "needs_reauth",
+            attemptAt: now,
+            error: "Brightspace session still needs sign-in.",
+          })!;
+        }
+        bsConn = await deps.store.saveConnection(bsConn);
+
+        let sisConn: Connection | undefined = prevByProvider.get("banner_sis");
+        let auditConn: Connection | undefined = prevByProvider.get("uachieve_audit");
+
+        // 2. Silently establish SIS and Degree Audit sessions using the same SSO cookie jar
+        //    before reporting connected, so one sign-in covers every platform.
+        const shouldWarmPortals = Boolean(deps.bridge.fetchPortalPage) && (bsSignedIn || targetPlatform !== "brightspace");
+        if (shouldWarmPortals && deps.bridge.fetchPortalPage) {
+          try {
+            if (uni.sis) {
+              const sis = uni.sis;
+              const prevSis = prevByProvider.get("banner_sis");
+              const base = sis.basePath.replace(/\/$/, "");
+              const schedProc = sis.detailScheduleProc ?? "bwskfshd.P_CrseSchdDetl";
+              try {
+                const res = await deps.bridge.fetchPortalPage(universityId, {
+                  entryUrl: sis.ssoEntryUrl,
+                  expectedOrigin: sis.origin,
+                  path: `${base}/${schedProc.replace(/^\//, "")}`,
+                  method: "GET",
+                  clearOriginCookiesBeforeEntry: true,
+                });
+                if (!res.redirectedToSso && res.status === 200 && !isBannerSessionExpired(res.html)) {
+                  sisConn = await deps.store.saveConnection(
+                    transitionConnection(prevSis, "banner_sis", universityId, {
+                      kind: "connected",
+                      syncedAt: now,
+                      courseCount: prevSis?.courseCount ?? 0,
+                    })!,
+                  );
+                } else if (res.redirectedToSso || res.status === 401 || isBannerSessionExpired(res.html)) {
+                  sisConn = await deps.store.saveConnection(
+                    transitionConnection(prevSis, "banner_sis", universityId, {
+                      kind: "needs_reauth",
+                      attemptAt: now,
+                      error: `Could not auto-authenticate ${uni.portalName}. Sign in again to refresh SSO.`,
+                    })!,
+                  );
+                } else {
+                  sisConn = await deps.store.saveConnection(
+                    transitionConnection(prevSis, "banner_sis", universityId, {
+                      kind: "error",
+                      attemptAt: now,
+                      error: `${uni.portalName} returned HTTP ${res.status}.`,
+                    })!,
+                  );
+                }
+              } catch (err) {
+                sisConn = await deps.store.saveConnection(
+                  transitionConnection(prevSis, "banner_sis", universityId, {
+                    kind: "error",
+                    attemptAt: now,
+                    error: err instanceof Error ? err.message : `Failed to establish ${uni.portalName} session.`,
+                  })!,
+                );
+              }
+            }
+
+            if (uni.audit) {
+              const audit = uni.audit;
+              const prevAudit = prevByProvider.get("uachieve_audit");
+              try {
+                const res = await deps.bridge.fetchPortalPage(universityId, {
+                  entryUrl: audit.dashboardUrl,
+                  expectedOrigin: audit.origin,
+                  path: audit.listPath,
+                  method: "GET",
+                });
+                if (!res.redirectedToSso && res.status === 200) {
+                  auditConn = await deps.store.saveConnection(
+                    transitionConnection(prevAudit, "uachieve_audit", universityId, {
+                      kind: "connected",
+                      syncedAt: now,
+                      courseCount: prevAudit?.courseCount ?? 0,
+                    })!,
+                  );
+                } else if (res.redirectedToSso || res.status === 401) {
+                  auditConn = await deps.store.saveConnection(
+                    transitionConnection(prevAudit, "uachieve_audit", universityId, {
+                      kind: "needs_reauth",
+                      attemptAt: now,
+                      error: "Could not auto-authenticate degree audit. Sign in again to refresh SSO.",
+                    })!,
+                  );
+                } else {
+                  auditConn = await deps.store.saveConnection(
+                    transitionConnection(prevAudit, "uachieve_audit", universityId, {
+                      kind: "error",
+                      attemptAt: now,
+                      error: `Degree audit returned HTTP ${res.status}.`,
+                    })!,
+                  );
+                }
+              } catch (err) {
+                auditConn = await deps.store.saveConnection(
+                  transitionConnection(prevAudit, "uachieve_audit", universityId, {
+                    kind: "error",
+                    attemptAt: now,
+                    error: err instanceof Error ? err.message : "Failed to establish degree audit session.",
+                  })!,
+                );
+              }
+            }
+          } finally {
+            await deps.bridge.endSync?.().catch(() => undefined);
+          }
+        }
+
+        if (targetPlatform === "banner_sis" && sisConn) return sisConn;
+        if (targetPlatform === "uachieve_audit" && auditConn) return auditConn;
+        return bsConn;
+      } finally {
+        const latest = await deps.store.getSemester().catch(() => null);
+        if (latest) {
+          const stuck = latest.connections.find(
+            (c) => c.provider === targetPlatform && c.state === "waiting_for_signin",
+          );
+          if (stuck) {
+            await deps.store
+              .saveConnection(
+                finalizeInterruptedConnection(stuck, new Date().toISOString(), "Sign-in was interrupted."),
+              )
+              .catch(() => undefined);
+          }
+        }
+      }
     },
 
     async syncNow(requestedUniversity, signal) {
@@ -337,8 +498,19 @@ export function createBrightspaceService(deps: {
 
     async disconnect() {
       const prev = await deps.store.getConnection();
+      const sem = await deps.store.getSemester();
       if (deps.bridge) {
         await deps.bridge.clearSession(prev.universityId);
+      }
+      for (const conn of sem.connections) {
+        if (conn.provider !== "brightspace") {
+          await deps.store.saveConnection({
+            provider: conn.provider,
+            universityId: prev.universityId,
+            state: "disconnected",
+            courseCount: 0,
+          });
+        }
       }
       return deps.store.saveConnection({
         provider: "brightspace",
