@@ -8,8 +8,9 @@ import type { ReactNode } from "react";
 type Template = TemplateStringsArray | string;
 type Values = ReadonlyArray<unknown>;
 
-function render(strings: Template, values: Values): string {
+function render(strings: Template, values: Values = []): string {
   if (typeof strings === "string") return strings;
+  if (!Array.isArray(strings)) return String(strings ?? "");
   return strings.reduce((out, part, i) => {
     if (i >= values.length) return out + part;
     const v = values[i];
@@ -22,8 +23,8 @@ function render(strings: Template, values: Values): string {
 
 export type Translate = (strings: Template, ...values: unknown[]) => string;
 
-function tagOrContext(first: Template | { readonly context?: string }, rest: Values) {
-  if (typeof first === "object" && !Array.isArray(first) && !("raw" in first)) {
+function tagOrContext(first: Template | { readonly context?: string }, ...rest: Values) {
+  if (first !== null && typeof first === "object" && !Array.isArray(first) && !("raw" in first)) {
     return (strings: Template, ...values: unknown[]) => render(strings, values);
   }
   return render(first as Template, rest);
