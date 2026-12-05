@@ -7,9 +7,12 @@ import {
   type SourceId,
 } from "@hayzen/contracts";
 import {
+  computeCgpaSummary,
   evaluateCourseGrades,
+  findFreeStudySlots,
   formatDueLabel,
   selectToday,
+  simulateCgpa,
   universityLetterGrade,
 } from "@hayzen/core";
 import type { SemesterStore } from "../interfaces.js";
@@ -123,9 +126,16 @@ export const HAYZEN_TOOLS = [
           return matches(`${c?.code ?? ""} ${s.title} ${s.quote} ${s.fullText ?? ""}`);
         })
         .slice(0, 10);
+      const exams = (semester.exams ?? []).filter((e) =>
+        matches(`${e.courseCode} ${e.title} ${e.location ?? ""} ${e.date} ${e.examType}`),
+      );
+      const transcript = (semester.transcript ?? [])
+        .filter((t) => matches(`${t.courseCode} ${t.title} ${t.termLabel} ${t.finalGrade}`))
+        .slice(0, 12);
 
       const sourceIds = new Set<SourceId>();
       for (const a of assessments) a.sourceIds.forEach((id) => sourceIds.add(id));
+      for (const e of exams) e.sourceIds.forEach((id) => sourceIds.add(id));
       for (const s of sources) sourceIds.add(s.id);
 
       return {
@@ -142,6 +152,8 @@ export const HAYZEN_TOOLS = [
             state: a.state,
             sourceIds: a.sourceIds,
           })),
+          exams,
+          transcript,
           sources: sources.map((s) => ({
             id: s.id,
             title: s.title,
@@ -152,7 +164,7 @@ export const HAYZEN_TOOLS = [
           })),
         },
         sourceIds: [...sourceIds],
-        summary: `Found ${courses.length} courses, ${assessments.length} assessments, ${sources.length} sources`,
+        summary: `Found ${courses.length} courses, ${assessments.length} assessments, ${exams.length} exams, ${sources.length} sources`,
       };
     },
   }),
@@ -363,6 +375,187 @@ export const HAYZEN_TOOLS = [
         sourceIds: input.sourceIds,
         summary: `Proposed ${input.field} change for ${assessment.title} (pending Inbox approval)`,
         proposedChangeId: change.id,
+      };
+    },
+  }),
+
+  defineTool({
+    name: "get_class_schedule",
+    description:
+      "Get the student's weekly class timetable (lectures, labs, tutorials, buildings, rooms, instructors, CRNs). Optionally filter by weekday or course code.",
+    readOnly: true,
+    inputSchema: z.object({
+      day: z.enum(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]).optional(),
+      courseCode: z.string().min(2).max(40).optional(),
+    }),
+    async execute({ day, courseCode }, store) {
+      const semester = await store.getSemester();
+      const courseMap = new Map(semester.courses.map((c) => [c.id, c]));
+      const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+      const filtered = semester.meetings
+        .filter((m) => (!day ? true : m.day === day))
+        .filter((m) => {
+          if (!courseCode) return true;
+          const code = m.courseCode ?? courseMap.get(m.courseId)?.code ?? "";
+          return norm(code) === norm(courseCode);
+        })
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+      const sources = semester.sources.filter((s) => s.kind === "banner_schedule");
+      return {
+        data: {
+          termLabel: semester.termLabel,
+          meetings: filtered.map((m) => ({
+            ...m,
+            courseCode: m.courseCode ?? courseMap.get(m.courseId)?.code,
+            courseName: courseMap.get(m.courseId)?.name,
+          })),
+        },
+        sourceIds: sources.map((s) => s.id),
+        summary: `${filtered.length} class meetings${day ? ` on ${day}` : ""}`,
+      };
+    },
+  }),
+
+  defineTool({
+    name: "get_exam_schedule",
+    description:
+      "Get the student's official exam schedule (dates, start/end times, duration, building/room, seat rows, delivery mode) and detect tight/back-to-back exam days.",
+    readOnly: true,
+    inputSchema: z.object({}),
+    async execute(_input, store) {
+      const semester = await store.getSemester();
+      const exams = [...(semester.exams ?? [])].sort((a, b) =>
+        `${a.date}T${a.startTime}`.localeCompare(`${b.date}T${b.startTime}`),
+      );
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const daysBetween = (a: string, b: string) =>
+        Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+      const tightPairs: Array<{ first: string; second: string; daysApart: number }> = [];
+      for (let i = 1; i < exams.length; i++) {
+        const diff = daysBetween(exams[i - 1]!.date, exams[i]!.date);
+        if (diff <= 1) {
+          tightPairs.push({
+            first: `${exams[i - 1]!.courseCode} (${exams[i - 1]!.date})`,
+            second: `${exams[i]!.courseCode} (${exams[i]!.date})`,
+            daysApart: diff,
+          });
+        }
+      }
+      const sourceIds = new Set<SourceId>();
+      for (const e of exams) e.sourceIds.forEach((id) => sourceIds.add(id));
+      for (const s of semester.sources) {
+        if (s.kind === "banner_exam") sourceIds.add(s.id);
+      }
+      return {
+        data: {
+          exams: exams.map((e) => ({
+            ...e,
+            daysFromToday: daysBetween(todayIso, e.date),
+          })),
+          tightPairs,
+        },
+        sourceIds: [...sourceIds],
+        summary: `${exams.length} scheduled exams${tightPairs.length ? ` (${tightPairs.length} tight/back-to-back)` : ""}`,
+      };
+    },
+  }),
+
+  defineTool({
+    name: "get_transcript_and_cgpa",
+    description:
+      "Get official past final grades by term, deterministic CGPA summary, student program/major/standing, and any administrative holds.",
+    readOnly: true,
+    inputSchema: z.object({}),
+    async execute(_input, store) {
+      const semester = await store.getSemester();
+      const cgpa = computeCgpaSummary(semester.transcript ?? [], semester.universityId);
+      const sourceIds = semester.sources
+        .filter((s) => s.kind === "banner_grades" || s.kind === "banner_holds" || s.kind === "banner_status")
+        .map((s) => s.id);
+      return {
+        data: {
+          profile: semester.profile ?? null,
+          holds: semester.holds ?? [],
+          cgpa,
+          transcript: semester.transcript ?? [],
+        },
+        sourceIds,
+        summary:
+          cgpa.cumulativeGpa !== null
+            ? `CGPA ${cgpa.cumulativeGpa}/${cgpa.gpaScale} across ${semester.transcript?.length ?? 0} courses`
+            : `${semester.transcript?.length ?? 0} transcript courses`,
+      };
+    },
+  }),
+
+  defineTool({
+    name: "simulate_cgpa",
+    description:
+      "Run Hayzen's deterministic CGPA projection calculator given hypothetical future/current course letter grades (e.g. 'A+', 'A', 'B+'). Never calculate CGPA manually.",
+    readOnly: true,
+    inputSchema: z.object({
+      plannedCourses: z
+        .array(
+          z.object({
+            courseCode: z.string().optional(),
+            credits: z.number().positive().default(0.5),
+            expectedGrade: z.string().min(1).max(4),
+          }),
+        )
+        .min(1)
+        .max(12),
+    }),
+    async execute({ plannedCourses }, store) {
+      const semester = await store.getSemester();
+      const sim = simulateCgpa(semester.transcript ?? [], plannedCourses, semester.universityId);
+      const sourceIds = semester.sources.filter((s) => s.kind === "banner_grades").map((s) => s.id);
+      return {
+        data: sim,
+        sourceIds,
+        summary: `Projected CGPA: ${sim.projectedGpa ?? "N/A"}/${sim.gpaScale}`,
+      };
+    },
+  }),
+
+  defineTool({
+    name: "get_degree_audit",
+    description:
+      "Get the student's degree audit (myAudit / uAchieve): overall & major GPA, earned vs required credits, completed vs remaining graduation requirements, and candidate electives/courses.",
+    readOnly: true,
+    inputSchema: z.object({}),
+    async execute(_input, store) {
+      const semester = await store.getSemester();
+      const audit = semester.degreeAudit ?? null;
+      const sourceIds = audit?.sourceId ? [audit.sourceId] : [];
+      return {
+        data: { degreeAudit: audit },
+        sourceIds,
+        summary: audit
+          ? `${audit.requirements.filter((r) => r.status !== "complete").length} open degree requirements`
+          : "No degree audit synced yet",
+      };
+    },
+  }),
+
+  defineTool({
+    name: "find_study_slots",
+    description:
+      "Deterministically find open study blocks in the student's real weekly class timetable (with buffer around lectures, labs, and tutorials).",
+    readOnly: true,
+    inputSchema: z.object({
+      days: z.array(z.enum(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])).optional(),
+      minDurationMinutes: z.number().int().min(30).max(360).default(60),
+    }),
+    async execute({ days, minDurationMinutes }, store) {
+      const semester = await store.getSemester();
+      const slots = findFreeStudySlots(semester.meetings, {
+        ...(days ? { days } : {}),
+        minDurationMinutes,
+      });
+      return {
+        data: { slots, totalFreeMinutes: slots.reduce((s, x) => s + x.durationMinutes, 0) },
+        sourceIds: [],
+        summary: `Found ${slots.length} open study blocks`,
       };
     },
   }),

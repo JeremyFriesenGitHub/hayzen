@@ -3,7 +3,14 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ChatMessage, SourceId } from "@hayzen/contracts";
-import { evaluateCourseGrades, formatDueLabel, selectToday, universityLetterGrade } from "@hayzen/core";
+import {
+  computeCgpaSummary,
+  evaluateCourseGrades,
+  findFreeStudySlots,
+  formatDueLabel,
+  selectToday,
+  universityLetterGrade,
+} from "@hayzen/core";
 import type { SemesterStore } from "../interfaces.js";
 
 export type LocalCliProviderId = "claude_cli" | "agy_cli" | "codex_cli";
@@ -130,6 +137,66 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
       const wStr = a.weight !== null ? `${a.weight}%` : "unweighted";
       const cites = a.sourceIds.length ? ` sources=[${a.sourceIds.map((s) => `S:${s}`).join(", ")}]` : "";
       lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr} | weight: ${wStr} | ${scoreStr}${cites}`);
+    }
+  }
+
+  if (semester.meetings.length > 0) {
+    lines.push("", "WEEKLY CLASS TIMETABLE:");
+    for (const m of semester.meetings.slice(0, 30)) {
+      lines.push(
+        `- ${m.day} ${m.startTime}-${m.endTime} | ${m.courseCode ?? m.courseId}${m.section ? `-${m.section}` : ""} (${m.kind}) | Room: ${m.location ?? "TBA"}${m.instructor ? ` | ${m.instructor}` : ""}`,
+      );
+    }
+    const freeSlots = findFreeStudySlots(semester.meetings, { minDurationMinutes: 90 }).slice(0, 12);
+    if (freeSlots.length > 0) {
+      lines.push("  Open study blocks (>=90m): " + freeSlots.map((s) => `${s.day} ${s.startTime}-${s.endTime}`).join(", "));
+    }
+  }
+
+  if ((semester.exams?.length ?? 0) > 0) {
+    lines.push("", "OFFICIAL EXAM SCHEDULE:");
+    for (const ex of semester.exams ?? []) {
+      const cites = ex.sourceIds.length ? ` ${ex.sourceIds.map((s) => `[S:${s}]`).join(" ")}` : "";
+      lines.push(
+        `- ${ex.date} ${ex.startTime}-${ex.endTime} | ${ex.courseCode}${ex.section ? `-${ex.section}` : ""} (${ex.examType}) | Bldg/Rm: ${ex.location ?? "TBA"}${ex.rows ? ` · Rows: ${ex.rows}` : ""} · ${ex.delivery}${cites}`,
+      );
+    }
+  }
+
+  if (semester.profile || (semester.transcript?.length ?? 0) > 0) {
+    const cgpa = computeCgpaSummary(semester.transcript ?? [], semester.universityId);
+    lines.push("", "STUDENT PROFILE, OFFICIAL TRANSCRIPT & DETERMINISTIC CGPA:");
+    if (semester.profile) {
+      lines.push(
+        `- Program: ${semester.profile.program ?? "Unknown"} | Major: ${semester.profile.major ?? "Unknown"} | Standing: ${semester.profile.academicStanding ?? "Unknown"}`,
+      );
+    }
+    if (cgpa.cumulativeGpa !== null) {
+      lines.push(
+        `- Cumulative GPA: ${cgpa.cumulativeGpa}/${cgpa.gpaScale} | Earned Credits: ${cgpa.totalEarnedCredits} | Recent terms: ${cgpa.terms.slice(0, 4).map((t) => `${t.termLabel}=${t.termGpa ?? "N/A"}`).join(", ")}`,
+      );
+    }
+    for (const tr of (semester.transcript ?? []).slice(0, 16)) {
+      lines.push(`    * ${tr.termLabel} · ${tr.courseCode} (${tr.title}): ${tr.finalGrade} (${tr.earnedCredits} cr)`);
+    }
+  }
+
+  if ((semester.holds?.length ?? 0) > 0) {
+    lines.push("", "ADMINISTRATIVE HOLDS:");
+    for (const h of semester.holds ?? []) {
+      lines.push(`- ${h.holdType}: ${h.reason} (blocks registration: ${h.blocksRegistration})`);
+    }
+  }
+
+  if (semester.degreeAudit) {
+    const a = semester.degreeAudit;
+    lines.push("", "DEGREE AUDIT (myAudit / uAchieve):");
+    lines.push(
+      `- ${a.program ?? "Program"} | Overall GPA: ${a.overallGpa ?? "N/A"} | Major GPA: ${a.majorGpa ?? "N/A"} | Credits: ${a.earnedCredits ?? "?"}/${a.requiredCredits ?? "?"}`,
+    );
+    for (const req of a.requirements.slice(0, 15)) {
+      const rem = req.remainingCourses.length ? ` | remaining: ${req.remainingCourses.join(", ")}` : "";
+      lines.push(`    * [${req.status.toUpperCase()}] ${req.title}${req.summary ? ` — ${req.summary}` : ""}${rem}`);
     }
   }
 

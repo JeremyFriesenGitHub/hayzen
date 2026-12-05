@@ -36,6 +36,7 @@ export interface BrightspaceService {
   ) => Promise<{ connection: Connection; coursesSynced: number; changesProposed: number }>;
   readonly disconnect: () => Promise<Connection>;
   readonly subscribeProgress: (listener: (event: SyncProgressEvent) => void) => () => void;
+  readonly emitProgress: (event: SyncProgressEvent) => void;
 }
 
 export function createBrightspaceService(deps: {
@@ -70,6 +71,8 @@ export function createBrightspaceService(deps: {
         progressListeners.delete(listener);
       };
     },
+
+    emitProgress: emit,
 
     async connect(requestedUniversity) {
       if (!deps.bridge) {

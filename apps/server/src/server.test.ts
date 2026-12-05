@@ -8,6 +8,7 @@ import { createSqliteSemesterStore } from "./store/sqlite-store.js";
 import { createBrightspaceService } from "./brightspace/sync.js";
 import { startRpcServer } from "./rpc/ws-server.js";
 import { createDevFileSecretStore } from "./secrets/file-secret-store.js";
+import { HAYZEN_TOOLS } from "./tools/registry.js";
 import type { AiService } from "./interfaces.js";
 
 const tempDirs: string[] = [];
@@ -80,6 +81,45 @@ describe("SqliteSemesterStore", () => {
       expect(realSem.origin).toBe("real");
       expect(realSem.courses.length).toBe(0);
       expect((await store.getSettings()).calmMode).toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("persists SIS exams, transcript, holds, degree audit, and serves the expanded AI tool suite", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+
+    try {
+      const demo = await store.getSemester();
+      expect(demo.exams.length).toBeGreaterThan(0);
+      expect(demo.transcript.length).toBeGreaterThan(0);
+      expect(demo.degreeAudit?.requirements.length).toBeGreaterThan(0);
+
+      // Thread create + delete
+      const t = await store.createThread("Exam prep");
+      expect((await store.listThreads()).some((x) => x.id === t.id)).toBe(true);
+      expect(await store.deleteThread(t.id)).toBe(true);
+      expect((await store.listThreads()).some((x) => x.id === t.id)).toBe(false);
+
+      // New elite student AI tools execute deterministically
+      const examTool = HAYZEN_TOOLS.find((x) => x.name === "get_exam_schedule")!;
+      const examRes = await (examTool.execute as (a: Record<string, unknown>, s: typeof store) => Promise<{ data: { exams: unknown[] } }>)({}, store);
+      expect(examRes.data.exams.length).toBeGreaterThan(0);
+
+      const cgpaTool = HAYZEN_TOOLS.find((x) => x.name === "simulate_cgpa")!;
+      const cgpaRes = await (cgpaTool.execute as (a: Record<string, unknown>, s: typeof store) => Promise<{ data: { projectedGpa: number } }>)(
+        { plannedCourses: [{ credits: 0.5, expectedGrade: "A+" }] },
+        store,
+      );
+      expect(cgpaRes.data.projectedGpa).toBeGreaterThan(0);
+
+      const slotsTool = HAYZEN_TOOLS.find((x) => x.name === "find_study_slots")!;
+      const slotsRes = await (slotsTool.execute as (a: Record<string, unknown>, s: typeof store) => Promise<{ data: { slots: unknown[] } }>)(
+        { minDurationMinutes: 60 },
+        store,
+      );
+      expect(slotsRes.data.slots.length).toBeGreaterThan(0);
     } finally {
       await store.close();
     }

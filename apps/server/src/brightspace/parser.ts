@@ -14,10 +14,10 @@ import {
   cleanAssessmentTitle,
   cleanCourseTitle,
   createQuoteAnchor,
+  getUniversity,
   htmlToPlainText,
   inferAssessmentKind,
   parseDueAt,
-  UNIVERSITIES,
 } from "@hayzen/core";
 
 const COURSE_COLORS: readonly CourseColor[] = ["denim", "moss", "ochre", "plum", "rose"];
@@ -235,7 +235,7 @@ export function parseCourseBrightspacePayload(input: {
   readonly gradesRaw?: unknown;
   readonly gradebook?: GradebookMeta;
 }): { readonly assessments: Assessment[]; readonly sources: Source[] } {
-  const origin = UNIVERSITIES[input.universityId].brightspaceOrigin;
+  const origin = getUniversity(input.universityId).brightspaceOrigin;
   const orgId = input.course.brightspaceOrgId ?? input.course.id;
   const courseHome = `${origin}/d2l/home/${orgId}`;
   const assessments: Assessment[] = [];

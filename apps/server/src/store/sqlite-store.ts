@@ -173,6 +173,24 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
       void notify(res.revision);
       return { coursesSynced: res.coursesSynced, changesProposed: res.changesProposed };
     },
+    async applySisSync(payload) {
+      const res = await call<{
+        meetingsSynced: number;
+        examsSynced: number;
+        transcriptCoursesSynced: number;
+        revision: number;
+      }>("applySisSync", payload);
+      void notify(res.revision);
+      return {
+        meetingsSynced: res.meetingsSynced,
+        examsSynced: res.examsSynced,
+        transcriptCoursesSynced: res.transcriptCoursesSynced,
+      };
+    },
+    async applyAuditSync(payload) {
+      const res = await call<{ revision: number }>("applyAuditSync", payload);
+      void notify(res.revision);
+    },
 
     async loadDemo() {
       const semester = await call<Awaited<ReturnType<SemesterStore["loadDemo"]>>>("loadDemo");
@@ -199,6 +217,7 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     listThreads: () => call("listThreads"),
     getThread: (threadId) => call("getThread", threadId),
     createThread: (title) => call("createThread", title),
+    deleteThread: (threadId) => call("deleteThread", threadId),
     appendMessage: (message) => call("appendMessage", message),
 
     async close() {

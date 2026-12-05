@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 /**
  * Low-RAM, durable SQLite pragmas inspired by t3code's Sqlite.ts:
@@ -123,6 +123,34 @@ export function migrateSqliteDatabase(db: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages (thread_id, created_at);
 
       PRAGMA user_version = 1;
+      COMMIT;
+    `);
+  }
+
+  if (version < 2) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+
+      CREATE TABLE IF NOT EXISTS exams (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_exams_date ON exams (date ASC);
+
+      CREATE TABLE IF NOT EXISTS transcript (
+        id TEXT PRIMARY KEY,
+        term_code TEXT NOT NULL,
+        json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_transcript_term ON transcript (term_code DESC);
+
+      CREATE TABLE IF NOT EXISTS holds (
+        id TEXT PRIMARY KEY,
+        json TEXT NOT NULL
+      );
+
+      PRAGMA user_version = 2;
       COMMIT;
     `);
   }

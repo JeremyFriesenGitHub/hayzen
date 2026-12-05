@@ -17,21 +17,27 @@ import {
   type ChatMessage,
   type ChatThread,
   type ChatThreadDetail,
+  type ClassMeeting,
   type Connection,
   type Course,
   type CourseColor,
   type CourseGradingRules,
   type CourseId,
+  type DegreeAuditSummary,
   type DueAt,
+  type ExamEvent,
   type Receipt,
   type ReceiptId,
   type SemesterOrigin,
   type SemesterView,
   type Source,
   type SourceId,
+  type StudentHold,
+  type StudentProfile,
   type Task,
   type TaskId,
   type ThreadId,
+  type TranscriptCourse,
   type UniversityId,
 } from "@hayzen/contracts";
 import { createDemoSemester } from "@hayzen/core";
@@ -140,6 +146,9 @@ export class SqliteEngine {
         "courses",
         "assessments",
         "meetings",
+        "exams",
+        "transcript",
+        "holds",
         "tasks",
         "sources",
         "changes",
@@ -156,6 +165,21 @@ export class SqliteEngine {
 
       const insMtg = db.prepare("INSERT INTO meetings (id, course_id, json) VALUES (?, ?, ?)");
       for (const m of semester.meetings) insMtg.run(m.id, m.courseId, JSON.stringify(m));
+
+      const insExam = db.prepare("INSERT INTO exams (id, date, json) VALUES (?, ?, ?)");
+      for (const ex of semester.exams ?? []) insExam.run(ex.id, ex.date, JSON.stringify(ex));
+
+      const insTr = db.prepare("INSERT INTO transcript (id, term_code, json) VALUES (?, ?, ?)");
+      for (const tr of semester.transcript ?? []) {
+        const key = `${tr.termCode}_${tr.courseCode.replace(/\s+/g, "")}_${tr.section ?? ""}`;
+        insTr.run(key, tr.termCode, JSON.stringify(tr));
+      }
+
+      const insHold = db.prepare("INSERT INTO holds (id, json) VALUES (?, ?)");
+      for (const h of semester.holds ?? []) insHold.run(h.id, JSON.stringify(h));
+
+      if (semester.profile) this.setMeta(db, "student_profile_json", JSON.stringify(semester.profile));
+      if (semester.degreeAudit) this.setMeta(db, "degree_audit_json", JSON.stringify(semester.degreeAudit));
 
       const insTask = db.prepare("INSERT INTO tasks (id, done, json) VALUES (?, ?, ?)");
       for (const t of semester.tasks) insTask.run(t.id, t.done ? 1 : 0, JSON.stringify(t));
@@ -201,6 +225,11 @@ export class SqliteEngine {
       this.getMeta(this.activeDb, "term_label") ??
       (this.origin === "demo" ? "Fall 2026 (Demo)" : "Current Semester");
 
+    const profileRaw = this.getMeta(this.activeDb, "student_profile_json");
+    const auditRaw = this.getMeta(this.activeDb, "degree_audit_json");
+    const profile = profileRaw ? (JSON.parse(profileRaw) as StudentProfile) : undefined;
+    const degreeAudit = auditRaw ? (JSON.parse(auditRaw) as DegreeAuditSummary) : undefined;
+
     const base: SemesterView = {
       revision: this.getRevision(),
       origin: this.origin,
@@ -208,7 +237,12 @@ export class SqliteEngine {
       termLabel,
       courses: this.readAllJson<Course>("courses"),
       assessments: this.readAllJson<Assessment>("assessments"),
-      meetings: this.readAllJson<SemesterView["meetings"][number]>("meetings"),
+      meetings: this.readAllJson<ClassMeeting>("meetings"),
+      exams: this.readAllJson<ExamEvent>("exams", "date ASC"),
+      transcript: this.readAllJson<TranscriptCourse>("transcript", "term_code DESC"),
+      holds: this.readAllJson<StudentHold>("holds"),
+      ...(profile ? { profile } : {}),
+      ...(degreeAudit ? { degreeAudit } : {}),
       tasks: this.readAllJson<Task>("tasks"),
       changes: this.readAllJson<Change>("changes", "created_at DESC"),
       sources: this.readAllJson<Source>("sources"),
@@ -724,6 +758,137 @@ export class SqliteEngine {
     }
   }
 
+  applySisSync(payload: {
+    universityId: UniversityId;
+    meetings: ReadonlyArray<ClassMeeting>;
+    exams: ReadonlyArray<ExamEvent>;
+    transcript: ReadonlyArray<TranscriptCourse>;
+    holds: ReadonlyArray<StudentHold>;
+    profile?: StudentProfile | undefined;
+    sources: ReadonlyArray<Source>;
+    termLabel?: string | undefined;
+    syncedAt: string;
+  }): { meetingsSynced: number; examsSynced: number; transcriptCoursesSynced: number; revision: number } {
+    if (this.origin === "demo") {
+      this.switchOrigin("real");
+    }
+
+    this.activeDb.exec("BEGIN IMMEDIATE;");
+    try {
+      if (payload.meetings.length > 0) {
+        this.activeDb.exec("DELETE FROM meetings;");
+        const insMtg = this.activeDb.prepare(
+          "INSERT INTO meetings (id, course_id, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET course_id = excluded.course_id, json = excluded.json",
+        );
+        for (const m of payload.meetings) insMtg.run(m.id, m.courseId, JSON.stringify(m));
+      }
+
+      if (payload.exams.length > 0) {
+        this.activeDb.exec("DELETE FROM exams;");
+        const insExam = this.activeDb.prepare(
+          "INSERT INTO exams (id, date, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET date = excluded.date, json = excluded.json",
+        );
+        for (const ex of payload.exams) insExam.run(ex.id, ex.date, JSON.stringify(ex));
+      }
+
+      if (payload.transcript.length > 0) {
+        const insTr = this.activeDb.prepare(
+          "INSERT INTO transcript (id, term_code, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET term_code = excluded.term_code, json = excluded.json",
+        );
+        for (const tr of payload.transcript) {
+          const key = `${tr.termCode}_${tr.courseCode.replace(/\s+/g, "")}_${tr.section ?? ""}`;
+          insTr.run(key, tr.termCode, JSON.stringify(tr));
+        }
+      }
+
+      this.activeDb.exec("DELETE FROM holds;");
+      const insHold = this.activeDb.prepare("INSERT INTO holds (id, json) VALUES (?, ?)");
+      for (const h of payload.holds) insHold.run(h.id, JSON.stringify(h));
+
+      if (payload.profile) {
+        this.setMeta(this.activeDb, "student_profile_json", JSON.stringify(payload.profile));
+      }
+      if (payload.termLabel) {
+        this.setMeta(this.activeDb, "term_label", payload.termLabel);
+      }
+
+      const insSrc = this.activeDb.prepare(
+        "INSERT INTO sources (id, course_id, content_hash, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content_hash = excluded.content_hash, json = excluded.json",
+      );
+      for (const s of payload.sources) {
+        insSrc.run(s.id, s.courseId ?? null, s.contentHash ?? null, JSON.stringify(s));
+      }
+
+      this.setMeta(this.activeDb, "last_synced_at", payload.syncedAt);
+      const conn: Connection = {
+        provider: "banner_sis",
+        universityId: payload.universityId,
+        state: "connected",
+        lastSuccessAt: payload.syncedAt,
+        lastAttemptAt: payload.syncedAt,
+        courseCount: new Set(payload.meetings.map((m) => m.courseCode ?? m.courseId)).size,
+      };
+      this.activeDb
+        .prepare(
+          "INSERT INTO connections (provider, json) VALUES (?, ?) ON CONFLICT(provider) DO UPDATE SET json = excluded.json",
+        )
+        .run(conn.provider, JSON.stringify(conn));
+
+      const revision = this.bumpRevision();
+      this.activeDb.exec("COMMIT;");
+      return {
+        meetingsSynced: payload.meetings.length,
+        examsSynced: payload.exams.length,
+        transcriptCoursesSynced: payload.transcript.length,
+        revision,
+      };
+    } catch (err) {
+      this.activeDb.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  applyAuditSync(payload: {
+    universityId: UniversityId;
+    degreeAudit: DegreeAuditSummary;
+    sources: ReadonlyArray<Source>;
+    syncedAt: string;
+  }): { revision: number } {
+    if (this.origin === "demo") {
+      this.switchOrigin("real");
+    }
+
+    this.activeDb.exec("BEGIN IMMEDIATE;");
+    try {
+      this.setMeta(this.activeDb, "degree_audit_json", JSON.stringify(payload.degreeAudit));
+      const insSrc = this.activeDb.prepare(
+        "INSERT INTO sources (id, course_id, content_hash, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content_hash = excluded.content_hash, json = excluded.json",
+      );
+      for (const s of payload.sources) {
+        insSrc.run(s.id, s.courseId ?? null, s.contentHash ?? null, JSON.stringify(s));
+      }
+      const conn: Connection = {
+        provider: "uachieve_audit",
+        universityId: payload.universityId,
+        state: "connected",
+        lastSuccessAt: payload.syncedAt,
+        lastAttemptAt: payload.syncedAt,
+        courseCount: payload.degreeAudit.requirements.length,
+      };
+      this.activeDb
+        .prepare(
+          "INSERT INTO connections (provider, json) VALUES (?, ?) ON CONFLICT(provider) DO UPDATE SET json = excluded.json",
+        )
+        .run(conn.provider, JSON.stringify(conn));
+      const revision = this.bumpRevision();
+      this.activeDb.exec("COMMIT;");
+      return { revision };
+    } catch (err) {
+      this.activeDb.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
   loadDemo(): SemesterView {
     this.switchOrigin("demo");
     this.seedSemester(this.activeDb, createDemoSemester());
@@ -857,6 +1022,11 @@ export class SqliteEngine {
       .prepare("INSERT INTO chat_threads (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
       .run(id, cleanTitle, now, now);
     return { id, title: cleanTitle, createdAt: now, updatedAt: now, messageCount: 0 };
+  }
+
+  deleteThread(threadId: ThreadId): boolean {
+    const res = this.activeDb.prepare("DELETE FROM chat_threads WHERE id = ?").run(threadId);
+    return Number(res.changes) > 0;
   }
 
   appendMessage(message: ChatMessage): ChatMessage {

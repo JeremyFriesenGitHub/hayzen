@@ -19,7 +19,9 @@ import type {
   CourseColor,
   CourseGradingRules,
   CourseId,
+  DegreeAuditSummary,
   DueAt,
+  ExamEvent,
   ProviderConfig,
   Receipt,
   SaveProviderInput,
@@ -27,10 +29,14 @@ import type {
   SemesterView,
   Source,
   SourceId,
+  StudentHold,
+  StudentProfile,
   Task,
   TaskId,
   ThreadId,
+  TranscriptCourse,
   UniversityId,
+  ClassMeeting,
 } from "@hayzen/contracts";
 
 /**
@@ -55,6 +61,23 @@ export interface BrightspaceFetchResult {
   readonly redirectedToSso: boolean;
 }
 
+export interface PortalFetchOptions {
+  readonly entryUrl: string;
+  readonly expectedOrigin: string;
+  readonly path: string;
+  readonly method?: "GET" | "POST" | undefined;
+  readonly body?: string | undefined;
+  /** Clears only cookies on `expectedOrigin` before loading `entryUrl` so SSO IdP cookies survive. */
+  readonly clearOriginCookiesBeforeEntry?: boolean | undefined;
+}
+
+export interface PortalFetchResult {
+  readonly status: number;
+  readonly html: string;
+  readonly finalUrl: string;
+  readonly redirectedToSso: boolean;
+}
+
 export interface BrightspaceBridge {
   readonly openSignInWindow: (universityId: UniversityId) => Promise<void>;
   readonly checkSession: (universityId: UniversityId) => Promise<boolean>;
@@ -65,6 +88,11 @@ export interface BrightspaceBridge {
     apiPath: string,
     signal?: AbortSignal,
   ) => Promise<BrightspaceFetchResult>;
+  readonly fetchPortalPage?: (
+    universityId: UniversityId,
+    opts: PortalFetchOptions,
+    signal?: AbortSignal,
+  ) => Promise<PortalFetchResult>;
   readonly clearSession: (universityId: UniversityId) => Promise<void>;
 }
 
@@ -146,6 +174,23 @@ export interface SemesterStore {
     proposedChanges: ReadonlyArray<ProposeChangeInput>;
     syncedAt: string;
   }) => Promise<{ coursesSynced: number; changesProposed: number }>;
+  readonly applySisSync: (payload: {
+    universityId: UniversityId;
+    meetings: ReadonlyArray<ClassMeeting>;
+    exams: ReadonlyArray<ExamEvent>;
+    transcript: ReadonlyArray<TranscriptCourse>;
+    holds: ReadonlyArray<StudentHold>;
+    profile?: StudentProfile | undefined;
+    sources: ReadonlyArray<Source>;
+    termLabel?: string | undefined;
+    syncedAt: string;
+  }) => Promise<{ meetingsSynced: number; examsSynced: number; transcriptCoursesSynced: number }>;
+  readonly applyAuditSync: (payload: {
+    universityId: UniversityId;
+    degreeAudit: DegreeAuditSummary;
+    sources: ReadonlyArray<Source>;
+    syncedAt: string;
+  }) => Promise<void>;
 
   // Demo isolation (demo.db vs hayzen.db)
   readonly loadDemo: () => Promise<SemesterView>;
@@ -189,6 +234,7 @@ export interface SemesterStore {
   readonly listThreads: () => Promise<ReadonlyArray<ChatThread>>;
   readonly getThread: (threadId: ThreadId) => Promise<ChatThreadDetail | null>;
   readonly createThread: (title: string) => Promise<ChatThread>;
+  readonly deleteThread: (threadId: ThreadId) => Promise<boolean>;
   readonly appendMessage: (message: ChatMessage) => Promise<ChatMessage>;
 
   readonly close: () => Promise<void>;

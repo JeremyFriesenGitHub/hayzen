@@ -10,6 +10,8 @@ import {
   type RpcServerFrame,
 } from "@hayzen/contracts";
 import type { AiService, BrightspaceBridge, SemesterStore, SecretStore } from "../interfaces.js";
+import { listUniversitySummaries } from "@hayzen/core";
+import { syncUniversityAll } from "../connectors/university-sync.js";
 import type { BrightspaceService } from "../brightspace/sync.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-http.js";
 import { getMcpToolDescriptors } from "../tools/registry.js";
@@ -340,6 +342,17 @@ async function dispatchUnary(
       return src;
     }
 
+    case "university.list":
+      return listUniversitySummaries();
+    case "university.syncAll":
+      return syncUniversityAll({
+        store,
+        bridge,
+        brightspace,
+        universityId: input.universityId as never,
+        onProgress: brightspace.emitProgress,
+      });
+
     case "brightspace.status":
       return brightspace.status();
     case "brightspace.connect":
@@ -378,6 +391,8 @@ async function dispatchUnary(
     }
     case "chat.cancel":
       return { cancelled: ai.cancelChat(input.threadId as never) };
+    case "chat.thread.delete":
+      return { deleted: await store.deleteThread(input.threadId as never) };
 
     case "settings.get":
       return store.getSettings();
