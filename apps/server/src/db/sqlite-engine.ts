@@ -722,8 +722,11 @@ export class SqliteEngine {
       );
       for (const c of payload.courses) {
         const prev = existingCourses.get(c.id);
-        const merged: Course =
-          !c.grading && prev?.grading ? { ...c, grading: prev.grading } : c;
+        const merged: Course = {
+          ...c,
+          ...(!c.grading && prev?.grading ? { grading: prev.grading } : {}),
+          ...(!c.instructor && prev?.instructor ? { instructor: prev.instructor } : {}),
+        };
         insCourse.run(merged.id, JSON.stringify(merged));
       }
 
@@ -819,6 +822,36 @@ export class SqliteEngine {
           "INSERT INTO meetings (id, course_id, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET course_id = excluded.course_id, json = excluded.json",
         );
         for (const m of payload.meetings) insMtg.run(m.id, m.courseId, JSON.stringify(m));
+
+        // Backfill missing course instructors from synced Banner meetings (preferring Lecture instructors).
+        const normCode = (s: string) => s.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+        const instrByCourseId = new Map<string, { instructor: string; isLecture: boolean }>();
+        const instrByCode = new Map<string, { instructor: string; isLecture: boolean }>();
+        for (const m of payload.meetings) {
+          const instr = m.instructor?.trim();
+          if (!instr) continue;
+          const isLecture = m.kind === "Lecture";
+          const prevId = instrByCourseId.get(m.courseId);
+          if (!prevId || (isLecture && !prevId.isLecture)) {
+            instrByCourseId.set(m.courseId, { instructor: instr, isLecture });
+          }
+          if (m.courseCode) {
+            const key = normCode(m.courseCode);
+            const prevCode = instrByCode.get(key);
+            if (!prevCode || (isLecture && !prevCode.isLecture)) {
+              instrByCode.set(key, { instructor: instr, isLecture });
+            }
+          }
+        }
+        const updCourse = this.activeDb.prepare("UPDATE courses SET json = ? WHERE id = ?");
+        for (const course of this.readAllJson<Course>("courses")) {
+          const matched =
+            instrByCourseId.get(course.id)?.instructor ??
+            instrByCode.get(normCode(course.code))?.instructor;
+          if (matched && course.instructor !== matched) {
+            updCourse.run(JSON.stringify({ ...course, instructor: matched }), course.id);
+          }
+        }
       }
 
       if (payload.exams.length > 0) {

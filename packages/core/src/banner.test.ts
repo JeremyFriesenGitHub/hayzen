@@ -3,9 +3,12 @@ import {
   parseBannerDetailSchedule,
   parseBannerFinalGrades,
   parseBannerHolds,
+  parseBannerMetaRefresh,
+  parseBannerTermForm,
   parseBannerTermOptions,
   parseCarletonExamSchedule,
   parseUAchieveAuditHtml,
+  rankBannerTermOptions,
 } from "./banner.js";
 import { computeCgpaSummary, findFreeStudySlots, simulateCgpa } from "./cgpa.js";
 import { listUniversitySummaries } from "./universities.js";
@@ -138,5 +141,119 @@ describe("Banner SSB & Carleton parsers", () => {
     expect(audit.requirements[0]!.status).toBe("complete");
     expect(audit.requirements[1]!.remainingCourses).toContain("ECOR 3800");
     expect(listUniversitySummaries().find((u) => u.id === "carleton")?.capabilities.singleSso).toBe(true);
+  });
+
+  it("parses real Banner 8 captiontext detail schedules inside nested plaintable wrappers without duplicating rows", () => {
+    const html = `
+      <table class="plaintable" summary="Page layout">
+        <tr><td>
+          <table class="datadisplaytable" summary="This layout table is used to present the schedule course detail">
+            <caption class="captiontext"><a href="/prod/bwskfshd.P_CrseSchdDetl">Intro to Digital Systems - SYSC 2310 - A</a></caption>
+            <tr><th class="ddlabel">Associated Term:</th><td class="dddefault">Fall 2026</td></tr>
+            <tr><th class="ddlabel">CRN:</th><td class="dddefault">34476</td></tr>
+            <tr><th class="ddlabel">Status:</th><td class="dddefault">**Registered**</td></tr>
+            <tr><th class="ddlabel">Assigned Instructor:</th><td class="dddefault">Dr. Ada Lovelace (<abbr title="Primary">P</abbr>)</td></tr>
+            <tr><th class="ddlabel">Credits:</th><td class="dddefault">0.500</td></tr>
+          </table>
+          <table class="plaintable"><tr><td>spacer</td></tr></table>
+          <table class="datadisplaytable" summary="Scheduled meeting times">
+            <caption class="captiontext">Scheduled Meeting Times</caption>
+            <tr>
+              <th class="ddheader">Type</th><th class="ddheader">Time</th><th class="ddheader">Days</th>
+              <th class="ddheader">Where</th><th class="ddheader">Date Range</th>
+              <th class="ddheader">Schedule Type</th><th class="ddheader">Instructors</th>
+            </tr>
+            <tr>
+              <td class="dddefault">Class</td>
+              <td class="dddefault">2:35 pm – 3:55 pm</td>
+              <td class="dddefault">TR</td>
+              <td class="dddefault">Mackenzie Building 3275</td>
+              <td class="dddefault">09-SEP-2026 – 08-DEC-2026</td>
+              <td class="dddefault">Lecture</td>
+              <td class="dddefault">Dr. Ada Lovelace (<abbr title="Primary">P</abbr>)</td>
+            </tr>
+          </table>
+          <table class="datadisplaytable" summary="Lab course detail">
+            <caption class="captiontext">Intro to Digital Systems - SYSC 2310 - L4E</caption>
+            <tr><th class="ddlabel">Associated Term:</th><td class="dddefault">Fall 2026</td></tr>
+            <tr><th class="ddlabel">CRN:</th><td class="dddefault">34477</td></tr>
+            <tr><th class="ddlabel">Assigned Instructor:</th><td class="dddefault">TBA</td></tr>
+          </table>
+          <table class="datadisplaytable" summary="Lab meeting times">
+            <caption class="captiontext">Scheduled Meeting Times</caption>
+            <tr>
+              <th>Type</th><th>Time</th><th>Days</th><th>Where</th><th>Date Range</th><th>Schedule Type</th><th>Instructors</th>
+            </tr>
+            <tr>
+              <td>Class</td><td>11:35 am - 2:25 pm</td><td>W</td><td>ME 4390</td><td>Sep 09, 2026 - Dec 08, 2026</td><td>Laboratory</td><td>TBA</td>
+            </tr>
+          </table>
+        </td></tr>
+      </table>
+    `;
+
+    const parsed = parseBannerDetailSchedule(html);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]!.courseCode).toBe("SYSC 2310");
+    expect(parsed[0]!.section).toBe("A");
+    expect(parsed[0]!.instructor).toBe("Dr. Ada Lovelace");
+    expect(parsed[0]!.meetings).toHaveLength(2);
+    expect(parsed[0]!.meetings[0]).toMatchObject({
+      day: "Tue",
+      startTime: "14:35",
+      endTime: "15:55",
+      location: "Mackenzie Building 3275",
+      instructor: "Dr. Ada Lovelace",
+      startDate: "2026-09-09",
+      endDate: "2026-12-08",
+      kind: "Lecture",
+    });
+
+    expect(parsed[1]!.courseCode).toBe("SYSC 2310");
+    expect(parsed[1]!.section).toBe("L4E");
+    expect(parsed[1]!.instructor).toBeUndefined();
+    expect(parsed[1]!.meetings).toHaveLength(1);
+    expect(parsed[1]!.meetings[0]).toMatchObject({
+      day: "Wed",
+      startTime: "11:35",
+      endTime: "14:25",
+      location: "ME 4390",
+      kind: "Lab",
+    });
+  });
+
+  it("ranks the current Fall 2026 (View only) term ahead of Winter 2027 in December 2026 and parses Banner term forms", () => {
+    const html = `
+      <form action="/prod/bwcklibs.P_StoreTerm" method="post">
+        <input type="hidden" name="name_var_name" value="term_in" />
+        <input type="hidden" name="calling_proc_name" value="bwskfshd.P_CrseSchdDetl" />
+        <select name="term_in">
+          <option value="202710">Winter 2027</option>
+          <option value="202630">Fall 2026 (View only)</option>
+          <option value="202620">Summer 2026 (View only)</option>
+          <option value="202610">Winter 2026 (View only)</option>
+        </select>
+      </form>
+    `;
+    const options = parseBannerTermOptions(html);
+    const ranked = rankBannerTermOptions(options, new Date("2026-12-05T15:00:00Z"));
+    expect(ranked[0]?.code).toBe("202630");
+    expect(ranked[0]?.label).toContain("Fall 2026");
+
+    const form = parseBannerTermForm(html);
+    expect(form).toEqual({
+      action: "/prod/bwcklibs.P_StoreTerm",
+      hiddenFields: {
+        name_var_name: "term_in",
+        calling_proc_name: "bwskfshd.P_CrseSchdDetl",
+      },
+    });
+
+    expect(
+      parseBannerMetaRefresh('<meta http-equiv="refresh" content="0;url=/prod/bwskfshd.P_CrseSchdDetl">'),
+    ).toBe("/prod/bwskfshd.P_CrseSchdDetl");
+    expect(
+      parseBannerMetaRefresh('<meta http-equiv="refresh" content="0;url=/prod/twbkwbis.p_idm_logout">'),
+    ).toBeNull();
   });
 });

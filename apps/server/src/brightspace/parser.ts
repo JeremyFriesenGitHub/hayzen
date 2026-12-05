@@ -18,6 +18,7 @@ import {
   cleanAssessmentTitle,
   cleanCourseTitle,
   createQuoteAnchor,
+  extractCompanionShellInfo,
   extractCourseCode,
   getUniversity,
   htmlToPlainText,
@@ -162,10 +163,21 @@ export function enrollmentToCourse(
   index: number,
   universityId: UniversityId,
 ): Course {
+  // If a standalone Lab/Tutorial shell has no parent lecture course, label it clearly so it never looks like a duplicate lecture.
+  const compInfo =
+    extractCompanionShellInfo(e.rawName ?? e.name) ??
+    extractCompanionShellInfo(e.rawCode ?? e.code);
+  const labelAlreadyPresent =
+    compInfo != null && new RegExp(`\\b(?:${compInfo.kind}|${compInfo.section})\\b`, "i").test(e.name);
+  const name =
+    compInfo && !labelAlreadyPresent
+      ? `${e.name} (${compInfo.kind} ${compInfo.section})`
+      : e.name;
+
   return {
     id: `course_bs_${e.orgId}` as CourseId,
     code: e.code,
-    name: e.name,
+    name,
     color: COURSE_COLORS[index % COURSE_COLORS.length] ?? "denim",
     term: e.term,
     universityId,

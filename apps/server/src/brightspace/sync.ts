@@ -10,7 +10,9 @@ import {
   type UniversityId,
 } from "@hayzen/contracts";
 import {
+  extractCompanionShellInfo,
   extractRegisteredCourseCodes,
+  selectCurrentTermCourseGroups,
   finalizeInterruptedConnection,
   getUniversity,
   isBannerSessionExpired,
@@ -26,7 +28,6 @@ import {
   parseBrightspaceEnrollments,
   parseBrightspaceGradebook,
   parseCourseBrightspacePayload,
-  selectCurrentTermEnrollments,
 } from "./parser.js";
 
 class SsoReauthRequiredError extends Error {
@@ -370,43 +371,32 @@ export function createBrightspaceService(deps: {
             now: syncNowDate,
             tz: settings.timezone,
           });
-          const courses: Course[] = selectCurrentTermEnrollments(allEnrollments, {
+          const courseGroups = selectCurrentTermCourseGroups(allEnrollments, {
             now: syncNowDate,
             timezone: settings.timezone,
             registeredCourseCodes,
-          }).map((e, idx) => enrollmentToCourse(e, idx, universityId));
+          });
+          const courses: Course[] = courseGroups.map((g, idx) => enrollmentToCourse(g.primary, idx, universityId));
           const existingById = new Map(existingSemester.assessments.map((a) => [a.id, a]));
           const allAssessments: Assessment[] = [];
           const allSources: Source[] = [];
           const proposedChanges: ProposeChangeInput[] = [];
           const observedAt = new Date().toISOString();
 
-          for (let i = 0; i < courses.length; i++) {
-            const course = courses[i]!;
-            const orgId = course.brightspaceOrgId!;
-            emit({
-              platform: "brightspace",
-              phase: "fetching",
-              message: `Reading ${course.code}…`,
-              done: i,
-              total: courses.length,
-            });
-
+          const fetchShellPayload = async (targetCourse: Course, shellOrgId: string) => {
             const coursePaths = [
-              `/d2l/api/le/${le}/${orgId}/news/`,
-              `/d2l/api/le/${le}/${orgId}/dropbox/folders/`,
-              `/d2l/api/le/${le}/${orgId}/quizzes/`,
-              `/d2l/api/le/${le}/${orgId}/grades/values/myGradeValues/`,
-              `/d2l/api/le/${le}/${orgId}/grades/setup/`,
-              `/d2l/api/le/${le}/${orgId}/grades/categories/`,
-              `/d2l/api/le/${le}/${orgId}/content/toc`,
+              `/d2l/api/le/${le}/${shellOrgId}/news/`,
+              `/d2l/api/le/${le}/${shellOrgId}/dropbox/folders/`,
+              `/d2l/api/le/${le}/${shellOrgId}/quizzes/`,
+              `/d2l/api/le/${le}/${shellOrgId}/grades/values/myGradeValues/`,
+              `/d2l/api/le/${le}/${shellOrgId}/grades/setup/`,
+              `/d2l/api/le/${le}/${shellOrgId}/grades/categories/`,
+              `/d2l/api/le/${le}/${shellOrgId}/content/toc`,
             ] as const;
             const [announcementsRaw, assignmentsRaw, quizzesRaw, gradesRaw, gradeSetup, gradeCats, contentTocRaw] =
               await mapWithConcurrency(coursePaths, 2, (path) => getD2l(path, true));
-
-            // Upsert Brightspace Content files as lazy metadata rows (never overwrite cached/indexed files)
             if (contentTocRaw) {
-              const tocMaterials = parseBrightspaceContentToc(contentTocRaw, course.id, orgId, observedAt);
+              const tocMaterials = parseBrightspaceContentToc(contentTocRaw, targetCourse.id, shellOrgId, observedAt);
               for (const mat of tocMaterials) {
                 const prevMat = await deps.store.getMaterial(mat.id);
                 if (!prevMat) {
@@ -416,10 +406,9 @@ export function createBrightspaceService(deps: {
                 }
               }
             }
-
             const gradebook = parseBrightspaceGradebook(gradeSetup, gradeCats);
-            const parsed = parseCourseBrightspacePayload({
-              course,
+            return parseCourseBrightspacePayload({
+              course: targetCourse,
               universityId,
               timezone: settings.timezone,
               observedAt,
@@ -429,11 +418,57 @@ export function createBrightspaceService(deps: {
               gradesRaw,
               gradebook,
             });
+          };
 
+          for (let i = 0; i < courses.length; i++) {
+            const course = courses[i]!;
+            const group = courseGroups[i]!;
+            const orgId = course.brightspaceOrgId!;
+            emit({
+              platform: "brightspace",
+              phase: "fetching",
+              message: group.companions.length > 0 ? `Reading ${course.code} (+ lab/tutorial)…` : `Reading ${course.code}…`,
+              done: i,
+              total: courses.length,
+            });
+
+            const parsed = await fetchShellPayload(course, orgId);
             allSources.push(...parsed.sources);
+            const courseAssessments: Assessment[] = [...parsed.assessments];
+            const primaryTitles = new Set(courseAssessments.map((a) => a.title.trim().toLowerCase()));
+            const primaryWeightSum = courseAssessments.reduce((sum, a) => sum + (a.weight ?? 0), 0);
+
+            // Merge companion Lab/Tutorial Brightspace shells (e.g. SYSC2310L4E) cleanly under the parent course
+            for (const comp of group.companions) {
+              const compInfo = extractCompanionShellInfo(comp.rawName ?? comp.name) ?? extractCompanionShellInfo(comp.rawCode ?? comp.code);
+              const compLabel = compInfo ? `${compInfo.kind} ${compInfo.section}` : comp.code;
+              emit({
+                platform: "brightspace",
+                phase: "fetching",
+                message: `Reading ${course.code} (${compLabel})…`,
+                done: i,
+                total: courses.length,
+              });
+              const compParsed = await fetchShellPayload(course, comp.orgId);
+              allSources.push(...compParsed.sources);
+              const compWeightSum = compParsed.assessments.reduce((sum, a) => sum + (a.weight ?? 0), 0);
+              // Only preserve companion weights if combining with parent does not inflate total weight past 105%
+              const preserveWeights = primaryWeightSum + compWeightSum <= 105;
+              for (const a of compParsed.assessments) {
+                if (primaryTitles.has(a.title.trim().toLowerCase())) continue;
+                primaryTitles.add(a.title.trim().toLowerCase());
+                const noteSuffix = `From ${compLabel}`;
+                courseAssessments.push({
+                  ...a,
+                  id: `${a.id}_c${comp.orgId}` as Assessment["id"],
+                  weight: preserveWeights ? a.weight : null,
+                  notes: a.notes ? `${a.notes} · ${noteSuffix}` : noteSuffix,
+                });
+              }
+            }
 
             // Reconcile against existing assessments: propose Inbox changes instead of silently overwriting dates/weights
-            for (const fresh of parsed.assessments) {
+            for (const fresh of courseAssessments) {
               const prev = existingById.get(fresh.id);
               if (prev) {
                 const prevDueDate = prev.due?.date ?? prev.due?.instant ?? "";

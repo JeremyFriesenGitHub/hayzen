@@ -341,4 +341,149 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
       await store.close();
     }
   });
+
+  it("merges companion Brightspace lab shells under parent course, syncs Banner captiontext timetable, and backfills course instructor", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const nowYear = new Date().getFullYear();
+    const nowMonth = new Date().getMonth() + 1;
+    const termSuffix = nowMonth <= 4 ? "10" : nowMonth <= 8 ? "20" : "30";
+    const termSeason = nowMonth <= 4 ? "Winter" : nowMonth <= 8 ? "Summer" : "Fall";
+    const activeTermCode = `${nowYear}${termSuffix}`;
+    const startIso = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    const endIso = new Date(Date.now() + 20 * 86_400_000).toISOString();
+
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      beginSync: async () => undefined,
+      endSync: async () => undefined,
+      clearSession: async () => undefined,
+      fetchJson: async (_uni, path) => {
+        if (path === "/d2l/api/versions/") {
+          return {
+            status: 200,
+            isJson: true,
+            redirectedToSso: false,
+            data: [
+              { ProductCode: "lp", LatestVersion: "1.45" },
+              { ProductCode: "le", LatestVersion: "1.74" },
+            ],
+          };
+        }
+        if (path.includes("/enrollments/myenrollments/")) {
+          return {
+            status: 200,
+            isJson: true,
+            redirectedToSso: false,
+            data: {
+              Items: [
+                {
+                  OrgUnit: {
+                    Id: 77001,
+                    Name: `SYSC2310A Intro to Digital Systems (LEC) ${termSeason} ${nowYear}`,
+                    Code: `34476.${activeTermCode}`,
+                    Type: { Id: 3 },
+                  },
+                  Access: { CanAccess: true, IsActive: true, StartDate: startIso, EndDate: endIso },
+                },
+                {
+                  OrgUnit: {
+                    Id: 77002,
+                    Name: "SYSC2310L4E Intro to Digital Systems",
+                    Code: `34477.${activeTermCode}`,
+                    Type: { Id: 3 },
+                  },
+                  Access: { CanAccess: true, IsActive: true, StartDate: startIso, EndDate: endIso },
+                },
+              ],
+              PagingInfo: { Bookmark: null, HasMoreItems: false },
+            },
+          };
+        }
+        if (path.includes("/77001/dropbox/folders/")) {
+          return {
+            status: 200,
+            isJson: true,
+            redirectedToSso: false,
+            data: [{ Id: 11, Name: "Assignment 5", DueDate: endIso }],
+          };
+        }
+        if (path.includes("/77002/dropbox/folders/")) {
+          return {
+            status: 200,
+            isJson: true,
+            redirectedToSso: false,
+            data: [{ Id: 22, Name: "Lab 6", DueDate: endIso }],
+          };
+        }
+        return { status: 200, isJson: true, redirectedToSso: false, data: [] };
+      },
+      fetchPortalPage: async (_uni, opts) => {
+        if (opts.expectedOrigin === "https://central.carleton.ca") {
+          if (opts.path.includes("bwskfshd.P_CrseSchdDetl") && opts.method === "GET") {
+            return {
+              status: 200,
+              finalUrl: `${opts.expectedOrigin}${opts.path}`,
+              redirectedToSso: false,
+              html: `
+                <form action="/prod/bwcklibs.P_StoreTerm" method="post">
+                  <input type="hidden" name="calling_proc_name" value="bwskfshd.P_CrseSchdDetl" />
+                  <select name="term_in">
+                    <option value="${nowYear + 1}10">Winter ${nowYear + 1}</option>
+                    <option value="${activeTermCode}">${termSeason} ${nowYear} (View only)</option>
+                  </select>
+                </form>
+              `,
+            };
+          }
+          if (opts.path.includes("bwcklibs.P_StoreTerm") && opts.method === "POST") {
+            expect(opts.body).toContain(`term_in=${activeTermCode}`);
+            expect(opts.body).toContain("calling_proc_name=bwskfshd.P_CrseSchdDetl");
+            return {
+              status: 200,
+              finalUrl: `${opts.expectedOrigin}/prod/bwskfshd.P_CrseSchdDetl`,
+              redirectedToSso: false,
+              html: `
+                <table class="plaintable"><tr><td>
+                  <table class="datadisplaytable">
+                    <caption class="captiontext">Intro to Digital Systems - SYSC 2310 - A</caption>
+                    <tr><th class="ddlabel">Associated Term:</th><td class="dddefault">${termSeason} ${nowYear}</td></tr>
+                    <tr><th class="ddlabel">CRN:</th><td class="dddefault">34476</td></tr>
+                    <tr><th class="ddlabel">Assigned Instructor:</th><td class="dddefault">Dr. Grace Hopper (<abbr title="Primary">P</abbr>)</td></tr>
+                  </table>
+                  <table class="datadisplaytable">
+                    <caption class="captiontext">Scheduled Meeting Times</caption>
+                    <tr><th>Type</th><th>Time</th><th>Days</th><th>Where</th><th>Date Range</th><th>Schedule Type</th><th>Instructors</th></tr>
+                    <tr><td>Class</td><td>2:35 pm - 3:55 pm</td><td>TR</td><td>ME 3275</td><td>Sep 09, ${nowYear} - Dec 08, ${nowYear}</td><td>Lecture</td><td>Dr. Grace Hopper (<abbr title="Primary">P</abbr>)</td></tr>
+                  </table>
+                </td></tr></table>
+              `,
+            };
+          }
+          return { status: 200, finalUrl: `${opts.expectedOrigin}${opts.path}`, redirectedToSso: false, html: "<html><body></body></html>" };
+        }
+        return { status: 200, finalUrl: `${opts.expectedOrigin}${opts.path}`, redirectedToSso: false, html: "<html><body></body></html>" };
+      },
+    };
+
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      const res = await syncUniversityAll({ store, bridge, brightspace, universityId: "carleton" });
+      expect(res.coursesSynced).toBe(1);
+      expect(res.meetingsSynced).toBe(2);
+
+      const sem = await store.getSemester();
+      expect(sem.courses).toHaveLength(1);
+      expect(sem.courses[0]!.code).toBe("SYSC 2310");
+      expect(sem.courses[0]!.name).toBe("Intro to Digital Systems");
+      expect(sem.courses[0]!.instructor).toBe("Dr. Grace Hopper");
+      expect(sem.assessments.map((a) => a.title).sort()).toEqual(["Assignment 5", "Lab 6"]);
+      expect(sem.assessments.every((a) => a.courseId === sem.courses[0]!.id)).toBe(true);
+      expect(sem.meetings).toHaveLength(2);
+      expect(sem.meetings.every((m) => m.courseId === sem.courses[0]!.id)).toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
 });

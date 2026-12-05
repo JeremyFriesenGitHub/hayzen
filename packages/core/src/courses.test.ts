@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { ClassMeeting, CourseId, ExamEvent, ExamId, MeetingId } from "@hayzen/contracts";
+import { cleanCourseTitle } from "./clean.js";
 import {
   classifyDateWindow,
   classifyTermRelativeToDate,
+  extractCompanionShellInfo,
   extractCourseCode,
   extractRegisteredCourseCodes,
   isLikelyAcademicCourse,
   parseAcademicTerm,
   pickCurrentSemesterOrgUnit,
+  selectCurrentTermCourseGroups,
   selectCurrentTermCourses,
   type EnrollmentCandidate,
 } from "./courses.js";
@@ -316,5 +319,46 @@ describe("current-term course selection", () => {
 
     const selected = selectCurrentTermCourses(enrollments, { now: DEC_5_2026, semesters });
     expect(selected.map((e) => e.orgId)).toEqual(["10"]);
+  });
+
+  it("extracts glued lab shells like SYSC2310L4E (34477.202630) and groups them under parent SYSC 2310", () => {
+    expect(extractCourseCode("SYSC2310L4E Intro to Digital Systems")).toBe("SYSC 2310");
+    expect(extractCourseCode("COMP3005L01 Database Management Systems")).toBe("COMP 3005");
+    expect(extractCourseCode("ECOR1031T2 Programming and Data Management")).toBe("ECOR 1031");
+    expect(extractCompanionShellInfo("SYSC2310L4E Intro to Digital Systems")).toEqual({
+      kind: "Lab",
+      section: "L4E",
+    });
+    expect(cleanCourseTitle("SYSC2310L4E Intro to Digital Systems", "SYSC 2310")).toBe(
+      "Intro to Digital Systems",
+    );
+
+    const enrollments: EnrollmentCandidate[] = [
+      makeEnrollment({
+        orgId: "9001",
+        code: "SYSC 2310",
+        name: "Intro to Digital Systems",
+        rawName: "SYSC2310L4E Intro to Digital Systems",
+        rawCode: "34477.202630",
+        term: "Fall 2026",
+        startDate: "2026-09-01T04:00:00Z",
+        endDate: "2026-12-22T04:59:00Z",
+      }),
+      makeEnrollment({
+        orgId: "9002",
+        code: "SYSC 2310",
+        name: "Intro to Digital Systems",
+        rawName: "SYSC2310A Intro to Digital Systems (LEC) Fall 2026",
+        rawCode: "34476.202630",
+        term: "Fall 2026",
+        startDate: "2026-09-01T04:00:00Z",
+        endDate: "2026-12-22T04:59:00Z",
+      }),
+    ];
+
+    const groups = selectCurrentTermCourseGroups(enrollments, { now: DEC_5_2026 });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.primary.orgId).toBe("9002");
+    expect(groups[0]!.companions.map((c) => c.orgId)).toEqual(["9001"]);
   });
 });

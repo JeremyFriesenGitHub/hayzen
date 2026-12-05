@@ -70,6 +70,16 @@ export function parseBannerDate(raw: string): IsoDate | undefined {
   }
   const iso = s.match(/^(\d{4}-\d{2}-\d{2})$/);
   if (iso) return iso[1];
+  const dmy = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
+  if (dmy) {
+    const m = MONTHS[dmy[2]!.toLowerCase()];
+    if (m) return `${dmy[3]}-${m}-${dmy[1]!.padStart(2, "0")}`;
+  }
+  const fullMonth = s.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(\d{4})$/);
+  if (fullMonth) {
+    const m = MONTHS[fullMonth[1]!.toLowerCase()];
+    if (m) return `${fullMonth[3]}-${m}-${fullMonth[2]!.padStart(2, "0")}`;
+  }
   return undefined;
 }
 
@@ -120,12 +130,63 @@ function mapScheduleKind(raw: string): ClassMeeting["kind"] {
   return "Lecture";
 }
 
+/**
+ * Stack-based balanced `<table>...</table>` extractor in document order.
+ * Unlike a naive non-greedy regex, handles Ellucian Banner SSB's nested layout tables
+ * (`<table class="plaintable">` wrapping `<table class="datadisplaytable">`) without
+ * truncating inner data tables or duplicating rows from outer layout wrappers.
+ */
 function extractTables(html: string): string[] {
-  const out: string[] = [];
-  const re = /<table\b[^>]*>[\s\S]*?<\/table>/gi;
+  const found: Array<{ start: number; html: string; hasNestedTable: boolean }> = [];
+  const tagRe = /<\/?table\b[^>]*>/gi;
+  const stack: Array<{ start: number; hasNestedTable: boolean }> = [];
   let m: RegExpExecArray | null;
-  while ((m = re.exec(html)) !== null) out.push(m[0]);
-  return out;
+  while ((m = tagRe.exec(html)) !== null) {
+    const token = m[0];
+    if (token[1] === "/") {
+      const frame = stack.pop();
+      if (frame !== undefined) {
+        found.push({
+          start: frame.start,
+          html: html.slice(frame.start, m.index + token.length),
+          hasNestedTable: frame.hasNestedTable,
+        });
+      }
+    } else if (!/\/>\s*$/.test(token)) {
+      if (stack.length > 0) {
+        stack[stack.length - 1]!.hasNestedTable = true;
+      }
+      stack.push({ start: m.index, hasNestedTable: false });
+    }
+  }
+  found.sort((a, b) => a.start - b.start);
+  // Keep leaf tables plus any outer table that explicitly carries class="datadisplaytable" on its own tag.
+  return found
+    .filter((t) => !t.hasNestedTable || isDataDisplayTable(t.html))
+    .map((t) => t.html);
+}
+
+/** Checks only the opening `<table>` tag so outer `<table class="plaintable">` wrappers never falsely match. */
+function isDataDisplayTable(tableHtml: string): boolean {
+  return /^<table\b[^>]*\bclass\s*=\s*["'][^"']*\bdatadisplaytable\b/i.test(tableHtml);
+}
+
+function extractTableCaption(tableHtml: string): string | null {
+  const m = tableHtml.match(/<caption\b[^>]*>([\s\S]*?)<\/caption>/i);
+  if (!m) return null;
+  const text = stripHtml(m[1]!);
+  return text || null;
+}
+
+function cleanBannerInstructor(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/\s*\(\s*P\s*\)\s*/gi, " ")
+    .replace(/\s*,\s*$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || /^(?:tba|to be announced|staff)$/i.test(cleaned)) return undefined;
+  return cleaned;
 }
 
 function extractRows(tableHtml: string): Array<Array<{ tag: "th" | "td"; cls: string; text: string }>> {
@@ -169,6 +230,87 @@ export function parseBannerTermOptions(html: string): Array<{ code: string; labe
   return out;
 }
 
+export interface ParsedBannerTermForm {
+  readonly action?: string;
+  readonly hiddenFields: Readonly<Record<string, string>>;
+}
+
+/**
+ * Extracts the `<form>` containing `<select name="term_in">` from a Banner SSB term-selector page,
+ * including its `action` attribute (e.g. `/prod/bwskfshd.P_CrseSchdDetl` or `/prod/bwcklibs.P_StoreTerm`)
+ * and any hidden `<input type="hidden">` fields required by Banner's PL/SQL handler.
+ */
+export function parseBannerTermForm(html: string): ParsedBannerTermForm | null {
+  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = formRe.exec(html)) !== null) {
+    const attrs = m[1]!;
+    const body = m[2]!;
+    if (!/<select\b[^>]*name\s*=\s*["']term_in["']/i.test(body)) continue;
+    const actionMatch = attrs.match(/\baction\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const action = (actionMatch?.[1] ?? actionMatch?.[2] ?? actionMatch?.[3])?.trim();
+    const hiddenFields: Record<string, string> = {};
+    const inputRe = /<input\b([^>]*)>/gi;
+    let inp: RegExpExecArray | null;
+    while ((inp = inputRe.exec(body)) !== null) {
+      const ia = inp[1]!;
+      if (!/\btype\s*=\s*["']?hidden["']?/i.test(ia)) continue;
+      const nameM = ia.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const valM = ia.match(/\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const name = (nameM?.[1] ?? nameM?.[2] ?? nameM?.[3])?.trim();
+      if (name && name !== "term_in") {
+        hiddenFields[name] = (valM?.[1] ?? valM?.[2] ?? valM?.[3] ?? "").replace(/&amp;/g, "&");
+      }
+    }
+    return {
+      ...(action ? { action: action.replace(/&amp;/g, "&") } : {}),
+      hiddenFields,
+    };
+  }
+  return null;
+}
+
+/** Extracts a non-logout `<meta http-equiv="refresh" content="0;url=...">` redirect path from Banner HTML. */
+export function parseBannerMetaRefresh(html: string): string | null {
+  if (isBannerSessionExpired(html)) return null;
+  const m = html.match(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"';\s]+)/i);
+  const url = m?.[1]?.trim();
+  if (!url || /p_idm_logout|wsignout/i.test(url)) return null;
+  return url.replace(/&amp;/g, "&");
+}
+
+/**
+ * Ranks Banner term options so the active calendar term (e.g. `202630` Fall 2026 in Sep–Dec,
+ * `202610` Winter 2026 in Jan–Apr, `202620` Summer 2026 in May–Aug) is always tried first,
+ * followed by other active current-year terms before View-only or future terms.
+ */
+export function rankBannerTermOptions(
+  options: ReadonlyArray<{ readonly code: string; readonly label: string }>,
+  now = new Date(),
+): Array<{ code: string; label: string }> {
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const expectedSuffix = month <= 4 ? "10" : month <= 8 ? "20" : "30";
+  const expectedCode = `${year}${expectedSuffix}`;
+  const expectedSeasonRe = month <= 4 ? /\bwinter\b/i : month <= 8 ? /\bsummer\b/i : /\bfall\b/i;
+
+  const score = (t: { readonly code: string; readonly label: string }): number => {
+    let s = 0;
+    const isViewOnly = /view only/i.test(t.label);
+    if (!isViewOnly) s += 100;
+    if (t.code === expectedCode) s += 500;
+    if (expectedSeasonRe.test(t.label) && t.label.includes(String(year))) s += 400;
+    if (t.code.startsWith(String(year)) || t.label.includes(String(year))) s += 150;
+    // Slightly prefer nearer terms over far-past terms
+    const termNum = Number(t.code) || 0;
+    const targetNum = Number(expectedCode) || 0;
+    s -= Math.min(200, Math.abs(termNum - targetNum) / 5);
+    return s;
+  };
+
+  return [...options].sort((a, b) => score(b) - score(a));
+}
+
 export interface ParsedBannerCourseDetail {
   readonly courseCode: string;
   readonly section: string;
@@ -181,9 +323,40 @@ export interface ParsedBannerCourseDetail {
   readonly meetings: ReadonlyArray<ClassMeeting>;
 }
 
+const COURSE_HEADER_RE = /^(.+?)\s+[-–—]\s+([A-Z]{2,5}\s*\d{3,4}[A-Z]?)\s+[-–—]\s+([A-Z0-9]+)$/i;
+
+function extractCourseHeaderFromTable(
+  tbl: string,
+  rows: ReturnType<typeof extractRows>,
+): { headerText: string; metaStartRow: number } | null {
+  const caption = extractTableCaption(tbl);
+  if (caption && !/^Scheduled Meeting Times$/i.test(caption)) {
+    const hasCourseMeta = rows.some((r) => {
+      const k = r[0]?.text.replace(/:$/, "").toLowerCase() ?? "";
+      return k === "crn" || k === "associated term" || k === "assigned instructor";
+    });
+    if (COURSE_HEADER_RE.test(caption) || hasCourseMeta) {
+      return { headerText: caption, metaStartRow: 0 };
+    }
+  }
+  const titleCell = rows[0]?.[0];
+  if (titleCell && /ddtitle/i.test(titleCell.cls)) {
+    return { headerText: titleCell.text, metaStartRow: 1 };
+  }
+  return null;
+}
+
+function isMeetingTimesTable(tbl: string): boolean {
+  if (/Scheduled Meeting Times/i.test(tbl)) return true;
+  if (!isDataDisplayTable(tbl)) return false;
+  const r0 = extractRows(tbl)[0]?.map((c) => c.text.toLowerCase()) ?? [];
+  return r0.some((h) => h.includes("time")) && r0.some((h) => h.includes("days")) && r0.some((h) => h.includes("where"));
+}
+
 /**
  * Parses Ellucian Banner `bwskfshd.P_CrseSchdDetl` (Student Detail Schedule).
- * Pairs each course metadata table with its immediately following "Scheduled Meeting Times" table.
+ * Supports both real Banner 8 `<caption class="captiontext">` course headers and `<th class="ddtitle">` headers,
+ * pairing each course metadata table with its following "Scheduled Meeting Times" table.
  */
 export function parseBannerDetailSchedule(
   html: string,
@@ -194,21 +367,21 @@ export function parseBannerDetailSchedule(
 
   for (let i = 0; i < tables.length; i++) {
     const tbl = tables[i]!;
-    if (!/datadisplaytable/i.test(tbl)) continue;
+    if (!isDataDisplayTable(tbl)) continue;
     const rows = extractRows(tbl);
-    const titleCell = rows[0]?.[0];
-    if (!titleCell || !/ddtitle/i.test(titleCell.cls)) continue;
+    const headerInfo = extractCourseHeaderFromTable(tbl, rows);
+    if (!headerInfo) continue;
 
-    // Format: "Programming and Data Management - ECOR 1031 - A"
-    const headerMatch = titleCell.text.match(/^(.+?)\s+-\s+([A-Z]{2,5}\s*\d{3,4}[A-Z]?)\s+-\s+([A-Z0-9]+)$/i);
-    const title = headerMatch ? headerMatch[1]!.trim() : titleCell.text;
+    // Format: "Programming and Data Management - ECOR 1031 - A" or "Intro to Digital Systems - SYSC 2310 - L4E"
+    const headerMatch = headerInfo.headerText.match(COURSE_HEADER_RE);
+    const title = headerMatch ? headerMatch[1]!.trim() : headerInfo.headerText;
     const courseCode = headerMatch
-      ? headerMatch[2]!.replace(/\s+/g, " ").toUpperCase()
-      : titleCell.text.slice(0, 20);
+      ? headerMatch[2]!.replace(/^([A-Z]{2,5})\s*(\d)/i, "$1 $2").replace(/\s+/g, " ").toUpperCase()
+      : headerInfo.headerText.slice(0, 20);
     const section = headerMatch ? headerMatch[3]!.toUpperCase() : "";
 
     const meta = new Map<string, string>();
-    for (const r of rows.slice(1)) {
+    for (const r of rows.slice(headerInfo.metaStartRow)) {
       if (r.length >= 2) {
         meta.set(r[0]!.text.replace(/:$/, "").toLowerCase(), r[1]!.text);
       }
@@ -216,7 +389,7 @@ export function parseBannerDetailSchedule(
 
     const crn = meta.get("crn") ?? "";
     const termLabel = meta.get("associated term") ?? "";
-    const instructor = meta.get("assigned instructor") || undefined;
+    const instructor = cleanBannerInstructor(meta.get("assigned instructor"));
     const credits = Number.parseFloat(meta.get("credits") ?? "0") || 0;
     const status = meta.get("status") ?? "";
     const courseId =
@@ -224,8 +397,22 @@ export function parseBannerDetailSchedule(
       (`course_banner_${courseCode.toLowerCase().replace(/[^a-z0-9]+/g, "")}` as CourseId);
 
     const meetings: ClassMeeting[] = [];
-    const nextTbl = tables[i + 1];
-    if (nextTbl && /Scheduled Meeting Times/i.test(nextTbl)) {
+    // Scan ahead past any intervening layout/spacer tables for this course's Scheduled Meeting Times table.
+    let nextTbl: string | undefined;
+    let nextTblIdx = -1;
+    for (let j = i + 1; j < Math.min(tables.length, i + 4); j++) {
+      const candidate = tables[j]!;
+      if (isMeetingTimesTable(candidate)) {
+        nextTbl = candidate;
+        nextTblIdx = j;
+        break;
+      }
+      // Stop if we hit the next course's header table first
+      if (isDataDisplayTable(candidate) && extractCourseHeaderFromTable(candidate, extractRows(candidate))) {
+        break;
+      }
+    }
+    if (nextTbl) {
       const mRows = extractRows(nextTbl);
       const headerRow = mRows[0]?.map((c) => c.text.toLowerCase()) ?? [];
       const col = (name: string) => headerRow.findIndex((h) => h.includes(name));
@@ -243,15 +430,15 @@ export function parseBannerDetailSchedule(
         const whereText = whereIdx >= 0 ? (r[whereIdx]?.text ?? "") : "";
         const rangeText = rangeIdx >= 0 ? (r[rangeIdx]?.text ?? "") : "";
         const schedText = schedIdx >= 0 ? (r[schedIdx]?.text ?? "Lecture") : "Lecture";
-        const rowInstr = instrIdx >= 0 ? (r[instrIdx]?.text ?? "").replace(/\s*\(P\)\s*$/i, "").trim() : "";
+        const rowInstr = cleanBannerInstructor(instrIdx >= 0 ? r[instrIdx]?.text : undefined);
 
-        const [rawStart, rawEnd] = timeText.split(/\s*-\s*/);
+        const [rawStart, rawEnd] = timeText.split(/\s*[-–—]\s*/);
         const startTime = rawStart ? parseBannerClockTime(rawStart) : undefined;
         const endTime = rawEnd ? parseBannerClockTime(rawEnd) : undefined;
         const days = expandBannerDays(daysText);
         if (!startTime || !endTime || days.length === 0) continue;
 
-        const [rawFrom, rawTo] = rangeText.split(/\s*-\s*/);
+        const [rawFrom, rawTo] = rangeText.split(/\s+-\s+|\s*[–—]\s*/);
         const startDate = rawFrom ? parseBannerDate(rawFrom) : undefined;
         const endDate = rawTo ? parseBannerDate(rawTo) : undefined;
         const kind = mapScheduleKind(schedText);
@@ -276,7 +463,7 @@ export function parseBannerDetailSchedule(
           });
         }
       }
-      i += 1;
+      if (nextTblIdx > i) i = nextTblIdx;
     }
 
     results.push({
@@ -407,7 +594,7 @@ export function parseBannerFinalGrades(
   const courses: TranscriptCourse[] = [];
 
   for (const tbl of tables) {
-    if (!/datadisplaytable/i.test(tbl)) continue;
+    if (!isDataDisplayTable(tbl)) continue;
     const rows = extractRows(tbl);
     if (/Student Information|curriculum information/i.test(tbl)) {
       for (const r of rows) {
@@ -488,7 +675,7 @@ export function parseBannerRegStatus(html: string): Partial<StudentProfile> {
   const windows: Array<{ from: string; beginTime: string }> = [];
 
   for (const tbl of tables) {
-    if (!/datadisplaytable/i.test(tbl)) continue;
+    if (!isDataDisplayTable(tbl)) continue;
     const rows = extractRows(tbl);
     const headers = rows[0]?.map((c) => c.text.toLowerCase()) ?? [];
     if (headers.includes("from") && headers.some((h) => h.includes("begin time"))) {
@@ -529,7 +716,7 @@ export function parseBannerHolds(html: string): StudentHold[] {
   const tables = extractTables(html);
   const holds: StudentHold[] = [];
   for (const tbl of tables) {
-    if (!/datadisplaytable/i.test(tbl)) continue;
+    if (!isDataDisplayTable(tbl)) continue;
     const rows = extractRows(tbl);
     const headers = rows[0]?.map((c) => c.text.toLowerCase()) ?? [];
     if (!headers.some((h) => h.includes("hold type"))) continue;

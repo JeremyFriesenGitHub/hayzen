@@ -134,16 +134,50 @@ export function normalizeCourseCode(code: string): string {
   return code.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
 }
 
+export interface CompanionShellInfo {
+  readonly kind: "Lab" | "Tutorial" | "Seminar";
+  readonly section: string;
+}
+
+/**
+ * Detects whether a Brightspace org unit name/code represents a companion Lab, Tutorial, or Seminar shell
+ * (e.g. "SYSC2310L4E Intro to Digital Systems", "COMP 2401 T2", "PHYS 1004 (LAB)") rather than a lecture shell.
+ */
+export function extractCompanionShellInfo(text: string): CompanionShellInfo | null {
+  if (!text) return null;
+  // Glued Carleton/Banner lab/tutorial suffix like SYSC2310L4E, COMP3005L1, ECOR1031T2B
+  const glued = text.match(/(?:^|[^A-Za-z0-9])[A-Z]{2,5}[\s_-]?\d{3,4}([LT]\d+[A-Z]?|LAB\w*|TUT\w*)(?:$|[^A-Za-z0-9])/i);
+  if (glued?.[1]) {
+    const sec = glued[1].toUpperCase();
+    const kind = sec.startsWith("T") ? "Tutorial" : "Lab";
+    return { kind, section: sec };
+  }
+  const separated = text.match(/(?:^|[^A-Za-z0-9])[A-Z]{2,5}[\s_-]?\d{3,4}\s*[-–:\s]+(L\d+[A-Z]?|T\d+[A-Z]?|LAB\s*[A-Z0-9]*|TUT(?:ORIAL)?\s*[A-Z0-9]*)(?:$|[^A-Za-z0-9])/i);
+  if (separated?.[1]) {
+    const sec = separated[1].replace(/\s+/g, "").toUpperCase();
+    const kind = sec.startsWith("T") ? "Tutorial" : "Lab";
+    return { kind, section: sec };
+  }
+  if (/\((?:LAB|LABORATORY)\)/i.test(text) || /\blab\s+section\b/i.test(text)) {
+    return { kind: "Lab", section: "LAB" };
+  }
+  if (/\((?:TUT|TUTORIAL)\)/i.test(text) || /\btutorial\s+section\b/i.test(text)) {
+    return { kind: "Tutorial", section: "TUT" };
+  }
+  return null;
+}
+
 /**
  * Extract a canonical university course code (e.g. `"COMP 3005"`, `"CS 101"`, `"MATH 135"`, `"PHYS 201A"`)
- * from a Brightspace org unit name or code. Rejects term/year/club/CRN false positives.
+ * from a Brightspace org unit name or code. Handles glued lab/tutorial/section suffixes like `SYSC2310L4E`.
+ * Rejects term/year/club/CRN false positives.
  */
 export function extractCourseCode(text: string): string | null {
   if (!text) return null;
-  // Match 2-5 letter department code + 4-digit course number (ignoring glued section letter like COMP3005A)
+  // Match 2-5 letter department code + 4-digit course number (ignoring glued section/lab suffix like COMP3005A, SYSC2310L4E, COMP2401T2)
   // OR 3-digit course number with optional single letter suffix (e.g. PHYS 201A, CS 101).
   const re =
-    /(?:^|[^A-Za-z0-9])([A-Z]{2,5})[\s_-]?(\d{4}(?=[A-Z]?(?:$|[^A-Za-z0-9]))|\d{3}[A-Z]?(?=$|[^A-Za-z0-9]))/g;
+    /(?:^|[^A-Za-z0-9])([A-Z]{2,5})[\s_-]?(\d{4}(?=(?:[LT]\d+[A-Z]?|[A-Z]\d?[A-Z]?)?(?:$|[^A-Za-z0-9]))|\d{3}[A-Z]?(?=$|[^A-Za-z0-9]))/g;
   const upper = text.toUpperCase();
   // First pass: check exact-case uppercase subject codes in the original text to avoid matching normal words like "Fall 2026" or "Lab 101".
   for (const source of [text, upper]) {
@@ -546,6 +580,9 @@ function rankCandidate(
 
   if (e.isActive === true) score += 25;
   if (e.pinDate) score += 15;
+  // Prefer the main lecture shell over a companion Lab/Tutorial shell (e.g. SYSC 2310 over SYSC2310L4E)
+  const isCompanion = Boolean(extractCompanionShellInfo(e.rawName ?? e.name) ?? extractCompanionShellInfo(e.rawCode ?? e.code));
+  if (!isCompanion) score += 40;
   return score;
 }
 
@@ -684,4 +721,67 @@ export function selectCurrentTermCourses<T extends EnrollmentCandidate>(
   }
 
   return deduped;
+}
+
+export interface GroupedCourseSelection<T extends EnrollmentCandidate> {
+  readonly primary: T;
+  readonly companions: ReadonlyArray<T>;
+}
+
+/**
+ * Selects current-term courses like `selectCurrentTermCourses`, AND attaches any current-term
+ * companion Lab/Tutorial Brightspace shells (e.g. `34477.202630` / `SYSC2310L4E`) to their parent
+ * lecture course (`SYSC 2310`) so students get ONE clean course card with all labs included.
+ */
+export function selectCurrentTermCourseGroups<T extends EnrollmentCandidate>(
+  enrollments: ReadonlyArray<T>,
+  options: CurrentTermSelectionOptions = {},
+): GroupedCourseSelection<T>[] {
+  const primaries = selectCurrentTermCourses(enrollments, options);
+  if (primaries.length === 0) return [];
+
+  const primaryByCode = new Map<string, GroupedCourseSelection<T> & { companions: T[] }>();
+  const primaryOrgIds = new Set<string>();
+  const groups: Array<GroupedCourseSelection<T> & { companions: T[] }> = [];
+
+  for (const p of primaries) {
+    const g = { primary: p, companions: [] as T[] };
+    groups.push(g);
+    primaryOrgIds.add(p.orgId);
+    const code = getEnrollmentNormalizedCode(p);
+    if (code) primaryByCode.set(code, g);
+  }
+
+  const now = options.now ?? new Date();
+  const tz = options.timezone ?? DEFAULT_TIMEZONE;
+  const currentSemester = options.semesters
+    ? pickCurrentSemesterOrgUnit(options.semesters, now, tz)
+    : null;
+  const currentSemesterId = currentSemester?.orgId ?? null;
+
+  for (const e of enrollments) {
+    if (primaryOrgIds.has(e.orgId)) continue;
+    if (!e.canAccess || e.isActive === false) continue;
+    if (e.orgUnitTypeId !== undefined && e.orgUnitTypeId !== 3) continue;
+    const companionInfo =
+      extractCompanionShellInfo(e.rawName ?? e.name) ??
+      extractCompanionShellInfo(e.rawCode ?? e.code);
+    if (!companionInfo) continue;
+
+    // Only attach companion shells from the same active term
+    if (currentSemesterId && e.semesterId && e.semesterId !== currentSemesterId) continue;
+    const term = getEnrollmentTerm(e);
+    const win = classifyDateWindow(e.startDate, e.endDate, now, term);
+    const termRel = term ? classifyTermRelativeToDate(term, now, tz) : null;
+    if (win === "past" || win === "future" || win === "evergreen") continue;
+    if ((termRel === "past" || termRel === "future") && win !== "current") continue;
+
+    const code = getEnrollmentNormalizedCode(e);
+    const parent = code ? primaryByCode.get(code) : undefined;
+    if (parent && !parent.companions.some((c) => c.orgId === e.orgId)) {
+      parent.companions.push(e);
+    }
+  }
+
+  return groups;
 }

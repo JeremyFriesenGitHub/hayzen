@@ -21,11 +21,14 @@ import {
   parseBannerDetailSchedule,
   parseBannerFinalGrades,
   parseBannerHolds,
+  parseBannerMetaRefresh,
   parseBannerRegStatus,
+  parseBannerTermForm,
   parseBannerTermOptions,
   parseCarletonExamSchedule,
   parseUAchieveAuditHtml,
   parseUAchieveLatestAuditLink,
+  rankBannerTermOptions,
   transitionConnection,
 } from "@hayzen/core";
 import type { BrightspaceService } from "../brightspace/sync.js";
@@ -119,6 +122,19 @@ export async function syncUniversityAll(deps: {
       const sis = uni.sis;
       const prevSis = prevByProvider.get("banner_sis");
       const base = sis.basePath.replace(/\/$/, "");
+      const resolvePortalPath = (rawProcOrPath: string): string => {
+        const trimmed = rawProcOrPath.trim();
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+          try {
+            const parsed = new URL(trimmed);
+            if (parsed.origin === sis.origin) return `${parsed.pathname}${parsed.search}`;
+          } catch {
+            // fall through to relative handling
+          }
+        }
+        if (trimmed.startsWith("/")) return trimmed;
+        return `${base}/${trimmed.replace(/^\//, "")}`;
+      };
       const portal = (
         proc: string,
         opts?: { method?: "GET" | "POST"; body?: string; clearOrigin?: boolean },
@@ -128,7 +144,7 @@ export async function syncUniversityAll(deps: {
           {
             entryUrl: sis.ssoEntryUrl,
             expectedOrigin: sis.origin,
-            path: `${base}/${proc.replace(/^\//, "")}`,
+            path: resolvePortalPath(proc),
             method: opts?.method ?? "GET",
             body: opts?.body,
             clearOriginCookiesBeforeEntry: opts?.clearOrigin,
@@ -174,40 +190,83 @@ export async function syncUniversityAll(deps: {
         } else {
           const sources: Source[] = [];
           const termOptions = parseBannerTermOptions(termPage.html);
-          // Pick current/active term: prefer non-"View only" term closest to current date (or latest non-future)
-          const nowYear = new Date().getFullYear();
-          const activeTerm =
-            termOptions.find((t) => !/view only/i.test(t.label) && t.label.includes(String(nowYear))) ??
-            termOptions.find((t) => !/view only/i.test(t.label)) ??
-            termOptions[0];
+          const rankedTerms = rankBannerTermOptions(termOptions, new Date());
+          let activeTerm = rankedTerms[0];
+
+          const resolveCourseId = (code: string): CourseId =>
+            lookupCourseId(code) ?? (`course_banner_${normCode(code).toLowerCase()}` as CourseId);
 
           let meetings: ClassMeeting[] = [];
           let termLabel: string | undefined = activeTerm?.label;
-          if (activeTerm) {
-            emit({
-              platform: "banner_sis",
-              phase: "fetching",
-              message: `Syncing ${uni.portalName} timetable (${activeTerm.label})…`,
-              done: 1,
-              total: 5,
+
+          // 1. Check if Banner already rendered the Student Detail Schedule on the initial GET
+          const directParsed = parseBannerDetailSchedule(termPage.html, resolveCourseId);
+          if (directParsed.some((c) => c.meetings.length > 0)) {
+            meetings = directParsed.flatMap((c) => c.meetings);
+            const firstTerm = directParsed.find((c) => c.termLabel)?.termLabel;
+            if (firstTerm) termLabel = firstTerm;
+            sources.push({
+              id: `src_banner_sched_${activeTerm?.code ?? "cur"}` as SourceId,
+              kind: "banner_schedule",
+              title: `${uni.portalName} Detailed Timetable (${termLabel ?? "Current Term"})`,
+              quote: directParsed
+                .map(
+                  (c) =>
+                    `${c.courseCode}-${c.section} (CRN ${c.crn}): ${c.meetings.map((m) => `${m.day} ${m.startTime}-${m.endTime} ${m.location ?? ""}`).join(", ")}`,
+                )
+                .join(" | ")
+                .slice(0, 3000),
+              location: `${uni.portalName} · Student Detail Schedule`,
+              url: `${sis.origin}${base}/${schedProc}`,
+              observedAt: syncedAt,
+              authority: "official",
             });
-            const schedRes = await portal(schedProc, {
-              method: "POST",
-              body: new URLSearchParams({ term_in: activeTerm.code }).toString(),
-            });
-            if (!schedRes.redirectedToSso && !isBannerSessionExpired(schedRes.html)) {
-              const parsedCourses = parseBannerDetailSchedule(schedRes.html, (code) => {
-                return (
-                  lookupCourseId(code) ??
-                  (`course_banner_${normCode(code).toLowerCase()}` as CourseId)
-                );
+          } else if (rankedTerms.length > 0) {
+            const termForm = parseBannerTermForm(termPage.html);
+            const termPostTarget = termForm?.action || schedProc;
+            // 2. Try up to the top 3 ranked terms (current season first, e.g. Fall 2026 = 202630) until meetings are found
+            for (const candidate of rankedTerms.slice(0, 3)) {
+              emit({
+                platform: "banner_sis",
+                phase: "fetching",
+                message: `Syncing ${uni.portalName} timetable (${candidate.label})…`,
+                done: 1,
+                total: 5,
               });
-              meetings = parsedCourses.flatMap((c) => c.meetings);
-              if (meetings.length > 0) {
+              const params = new URLSearchParams({
+                ...(termForm?.hiddenFields ?? {}),
+                term_in: candidate.code,
+              });
+              let schedRes = await portal(termPostTarget, {
+                method: "POST",
+                body: params.toString(),
+              });
+              if (schedRes.redirectedToSso || isBannerSessionExpired(schedRes.html)) continue;
+              // If Banner used bwcklibs.P_StoreTerm and returned a meta-refresh to the schedule proc, follow it once.
+              const refreshTarget = parseBannerMetaRefresh(schedRes.html);
+              if (refreshTarget) {
+                const followed = await portal(refreshTarget, { method: "GET" });
+                if (!followed.redirectedToSso && !isBannerSessionExpired(followed.html)) {
+                  schedRes = followed;
+                }
+              }
+              let parsedCourses = parseBannerDetailSchedule(schedRes.html, resolveCourseId);
+              // If P_StoreTerm stored the term in Banner's session without rendering the schedule yet, fetch schedProc now.
+              if (parsedCourses.length === 0 && termPostTarget !== schedProc) {
+                const directAfterStore = await portal(schedProc, { method: "GET" });
+                if (!directAfterStore.redirectedToSso && !isBannerSessionExpired(directAfterStore.html)) {
+                  parsedCourses = parseBannerDetailSchedule(directAfterStore.html, resolveCourseId);
+                }
+              }
+              const candidateMeetings = parsedCourses.flatMap((c) => c.meetings);
+              if (candidateMeetings.length > 0) {
+                activeTerm = candidate;
+                termLabel = parsedCourses.find((c) => c.termLabel)?.termLabel || candidate.label;
+                meetings = candidateMeetings;
                 sources.push({
-                  id: `src_banner_sched_${activeTerm.code}` as SourceId,
+                  id: `src_banner_sched_${candidate.code}` as SourceId,
                   kind: "banner_schedule",
-                  title: `${uni.portalName} Detailed Timetable (${activeTerm.label})`,
+                  title: `${uni.portalName} Detailed Timetable (${termLabel})`,
                   quote: parsedCourses
                     .map(
                       (c) =>
@@ -220,6 +279,7 @@ export async function syncUniversityAll(deps: {
                   observedAt: syncedAt,
                   authority: "official",
                 });
+                break;
               }
             }
           }
@@ -234,13 +294,32 @@ export async function syncUniversityAll(deps: {
               done: 2,
               total: 5,
             });
-            const examRes = await portal(sis.examListProc, { method: "POST", body: "" });
+            let examRes = await portal(sis.examListProc, { method: "POST", body: "" });
             if (!examRes.redirectedToSso && !isBannerSessionExpired(examRes.html)) {
               const examSourceId = `src_banner_exams_${activeTerm?.code ?? "cur"}` as SourceId;
               exams = parseCarletonExamSchedule(examRes.html, {
                 sourceId: examSourceId,
                 courseIdLookup: lookupCourseId,
               });
+              if (exams.length === 0 && activeTerm) {
+                const examForm = parseBannerTermForm(examRes.html);
+                if (examForm) {
+                  const examParams = new URLSearchParams({
+                    ...examForm.hiddenFields,
+                    term_in: activeTerm.code,
+                  });
+                  examRes = await portal(examForm.action || sis.examListProc, {
+                    method: "POST",
+                    body: examParams.toString(),
+                  });
+                  if (!examRes.redirectedToSso && !isBannerSessionExpired(examRes.html)) {
+                    exams = parseCarletonExamSchedule(examRes.html, {
+                      sourceId: examSourceId,
+                      courseIdLookup: lookupCourseId,
+                    });
+                  }
+                }
+              }
               if (exams.length > 0) {
                 sources.push({
                   id: examSourceId,
@@ -348,7 +427,7 @@ export async function syncUniversityAll(deps: {
           emit({
             platform: "banner_sis",
             phase: "done",
-            message: `Synced ${meetingsSynced} class meetings and ${examsSynced} exams from ${uni.portalName}.`,
+            message: `Synced ${meetingsSynced} class meetings${termLabel ? ` (${termLabel})` : ""} and ${examsSynced} exams from ${uni.portalName}.`,
             done: 5,
             total: 5,
           });

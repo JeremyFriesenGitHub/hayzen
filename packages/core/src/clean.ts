@@ -16,8 +16,8 @@ export function cleanCourseTitle(raw: string, code = ""): string {
   t = t.replace(/\s*\(\d{4}[^)]*\)\s*$/, "");
   const compact = code.replace(/\s+/g, "");
   const codePattern = compact
-    ? new RegExp("^" + compact.replace(/([A-Z]+)(\d+)/i, "$1\\s?$2") + "[A-Z]?\\d?\\b", "i")
-    : /^[A-Z]{3,4}\s?\d{4}[A-Z]?\d?\b/i;
+    ? new RegExp("^" + compact.replace(/([A-Z]+)(\d+)/i, "$1\\s?$2") + "(?:[LT]\\d+[A-Z]?|[A-Z]?\\d?)\\b", "i")
+    : /^[A-Z]{3,4}\s?\d{4}(?:[LT]\d+[A-Z]?|[A-Z]?\d?)\b/i;
   t = t.replace(codePattern, "").trim();
   t = t.replace(/^(?:[A-Z]\d?(?::[A-Z]\d?)+|[A-Z]\d{0,2}|[A-Z]\d{2})\s+(?=\S)/, "");
   t = t.replace(/^[-–:·\s]+|[-–:·\s]+$/g, "").trim();
