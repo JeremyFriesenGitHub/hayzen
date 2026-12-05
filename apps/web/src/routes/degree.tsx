@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import {
   AlertOctagon,
   BadgeCheck,
+  ChevronRight,
   CircleDashed,
   CircleDot,
   FlaskConical,
@@ -12,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   ScrollText,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -156,6 +158,8 @@ function gradeTone(grade: string): string {
   return "text-fg-muted";
 }
 
+const RECENT_TERMS_OPEN = 2;
+
 function Transcript() {
   const semester = useSemester();
   const transcript = semester.transcript ?? [];
@@ -165,44 +169,75 @@ function Transcript() {
     for (const c of transcript) m.set(c.termCode, [...(m.get(c.termCode) ?? []), c]);
     return m;
   }, [transcript]);
+  // Terms arrive newest first; the two most recent stay open unless the student says otherwise.
+  const [openOverride, setOpenOverride] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const isOpen = (termCode: string, index: number) => openOverride.get(termCode) ?? index < RECENT_TERMS_OPEN;
+  const canBulk = summary.terms.length > RECENT_TERMS_OPEN;
+  const allOpen = summary.terms.every((t, i) => isOpen(t.termCode, i));
+  const toggleTerm = (termCode: string, index: number) => setOpenOverride(new Map(openOverride).set(termCode, !isOpen(termCode, index)));
+  const bulk = () => setOpenOverride(allOpen ? new Map() : new Map(summary.terms.map((t) => [t.termCode, true] as const)));
 
   return (
     <Section
       title="Official transcript"
       icon={<ScrollText size={13} />}
-      aside={transcript.length > 0 ? <span className="nums">{transcript.length} courses · {fmtCredits(summary.totalEarnedCredits)} credits</span> : undefined}
+      aside={
+        transcript.length > 0 ? (
+          <span className="flex items-center gap-2">
+            <span className="nums">
+              {transcript.length} courses · {fmtCredits(summary.totalEarnedCredits)} credits
+            </span>
+            {canBulk && (
+              <button type="button" onClick={bulk} className="cursor-pointer font-medium text-brand-ink hover:underline">
+                {allOpen ? "Collapse older" : "Expand all"}
+              </button>
+            )}
+          </span>
+        ) : undefined
+      }
     >
       {transcript.length === 0 ? (
         <EmptyNote>Final grades from your SIS appear here after you connect and sync.</EmptyNote>
       ) : (
         <div className="space-y-3">
-          {summary.terms.map((term) => (
-            <div key={term.termCode} className="card overflow-hidden">
-              <div className="flex items-center gap-3 border-b border-line bg-surface-2/60 px-4 py-2">
-                <span className="text-[0.8125rem] font-semibold">{term.termLabel}</span>
-                <span className="nums text-[0.7rem] text-fg-subtle">
-                  {term.courseCount} course{term.courseCount === 1 ? "" : "s"} · {fmtCredits(term.earnedCredits)} credits
-                </span>
-                <span className="nums ml-auto text-[0.72rem] text-fg-muted">
-                  Term GPA <span className="font-semibold text-fg">{fmtGpa(term.termGpa)}</span>
-                </span>
+          {summary.terms.map((term, index) => {
+            const open = isOpen(term.termCode, index);
+            return (
+              <div key={term.termCode} className="card overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => toggleTerm(term.termCode, index)}
+                  className={cx("flex w-full cursor-pointer items-center gap-3 bg-surface-2/60 px-4 py-2 text-left transition-colors hover:bg-hover", open && "border-b border-line")}
+                >
+                  <ChevronRight size={13} className={cx("-ml-1 flex-none text-fg-subtle transition-transform", open && "rotate-90")} />
+                  <span className="text-[0.8125rem] font-semibold">{term.termLabel}</span>
+                  <span className="nums text-[0.7rem] text-fg-subtle">
+                    {term.courseCount} course{term.courseCount === 1 ? "" : "s"} · {fmtCredits(term.earnedCredits)} credits
+                  </span>
+                  <span className="nums ml-auto text-[0.72rem] text-fg-muted">
+                    Term GPA <span className="font-semibold text-fg">{fmtGpa(term.termGpa)}</span>
+                  </span>
+                </button>
+                {open && (
+                  <table className="w-full border-collapse text-[0.78rem]">
+                    <tbody>
+                      {(byTerm.get(term.termCode) ?? []).map((c) => (
+                        <tr key={`${c.courseCode}-${c.section ?? ""}-${c.crn ?? ""}`} className="border-b border-line last:border-b-0">
+                          <td className="w-[7.5rem] py-1.5 pl-4 pr-2 font-mono text-[0.72rem] font-semibold">{c.courseCode}</td>
+                          <td className="min-w-0 px-2 py-1.5 text-fg-muted">
+                            <span className="line-clamp-1">{c.title}</span>
+                          </td>
+                          <td className="nums w-16 px-2 py-1.5 text-right text-fg-subtle">{fmtCredits(c.earnedCredits)} cr</td>
+                          <td className={cx("nums w-14 py-1.5 pl-2 pr-4 text-right font-mono font-semibold", gradeTone(c.finalGrade))}>{c.finalGrade}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
-              <table className="w-full border-collapse text-[0.78rem]">
-                <tbody>
-                  {(byTerm.get(term.termCode) ?? []).map((c) => (
-                    <tr key={`${c.courseCode}-${c.section ?? ""}-${c.crn ?? ""}`} className="border-b border-line last:border-b-0">
-                      <td className="w-[7.5rem] py-1.5 pl-4 pr-2 font-mono text-[0.72rem] font-semibold">{c.courseCode}</td>
-                      <td className="min-w-0 px-2 py-1.5 text-fg-muted">
-                        <span className="line-clamp-1">{c.title}</span>
-                      </td>
-                      <td className="nums w-16 px-2 py-1.5 text-right text-fg-subtle">{fmtCredits(c.earnedCredits)} cr</td>
-                      <td className={cx("nums w-14 py-1.5 pl-2 pr-4 text-right font-mono font-semibold", gradeTone(c.finalGrade))}>{c.finalGrade}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </Section>
@@ -361,10 +396,59 @@ const REQ_STATUS: Readonly<Record<DegreeAuditRequirement["status"], { readonly l
   incomplete: { label: "Incomplete", cls: "bg-warn-soft text-warn", icon: <CircleDashed size={14} className="text-warn" />, tone: "warn" },
 };
 
+function RequirementRow({ r }: { readonly r: DegreeAuditRequirement }) {
+  const st = REQ_STATUS[r.status];
+  const ratio = r.requiredCredits ? (r.earnedCredits ?? 0) / r.requiredCredits : r.status === "complete" ? 1 : 0;
+  return (
+    <li className="px-4 py-3">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 flex-none">{st.icon}</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[0.8125rem] font-medium">{r.title}</span>
+            <span className={cx("chip", st.cls)}>{st.label}</span>
+            {r.requiredCredits !== undefined && (
+              <span className="nums ml-auto text-[0.72rem] text-fg-muted">
+                {fmtCredits(r.earnedCredits ?? 0)} / {fmtCredits(r.requiredCredits)} cr
+              </span>
+            )}
+          </div>
+          {r.requiredCredits !== undefined && <Progress value={ratio} tone={st.tone} className="mt-2 h-1" />}
+          {r.summary && <p className="mt-1.5 font-mono text-[0.68rem] text-fg-subtle">{r.summary}</p>}
+          {r.remainingCourses.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              <span className="mr-1 text-[0.65rem] text-fg-subtle">Still needed</span>
+              {r.remainingCourses.map((c) => (
+                <span key={c} className="chip bg-surface-2 font-mono text-fg-muted">
+                  {c}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+const REQ_FILTER_MIN = 6;
+
+/** Case- and space-insensitive, so "sysc2310" finds "SYSC 2310". */
+function requirementMatches(r: DegreeAuditRequirement, query: string): boolean {
+  const q = query.toLowerCase();
+  const qTight = q.replace(/\s+/g, "");
+  return [r.title, r.summary ?? "", ...r.remainingCourses].some((text) => {
+    const t = text.toLowerCase();
+    return t.includes(q) || (qTight.length > 0 && t.replace(/\s+/g, "").includes(qTight));
+  });
+}
+
 function DegreeAudit() {
   const semester = useSemester();
   const audit = semester.degreeAudit;
   const [filter, setFilter] = useState<"all" | DegreeAuditRequirement["status"]>("all");
+  const [query, setQuery] = useState("");
+  const [completedPref, setCompletedPref] = useState<boolean | null>(null);
   if (!audit) {
     return (
       <Section title="Degree audit" icon={<ListChecks size={13} />}>
@@ -377,7 +461,16 @@ function DegreeAudit() {
     in_progress: audit.requirements.filter((r) => r.status === "in_progress").length,
     incomplete: audit.requirements.filter((r) => r.status === "incomplete").length,
   };
-  const reqs = filter === "all" ? audit.requirements : audit.requirements.filter((r) => r.status === filter);
+  const showSearch = audit.requirements.length > REQ_FILTER_MIN;
+  const q = showSearch ? query.trim() : "";
+  const searching = q.length > 0;
+  const byStatus = filter === "all" ? audit.requirements : audit.requirements.filter((r) => r.status === filter);
+  const reqs = searching ? byStatus.filter((r) => requirementMatches(r, q)) : byStatus;
+  // On "All", what's left to graduate leads; finished requirements fold away underneath.
+  const remaining = reqs.filter((r) => r.status !== "complete");
+  const done = reqs.filter((r) => r.status === "complete");
+  const grouped = filter === "all" && remaining.length > 0 && done.length > 0;
+  const completedOpen = searching || (completedPref ?? !(counts.complete > 3));
 
   return (
     <Section
@@ -400,63 +493,69 @@ function DegreeAudit() {
           <Stat label="Major GPA" value={fmtGpa(audit.majorGpa)} />
           <Stat label="Credits" value={`${fmtCredits(audit.earnedCredits)} / ${fmtCredits(audit.requiredCredits)}`} sub={audit.inProgressCredits ? `+${fmtCredits(audit.inProgressCredits)} in progress` : undefined} />
         </div>
-        <div role="tablist" aria-label="Filter requirements" className="flex gap-1 border-b border-line px-3 py-1.5">
-          {(
-            [
-              ["all", `All ${audit.requirements.length}`],
-              ["incomplete", `Incomplete ${counts.incomplete}`],
-              ["in_progress", `In progress ${counts.in_progress}`],
-              ["complete", `Complete ${counts.complete}`],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              role="tab"
-              aria-selected={filter === k}
-              onClick={() => setFilter(k)}
-              className={cx("nums rounded px-2 py-1 text-[0.72rem] font-medium transition-colors", filter === k ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg")}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5 border-b border-line px-3 py-1.5">
+          <div role="tablist" aria-label="Filter requirements" className="flex gap-1">
+            {(
+              [
+                ["all", `All ${audit.requirements.length}`],
+                ["incomplete", `Incomplete ${counts.incomplete}`],
+                ["in_progress", `In progress ${counts.in_progress}`],
+                ["complete", `Complete ${counts.complete}`],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={filter === k}
+                onClick={() => setFilter(k)}
+                className={cx("nums rounded px-2 py-1 text-[0.72rem] font-medium transition-colors", filter === k ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {showSearch && (
+            <div className="relative w-full sm:ml-auto sm:w-60">
+              <Search size={12} aria-hidden className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-fg-subtle" />
+              <input
+                type="search"
+                value={query}
+                maxLength={120}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setQuery("");
+                }}
+                placeholder="Filter requirements or course code…"
+                aria-label="Filter requirements or course code"
+                className="field h-7 pl-6.5 text-[0.72rem] [&::-webkit-search-cancel-button]:hidden"
+              />
+            </div>
+          )}
         </div>
         <ul className="divided">
-          {reqs.map((r) => {
-            const st = REQ_STATUS[r.status];
-            const ratio = r.requiredCredits ? (r.earnedCredits ?? 0) / r.requiredCredits : r.status === "complete" ? 1 : 0;
-            return (
-              <li key={r.title} className="px-4 py-3">
-                <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 flex-none">{st.icon}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[0.8125rem] font-medium">{r.title}</span>
-                      <span className={cx("chip", st.cls)}>{st.label}</span>
-                      {r.requiredCredits !== undefined && (
-                        <span className="nums ml-auto text-[0.72rem] text-fg-muted">
-                          {fmtCredits(r.earnedCredits ?? 0)} / {fmtCredits(r.requiredCredits)} cr
-                        </span>
-                      )}
-                    </div>
-                    {r.requiredCredits !== undefined && <Progress value={ratio} tone={st.tone} className="mt-2 h-1" />}
-                    {r.summary && <p className="mt-1.5 font-mono text-[0.68rem] text-fg-subtle">{r.summary}</p>}
-                    {r.remainingCourses.length > 0 && (
-                      <div className="mt-2 flex flex-wrap items-center gap-1">
-                        <span className="mr-1 text-[0.65rem] text-fg-subtle">Still needed</span>
-                        {r.remainingCourses.map((c) => (
-                          <span key={c} className="chip bg-surface-2 font-mono text-fg-muted">
-                            {c}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
+          {(grouped ? remaining : reqs).map((r) => (
+            <RequirementRow key={r.title} r={r} />
+          ))}
+          {grouped && (
+            <>
+              <li>
+                <button
+                  type="button"
+                  aria-expanded={completedOpen}
+                  onClick={() => setCompletedPref(!completedOpen)}
+                  className="flex w-full cursor-pointer items-center gap-1.5 bg-surface-2/60 px-4 py-1.5 text-left text-[0.72rem] font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                >
+                  <ChevronRight size={12} className={cx("flex-none transition-transform", completedOpen && "rotate-90")} />
+                  Completed requirements <span className="nums text-fg-subtle">({done.length})</span>
+                </button>
               </li>
-            );
-          })}
-          {reqs.length === 0 && <li className="px-4 py-4 text-[0.75rem] text-fg-subtle">Nothing in this filter.</li>}
+              {completedOpen && done.map((r) => <RequirementRow key={r.title} r={r} />)}
+            </>
+          )}
+          {reqs.length === 0 && (
+            <li className="px-4 py-4 text-[0.75rem] text-fg-subtle">{searching ? `No requirements match “${q}”.` : "Nothing in this filter."}</li>
+          )}
         </ul>
       </div>
     </Section>

@@ -374,6 +374,113 @@ function DeadlineRow({ item }: { readonly item: RankedAssessment }) {
   );
 }
 
+/** Course filter pills: `All` plus one CourseTag per course, in first-appearance order. */
+export function CoursePills({
+  courses,
+  value,
+  onChange,
+  total,
+  className,
+}: {
+  readonly courses: ReadonlyArray<{ readonly id: string; readonly course: Course | undefined; readonly count: number }>;
+  readonly value: string | null;
+  readonly onChange: (id: string | null) => void;
+  readonly total: number;
+  readonly className?: string;
+}) {
+  return (
+    <div role="group" aria-label="Filter by course" className={cx("flex flex-wrap items-center gap-1", className)}>
+      <button
+        type="button"
+        aria-pressed={value === null}
+        onClick={() => onChange(null)}
+        className={cx("chip cursor-pointer transition-colors", value === null ? "bg-surface-3 text-fg" : "bg-transparent text-fg-subtle hover:text-fg")}
+      >
+        All <span className="nums text-fg-subtle">{total}</span>
+      </button>
+      {courses.map((c) => {
+        const active = value === c.id;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(active ? null : c.id)}
+            title={`${c.count} item${c.count === 1 ? "" : "s"}${c.course ? ` · ${c.course.name}` : ""}`}
+            className={cx(
+              "cursor-pointer rounded-[5px] transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
+              value === null || active ? "opacity-100" : "opacity-50 hover:opacity-100",
+              active && "ring-1 ring-line-strong",
+            )}
+          >
+            <CourseTag course={c.course} code={c.course ? undefined : "Other"} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Toggle row living inside a `divided` list card. */
+function GroupToggle({ open, onToggle, label, count }: { readonly open: boolean; readonly onToggle: () => void; readonly label: string; readonly count: number }) {
+  return (
+    <li>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full cursor-pointer items-center gap-1.5 bg-surface-2/60 px-3.5 py-1.5 text-left text-[0.72rem] font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+      >
+        <ChevronRight size={12} className={cx("flex-none transition-transform", open && "rotate-90")} />
+        {label}
+        <span className="nums text-fg-subtle">({count})</span>
+      </button>
+    </li>
+  );
+}
+
+function ComingUp({ items }: { readonly items: ReadonlyArray<RankedAssessment> }) {
+  const [course, setCourse] = useState<string | null>(null);
+  const [laterPref, setLaterPref] = useState<boolean | null>(null);
+
+  const courseOptions = useMemo(() => {
+    const m = new Map<string, { id: string; course: Course | undefined; count: number }>();
+    for (const i of items) {
+      const id = i.assessment.courseId;
+      const prev = m.get(id);
+      m.set(id, { id, course: i.course, count: (prev?.count ?? 0) + 1 });
+    }
+    return [...m.values()];
+  }, [items]);
+
+  const showPills = courseOptions.length >= 2 && items.length > 4;
+  const activeCourse = showPills && course !== null && courseOptions.some((c) => c.id === course) ? course : null;
+  const shown = activeCourse ? items.filter((i) => i.assessment.courseId === activeCourse) : items;
+  const split = shown.length > 5;
+  const thisWeek = split ? shown.filter((i) => i.status === "overdue" || i.status === "due_today" || (i.daysUntil !== null && i.daysUntil <= 7)) : shown;
+  const later = split ? shown.filter((i) => !thisWeek.includes(i)) : [];
+  // Never hide everything: Later only starts collapsed when This week has something to show.
+  const laterOpen = laterPref ?? !(thisWeek.length > 0 && later.length > 4);
+
+  return (
+    <>
+      {showPills && <CoursePills courses={courseOptions} value={activeCourse} onChange={setCourse} total={items.length} className="mb-2" />}
+      <ul className="card divided overflow-hidden">
+        {split && thisWeek.length > 0 && <li className="eyebrow bg-surface-2/60 px-3.5 py-1.5 text-[0.6rem]">This week</li>}
+        {thisWeek.map((item) => (
+          <DeadlineRow key={item.assessment.id} item={item} />
+        ))}
+        {later.length > 0 && (
+          <>
+            <GroupToggle open={laterOpen} onToggle={() => setLaterPref(!laterOpen)} label="Later" count={later.length} />
+            {laterOpen && later.map((item) => <DeadlineRow key={item.assessment.id} item={item} />)}
+          </>
+        )}
+      </ul>
+    </>
+  );
+}
+
 function Tasks() {
   const semester = useSemester();
   const { mutate } = useHayzen();
@@ -381,8 +488,11 @@ function Tasks() {
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const courses = new Map(semester.courses.map((c) => [c.id, c]));
+  const [showDone, setShowDone] = useState(false);
   const open = semester.tasks.filter((t) => !t.done);
-  const doneRecently = semester.tasks.filter((t) => t.done && t.completedAt && now.getTime() - Date.parse(t.completedAt) < 12 * 3600_000);
+  const completed = semester.tasks
+    .filter((t) => t.done)
+    .sort((a, b) => (b.completedAt ? Date.parse(b.completedAt) : 0) - (a.completedAt ? Date.parse(a.completedAt) : 0));
 
   const act = async (fn: () => Promise<unknown>) => {
     setError(null);
@@ -426,7 +536,7 @@ function Tasks() {
   return (
     <Section title="Tasks" icon={<ListChecks size={13} />} aside={open.length > 0 ? <span className="nums">{open.length} open</span> : undefined}>
       <div className="card overflow-hidden">
-        {(open.length > 0 || doneRecently.length > 0) && (
+        {open.length > 0 && (
           <ul className="divided border-b border-line">
             {open.map((t) =>
               row(
@@ -439,7 +549,6 @@ function Tasks() {
                 </span>,
               ),
             )}
-            {doneRecently.map((t) => row(t.id, true, t.title))}
           </ul>
         )}
         <form onSubmit={add} className="flex items-center gap-2 px-3.5">
@@ -453,6 +562,12 @@ function Tasks() {
             aria-label="New task"
           />
         </form>
+        {completed.length > 0 && (
+          <ul className="divided border-t border-line">
+            <GroupToggle open={showDone} onToggle={() => setShowDone(!showDone)} label="Completed" count={completed.length} />
+            {showDone && completed.map((t) => row(t.id, true, t.title))}
+          </ul>
+        )}
       </div>
       <InlineError message={error} />
     </Section>
@@ -500,7 +615,8 @@ export default function TodayPage() {
   const tz = settings?.timezone ?? "America/Toronto";
   const snap = useMemo(() => selectToday(semester, now, tz), [semester, now, tz]);
   const local = getLocalParts(now, tz);
-  const upcoming = snap.upcomingAssessments.filter((a) => a.urgency === "upcoming").slice(0, 6);
+  // The whole runway: ComingUp splits it into This week / Later so a long semester stays calm.
+  const upcoming = snap.upcomingAssessments.filter((a) => a.urgency === "upcoming");
   const undated = snap.upcomingAssessments.filter((a) => a.urgency === "no_date");
   const isEmpty = semester.courses.length === 0 && semester.meetings.length === 0 && (semester.exams ?? []).length === 0;
 
@@ -560,11 +676,7 @@ export default function TodayPage() {
                   </Link>
                 }
               >
-                <ul className="card divided overflow-hidden">
-                  {upcoming.map((item) => (
-                    <DeadlineRow key={item.assessment.id} item={item} />
-                  ))}
-                </ul>
+                <ComingUp items={upcoming} />
               </Section>
             )}
             {undated.length > 0 && (

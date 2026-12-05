@@ -1,9 +1,10 @@
 import type { CourseMaterial, MaterialId, SourceId } from "@hayzen/contracts";
-import { isFlashcardDue } from "@hayzen/core";
-import { FileSearch, Layers, Maximize2, Minimize2, PanelRightClose, Plus, Upload } from "lucide-react";
+import { isFlashcardDue, naturalCompare, organizeCourseMaterials } from "@hayzen/core";
+import { ChevronRight, FileSearch, Layers, Library, Maximize2, Minimize2, PanelRightClose, Plus, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { EvidencePanel } from "~/components/EvidenceMargin";
 import { Button } from "~/components/ui/button";
+import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import { Switch } from "~/components/ui/switch";
@@ -11,7 +12,17 @@ import { COURSE_COLOR, cx } from "~/lib/format";
 import { clampSideViewWidth, SIDE_VIEW_DEFAULT_WIDTH, useHayzen, useStudy, type SideTab } from "~/state/store";
 import { FlashcardsTab } from "./FlashcardsTab";
 import { MaterialViewer } from "./MaterialViewer";
-import { ImportButton, MaterialIcon, MaterialRow } from "./MaterialRow";
+import {
+  defaultGroupOpen,
+  ImportButton,
+  MaterialFolder,
+  MaterialIcon,
+  materialMatches,
+  MaterialRow,
+  MaterialsToolbar,
+  useGroupOpenState,
+  useMaterialGroupMode,
+} from "./MaterialRow";
 
 interface CourseGroup {
   readonly key: string;
@@ -20,19 +31,25 @@ interface CourseGroup {
   readonly items: ReadonlyArray<CourseMaterial>;
 }
 
+const byTitle = (a: CourseMaterial, b: CourseMaterial) => naturalCompare(a.title || a.fileName, b.title || b.fileName);
+
+/** The library per course (plus loose imports), each naturally sorted so "Lecture 2" sits before "Lecture 10". */
 function useMaterialGroups(): ReadonlyArray<CourseGroup> {
   const { materials } = useStudy();
   const { semester } = useHayzen();
   return useMemo(() => {
     const courses = semester?.courses ?? [];
     const groups: CourseGroup[] = courses
-      .map((c) => ({ key: c.id, label: c.code, color: COURSE_COLOR[c.color].bar, items: materials.filter((m) => m.courseId === c.id) }))
+      .map((c) => ({ key: c.id, label: c.code, color: COURSE_COLOR[c.color].bar, items: materials.filter((m) => m.courseId === c.id).sort(byTitle) }))
       .filter((g) => g.items.length > 0);
-    const unfiled = materials.filter((m) => !m.courseId || !courses.some((c) => c.id === m.courseId));
+    const unfiled = materials.filter((m) => !m.courseId || !courses.some((c) => c.id === m.courseId)).sort(byTitle);
     if (unfiled.length > 0) groups.push({ key: "unfiled", label: "Imported", color: null, items: unfiled });
     return groups;
   }, [materials, semester?.courses]);
 }
+
+/** Files listed per course in the `+` menu before it points to the full library. */
+const MENU_PER_COURSE = 6;
 
 function TabGlyph({ tab }: { readonly tab: SideTab }) {
   const { materials } = useStudy();
@@ -79,10 +96,12 @@ function SideViewTab({ tab, active }: { readonly tab: SideTab; readonly active: 
   );
 }
 
-function AddTabMenu() {
+function AddTabMenu({ onBrowseLibrary }: { readonly onBrowseLibrary: () => void }) {
   const { openMaterialTab, openFlashcardsTab, importFiles } = useStudy();
   const groups = useMaterialGroups();
   const fileInput = useRef<HTMLInputElement>(null);
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const truncated = groups.some((g) => g.items.length > MENU_PER_COURSE);
   return (
     <>
       <Menu>
@@ -96,6 +115,11 @@ function AddTabMenu() {
           <MenuItem onClick={() => fileInput.current?.click()}>
             <Upload /> Import file…
           </MenuItem>
+          {truncated && (
+            <MenuItem onClick={onBrowseLibrary}>
+              <Library /> Browse all {total} in library…
+            </MenuItem>
+          )}
           {groups.map((g) => (
             <MenuGroup key={g.key}>
               <MenuSeparator />
@@ -103,12 +127,18 @@ function AddTabMenu() {
                 {g.color && <span aria-hidden className={cx("size-1.5 rounded-full", g.color)} />}
                 {g.label}
               </MenuGroupLabel>
-              {g.items.map((m) => (
+              {g.items.slice(0, MENU_PER_COURSE).map((m) => (
                 <MenuItem key={m.id} onClick={() => openMaterialTab(m.id)}>
                   <MaterialIcon material={m} />
                   <span className="min-w-0 truncate">{m.fileName}</span>
                 </MenuItem>
               ))}
+              {g.items.length > MENU_PER_COURSE && (
+                <MenuItem onClick={onBrowseLibrary} className="text-muted-foreground">
+                  <span aria-hidden className="size-4 shrink-0" />
+                  <span className="min-w-0 truncate">{g.items.length - MENU_PER_COURSE} more in {g.label}…</span>
+                </MenuItem>
+              )}
             </MenuGroup>
           ))}
         </MenuPopup>
@@ -139,6 +169,8 @@ function Launcher() {
   const { transport, status, mode } = useHayzen();
   const [due, setDue] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [groupMode, setGroupMode] = useMaterialGroupMode();
   const connected = mode === "offline" || status.kind === "open";
   useEffect(() => {
     if (!connected) return;
@@ -151,6 +183,36 @@ function Launcher() {
       alive = false;
     };
   }, [transport, connected]);
+
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const searchable = total >= 5;
+  const filtering = searchable && query.trim() !== "";
+  const courses = useMemo(
+    () =>
+      groups
+        .map((g) => {
+          const items = filtering ? g.items.filter((m) => materialMatches(m, query)) : g.items;
+          const folders = items.length >= 4 ? organizeCourseMaterials(items, { mode: groupMode, courseCode: g.key === "unfiled" ? undefined : g.label }) : [];
+          return { ...g, items, folders };
+        })
+        .filter((g) => g.items.length > 0),
+    [groups, filtering, query, groupMode],
+  );
+  const folderCounts = new Map(courses.map((c) => [c.key, c.folders.length]));
+  const courseOpen = useGroupOpenState((_id, index) => groups.length <= 2 || index < 2, filtering);
+  const folderOpen = useGroupOpenState((id, index) => defaultGroupOpen(folderCounts.get(id.slice(0, id.indexOf("::"))) ?? 0)(id, index), filtering);
+  const folderId = (courseKey: string, groupId: string) => `${courseKey}::${groupId}`;
+  const allOpen = courses.every((c, ci) => courseOpen.isOpen(c.key, ci) && c.folders.every((f, fi) => folderOpen.isOpen(folderId(c.key, f.id), fi)));
+  const toggleAll = () => {
+    courseOpen.setAll(
+      courses.map((c) => c.key),
+      !allOpen,
+    );
+    folderOpen.setAll(
+      courses.flatMap((c) => c.folders.map((f) => folderId(c.key, f.id))),
+      !allOpen,
+    );
+  };
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-4">
@@ -177,23 +239,60 @@ function Launcher() {
           {materialsLoaded ? "Course files appear here after a Brightspace sync, or import your own notes and slides." : "Loading your materials…"}
         </p>
       ) : (
-        <div className="space-y-4">
-          {groups.map((g) => (
-            <section key={g.key}>
-              <h3 className="mb-1 flex items-center gap-1.5 px-2 font-mono text-xs font-medium text-muted-foreground">
-                {g.color && <span aria-hidden className={cx("size-1.5 rounded-full", g.color)} />}
-                {g.label}
-                <span className="ml-auto font-sans tabular-nums text-muted-foreground/70">{g.items.length}</span>
-              </h3>
-              <div className="space-y-px">
-                {g.items.map((m) => (
-                  <MaterialRow key={m.id} material={m} />
-                ))}
-              </div>
-            </section>
-          ))}
-          <p className="px-2 text-[0.68rem] text-muted-foreground/70">Drag any file onto the composer to ask Hayzen about it.</p>
-        </div>
+        <>
+          {searchable && (
+            <MaterialsToolbar
+              className="mb-3"
+              query={query}
+              onQuery={setQuery}
+              mode={groupMode}
+              onMode={setGroupMode}
+              placeholder="Filter library…"
+              allOpen={allOpen}
+              onToggleAll={toggleAll}
+            />
+          )}
+          {courses.length === 0 ? (
+            <p className="px-2 py-1 text-xs text-muted-foreground">
+              No files match “{query.trim()}”.{" "}
+              <button type="button" className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline" onClick={() => setQuery("")}>
+                Clear
+              </button>
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {courses.map((c, ci) => {
+                const open = courseOpen.isOpen(c.key, ci);
+                return (
+                  <Collapsible key={c.key} open={open} render={<section />}>
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      onClick={() => courseOpen.toggle(c.key, ci)}
+                      className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-left font-mono text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <ChevronRight aria-hidden className={cx("size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
+                      {c.color && <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", c.color)} />}
+                      <span className="min-w-0 truncate">{c.label}</span>
+                      <span className="ml-auto font-sans tabular-nums text-muted-foreground/70">{c.items.length}</span>
+                    </button>
+                    <CollapsiblePanel>
+                      <div className="space-y-px pb-1 pl-2.5 pt-0.5">
+                        {c.folders.length === 0
+                          ? c.items.map((m) => <MaterialRow key={m.id} material={m} />)
+                          : c.folders.map((f, fi) => {
+                              const id = folderId(c.key, f.id);
+                              return <MaterialFolder key={f.id} group={f} mode={groupMode} dense open={folderOpen.isOpen(id, fi)} onToggle={() => folderOpen.toggle(id, fi)} />;
+                            })}
+                      </div>
+                    </CollapsiblePanel>
+                  </Collapsible>
+                );
+              })}
+            </div>
+          )}
+          <p className="mt-4 px-2 text-[0.68rem] text-muted-foreground/70">Drag any file onto the composer to ask Hayzen about it.</p>
+        </>
       )}
     </div>
   );
@@ -393,6 +492,17 @@ export function SideView() {
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const ipad = useIpadFollow(mode === "live" && sideView.open);
   const stripRef = useRef<HTMLDivElement>(null);
+  // "Browse all in library" shows the Launcher over the open tabs without closing them.
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const prevSideView = useRef(sideView);
+
+  // Any tab action (open, activate, close — even re-focusing the same tab) leaves the library;
+  // resizing or maximizing does not.
+  useEffect(() => {
+    const prev = prevSideView.current;
+    prevSideView.current = sideView;
+    if (prev !== sideView && prev.width === sideView.width && prev.maximized === sideView.maximized) setLibraryOpen(false);
+  }, [sideView]);
 
   // Keep the stored width inside the window when it shrinks.
   useEffect(() => {
@@ -411,6 +521,7 @@ export function SideView() {
   if (!sideView.open) return null;
   const width = liveWidth ?? sideView.width;
   const maximized = sideView.maximized;
+  const showLauncher = libraryOpen || !sideView.tabs.some((t) => t.id === sideView.activeTabId);
 
   return (
     <aside
@@ -433,9 +544,9 @@ export function SideView() {
           className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {sideView.tabs.map((tab) => (
-            <SideViewTab key={tab.id} tab={tab} active={tab.id === sideView.activeTabId} />
+            <SideViewTab key={tab.id} tab={tab} active={!showLauncher && tab.id === sideView.activeTabId} />
           ))}
-          <AddTabMenu />
+          <AddTabMenu onBrowseLibrary={() => setLibraryOpen(true)} />
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {ipad.cursor && <LiveDeviceControl cursor={ipad.cursor} follow={ipad.follow} onFollow={ipad.setFollow} />}
@@ -457,18 +568,17 @@ export function SideView() {
       {/* Iframes swallow pointer events; a shield keeps the resize drag smooth over PDFs. */}
       {liveWidth !== null && <div aria-hidden className="absolute inset-0 top-10 z-30 cursor-col-resize" />}
       <div className="flex min-h-0 flex-1 flex-col">
-        {sideView.tabs.length === 0 || !sideView.tabs.some((t) => t.id === sideView.activeTabId) ? (
-          <Launcher />
-        ) : (
+        {showLauncher && <Launcher />}
+        {/* Tabs stay mounted under the library so their viewer/review state survives a browse. */}
+        {(!showLauncher || libraryOpen) &&
           sideView.tabs.map((tab) => {
-            const active = tab.id === sideView.activeTabId;
+            const active = !showLauncher && tab.id === sideView.activeTabId;
             return (
               <div key={tab.id} role="tabpanel" hidden={!active} className={cx("min-h-0 flex-1 flex-col", active ? "flex" : "hidden")}>
                 <TabContent tab={tab} active={active} />
               </div>
             );
-          })
-        )}
+          })}
       </div>
     </aside>
   );

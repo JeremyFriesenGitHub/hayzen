@@ -1,5 +1,6 @@
-import type { Assessment, Course } from "@hayzen/contracts";
+import type { Assessment, AssessmentKind, Course, Source, SourceKind } from "@hayzen/contracts";
 import {
+  classifyMaterialCategory,
   classifyUrgency,
   dueSortKeyMs,
   evaluateCourseGrades,
@@ -7,19 +8,32 @@ import {
   formatDueLabel,
   getLocalParts,
   getUniversity,
+  MATERIAL_CATEGORY_ORDER,
+  organizeCourseMaterials,
   universityLetterGrade,
+  type MaterialCategory,
 } from "@hayzen/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, FolderOpen, Layers, Mail, MapPin, RotateCcw, Sparkles, Timer, User } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, ChevronRight, FolderOpen, Layers, Mail, MapPin, RotateCcw, Sparkles, Timer, User } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
 import { Slider } from "~/components/controls";
 import { Badge } from "~/components/ui/badge";
 import { Button, buttonVariants } from "~/components/ui/button";
+import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
-import { ImportButton, MaterialRow } from "~/components/sideview/MaterialRow";
+import {
+  defaultGroupOpen,
+  ImportButton,
+  MaterialFolder,
+  materialMatches,
+  MaterialRow,
+  MaterialsToolbar,
+  useGroupOpenState,
+  useMaterialGroupMode,
+} from "~/components/sideview/MaterialRow";
 import { courseContextItem, setDragContext } from "~/lib/studyContext";
 import { useHayzen, useNow, useSemester, useStudy } from "~/state/store";
 
@@ -85,6 +99,38 @@ function NumberCell(props: {
   );
 }
 
+// ── Filter chips (material categories, assessment kinds) ─────────────────────
+function FilterChips<T extends string>(props: {
+  readonly value: T;
+  readonly options: ReadonlyArray<{ readonly value: T; readonly label: string; readonly count: number }>;
+  readonly onChange: (value: T) => void;
+  readonly label: string;
+  readonly className?: string;
+}) {
+  return (
+    <div role="group" aria-label={props.label} className={cx("flex flex-wrap gap-1", props.className)}>
+      {props.options.map((o) => {
+        const active = props.value === o.value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            aria-pressed={active}
+            onClick={() => props.onChange(o.value)}
+            className={cx(
+              "inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors",
+              active ? "bg-brand-soft text-brand-ink" : "text-fg-subtle hover:bg-hover hover:text-fg",
+            )}
+          >
+            {o.label}
+            <span className="nums font-normal opacity-70">{o.count}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 // ── Assessments table ────────────────────────────────────────────────────────
 function AssessmentTable(props: {
   readonly title: string;
@@ -94,11 +140,19 @@ function AssessmentTable(props: {
   readonly droppedIds: ReadonlySet<string>;
   readonly categoryMode: boolean;
   readonly onError: (message: string) => void;
+  /** Lets the student fold a long secondary list away behind its header. */
+  readonly collapsible?: boolean;
+  /** Initial state for a collapsible table; follows the data until the student toggles it. */
+  readonly defaultOpen?: boolean;
+  /** Extra summary next to the count (e.g. the average on graded work). */
+  readonly badge?: ReactNode;
 }) {
   const { mutate } = useHayzen();
   const now = useNow();
+  const [openOverride, setOpenOverride] = useState<boolean | null>(null);
   const categories = new Map((props.course.grading?.categories ?? []).map((c) => [c.id, c]));
   if (props.items.length === 0) return null;
+  const open = !props.collapsible || (openOverride ?? props.defaultOpen ?? true);
 
   const update = async (a: Assessment, patch: { weight?: number | null; score?: number | null }) => {
     try {
@@ -110,57 +164,87 @@ function AssessmentTable(props: {
     }
   };
 
+  const aside = (
+    <span className="flex items-center gap-2">
+      {props.badge}
+      <span className="nums">{props.items.length}</span>
+    </span>
+  );
+
+  const table = (
+    <div className="card overflow-x-auto">
+      <table className="w-full min-w-[520px] border-collapse text-[0.8125rem]">
+        <thead>
+          <tr className="border-b border-line text-left">
+            <th className="eyebrow px-4 py-2.5 font-semibold">Assessment</th>
+            <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>
+            <th className="eyebrow px-2 py-2.5 text-right font-semibold">{props.categoryMode ? "Counts" : "Weight"}</th>
+            <th className="eyebrow py-2.5 pl-2 pr-4 text-right font-semibold">Score</th>
+          </tr>
+        </thead>
+        <tbody>
+          {props.items.map((a) => {
+            const cat = a.categoryId ? categories.get(a.categoryId) : undefined;
+            const dropped = props.droppedIds.has(a.id);
+            const isMissed = a.state === "missed" || (a.score === null && classifyUrgency(a, now).missed);
+            return (
+              <tr key={a.id} className={cx("border-b border-line last:border-b-0 hover:bg-hover", dropped && "opacity-60")}>
+                <td className="px-4 py-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className={cx("truncate font-medium", dropped && "line-through decoration-muted-foreground/60")}>{a.title}</span>
+                    {dropped && <Badge variant="secondary" size="sm" title="Dropped under course drop-lowest rule">Dropped</Badge>}
+                    {isMissed && !dropped && <Badge variant="secondary" size="sm">Missed</Badge>}
+                    {a.state === "missing" && !isMissed && <Badge variant="error" size="sm">Missing</Badge>}
+                    {a.state === "excused" && <Badge variant="secondary" size="sm">Excused</Badge>}
+                    {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="ml-auto flex-none" />}
+                  </div>
+                  {cat && <div className="text-xs text-fg-subtle">{cat.name}</div>}
+                </td>
+                <td className="nums whitespace-nowrap px-2 py-2 text-fg-subtle">{a.due ? formatDueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
+                <td className="px-2 py-2 text-right">
+                  {props.categoryMode ? (
+                    <span className="nums text-fg-muted" title={cat ? `${cat.name}: ${cat.weight}% of the course` : undefined}>
+                      {cat ? pct(props.effectiveWeights[a.id] ?? 0) : "—"}
+                    </span>
+                  ) : (
+                    <NumberCell value={a.weight} max={100} label={`Weight of ${a.title}`} onCommit={(weight) => update(a, { weight })} />
+                  )}
+                </td>
+                <td className="py-2 pl-2 pr-4 text-right">
+                  <NumberCell value={a.score} max={150} label={`Score on ${a.title}`} onCommit={(score) => update(a, { score })} placeholder="add" />
+                  {a.displayedGrade && a.score === null && <div className="text-xs text-fg-subtle">{a.displayedGrade}</div>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  if (!props.collapsible) {
+    return (
+      <Section title={props.title} aside={aside}>
+        {table}
+      </Section>
+    );
+  }
   return (
-    <Section title={props.title} aside={<span className="nums">{props.items.length}</span>}>
-      <div className="card overflow-x-auto">
-        <table className="w-full min-w-[520px] border-collapse text-[0.8125rem]">
-          <thead>
-            <tr className="border-b border-line text-left">
-              <th className="eyebrow px-4 py-2.5 font-semibold">Assessment</th>
-              <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>
-              <th className="eyebrow px-2 py-2.5 text-right font-semibold">{props.categoryMode ? "Counts" : "Weight"}</th>
-              <th className="eyebrow py-2.5 pl-2 pr-4 text-right font-semibold">Score</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.items.map((a) => {
-              const cat = a.categoryId ? categories.get(a.categoryId) : undefined;
-              const dropped = props.droppedIds.has(a.id);
-              const isMissed = a.state === "missed" || (a.score === null && classifyUrgency(a, now).missed);
-              return (
-                <tr key={a.id} className={cx("border-b border-line last:border-b-0 hover:bg-hover", dropped && "opacity-60")}>
-                  <td className="px-4 py-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className={cx("truncate font-medium", dropped && "line-through decoration-muted-foreground/60")}>{a.title}</span>
-                      {dropped && <Badge variant="secondary" size="sm" title="Dropped under course drop-lowest rule">Dropped</Badge>}
-                      {isMissed && !dropped && <Badge variant="secondary" size="sm">Missed</Badge>}
-                      {a.state === "missing" && !isMissed && <Badge variant="error" size="sm">Missing</Badge>}
-                      {a.state === "excused" && <Badge variant="secondary" size="sm">Excused</Badge>}
-                      {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="ml-auto flex-none" />}
-                    </div>
-                    {cat && <div className="text-xs text-fg-subtle">{cat.name}</div>}
-                  </td>
-                  <td className="nums whitespace-nowrap px-2 py-2 text-fg-subtle">{a.due ? formatDueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
-                  <td className="px-2 py-2 text-right">
-                    {props.categoryMode ? (
-                      <span className="nums text-fg-muted" title={cat ? `${cat.name}: ${cat.weight}% of the course` : undefined}>
-                        {cat ? pct(props.effectiveWeights[a.id] ?? 0) : "—"}
-                      </span>
-                    ) : (
-                      <NumberCell value={a.weight} max={100} label={`Weight of ${a.title}`} onCommit={(weight) => update(a, { weight })} />
-                    )}
-                  </td>
-                  <td className="py-2 pl-2 pr-4 text-right">
-                    <NumberCell value={a.score} max={150} label={`Score on ${a.title}`} onCommit={(score) => update(a, { score })} placeholder="add" />
-                    {a.displayedGrade && a.score === null && <div className="text-xs text-fg-subtle">{a.displayedGrade}</div>}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+    <Collapsible open={open} render={<section className={cx("transition-[margin]", open ? "mb-7" : "mb-4")} />}>
+      <div className="mb-2 flex items-center justify-between gap-4">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpenOverride(!open)}
+          className="-ml-1 flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-[0.8125rem] font-semibold text-fg outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/70"
+        >
+          <ChevronRight size={13} aria-hidden className={cx("text-fg-subtle transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
+          {props.title}
+        </button>
+        <div className="text-xs text-fg-muted">{aside}</div>
       </div>
-    </Section>
+      <CollapsiblePanel>{table}</CollapsiblePanel>
+    </Collapsible>
   );
 }
 
@@ -307,13 +391,39 @@ function Simulator({ course, items }: { readonly course: Course; readonly items:
   );
 }
 
+const CATEGORY_CHIP_LABEL: Readonly<Record<MaterialCategory, string>> = {
+  syllabus: "Syllabus",
+  lectures: "Lectures",
+  labs: "Labs",
+  assignments: "Assignments",
+  exams: "Exams",
+  other: "Other",
+};
+
 /** Course files: open in the Side View, drag onto the composer, or import your own. */
 function MaterialsSection({ course }: { readonly course: Course }) {
   const { materials, materialsLoaded, openFlashcardsTab } = useStudy();
   const [error, setError] = useState<string | null>(null);
-  const [showAll, setShowAll] = useState(false);
-  const list = materials.filter((m) => m.courseId === course.id);
-  const shown = showAll ? list : list.slice(0, 6);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<MaterialCategory | "all">("all");
+  const [mode, setMode] = useMaterialGroupMode();
+  const list = useMemo(() => materials.filter((m) => m.courseId === course.id), [materials, course.id]);
+  const categoryOf = useMemo(() => new Map(list.map((m) => [m.id, classifyMaterialCategory(m)])), [list]);
+  const categoryOptions = useMemo(() => {
+    const counts = new Map<MaterialCategory, number>();
+    for (const c of categoryOf.values()) counts.set(c, (counts.get(c) ?? 0) + 1);
+    return MATERIAL_CATEGORY_ORDER.filter((c) => counts.has(c)).map((c) => ({ value: c, label: CATEGORY_CHIP_LABEL[c], count: counts.get(c) ?? 0 }));
+  }, [categoryOf]);
+  const activeCategory = category !== "all" && categoryOptions.some((o) => o.value === category) ? category : "all";
+  const filtering = query.trim() !== "" || activeCategory !== "all";
+  const groups = useMemo(() => {
+    const filtered = list.filter((m) => materialMatches(m, query) && (activeCategory === "all" || categoryOf.get(m.id) === activeCategory));
+    return organizeCourseMaterials(filtered, { mode, courseCode: course.code });
+  }, [list, query, activeCategory, categoryOf, mode, course.code]);
+  const openState = useGroupOpenState(defaultGroupOpen(groups.length), filtering);
+  const allOpen = groups.every((g, i) => openState.isOpen(g.id, i));
+  const organized = list.length >= 4;
+
   return (
     <Section
       title="Materials"
@@ -333,21 +443,140 @@ function MaterialsSection({ course }: { readonly course: Course }) {
         <p className="rounded-[10px] border border-dashed border-line-strong px-3.5 py-3 text-[0.75rem] text-fg-muted">
           {materialsLoaded ? `Lecture slides and notes for ${course.code} appear here after a sync. Drop files onto this page to add your own.` : "Loading materials…"}
         </p>
-      ) : (
+      ) : !organized ? (
         <div className="card p-1">
-          {shown.map((m) => (
+          {list.map((m) => (
             <MaterialRow key={m.id} material={m} />
           ))}
-          {list.length > shown.length && (
-            <button type="button" onClick={() => setShowAll(true)} className="w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground">
-              Show {list.length - shown.length} more
-            </button>
+        </div>
+      ) : (
+        <div className="card p-1.5">
+          <MaterialsToolbar
+            query={query}
+            onQuery={setQuery}
+            mode={mode}
+            onMode={setMode}
+            allOpen={groups.length > 2 ? allOpen : undefined}
+            onToggleAll={() => openState.setAll(groups.map((g) => g.id), !allOpen)}
+          />
+          {categoryOptions.length > 1 && (
+            <FilterChips
+              className="mt-1.5 px-0.5"
+              label="Filter by type"
+              value={activeCategory}
+              onChange={setCategory}
+              options={[{ value: "all", label: "All", count: list.length }, ...categoryOptions]}
+            />
           )}
+          <div className="mt-1.5 space-y-px">
+            {groups.length === 0 ? (
+              <p className="px-2 py-2 text-xs text-muted-foreground">
+                No files match{query.trim() ? ` “${query.trim()}”` : " this filter"}.{" "}
+                <button
+                  type="button"
+                  className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
+                  onClick={() => {
+                    setQuery("");
+                    setCategory("all");
+                  }}
+                >
+                  Clear
+                </button>
+              </p>
+            ) : (
+              groups.map((g, i) => <MaterialFolder key={g.id} group={g} mode={mode} open={openState.isOpen(g.id, i)} onToggle={() => openState.toggle(g.id, i)} />)
+            )}
+          </div>
         </div>
       )}
     </Section>
   );
 }
+
+const SOURCE_GROUPS: ReadonlyArray<{ readonly id: string; readonly label: string; readonly kinds: ReadonlyArray<SourceKind> }> = [
+  { id: "official", label: "Syllabus & Official", kinds: ["syllabus", "brightspace_file", "banner_schedule", "banner_exam", "banner_status", "banner_holds", "uachieve_audit"] },
+  { id: "announcements", label: "Announcements", kinds: ["brightspace_announcement"] },
+];
+const SOURCE_PREVIEW = 4;
+
+/** Evidence the course data came from, grouped by kind so a long sync history never becomes a wall of chips. */
+function SourcesSection({ sources }: { readonly sources: ReadonlyArray<Source> }) {
+  const [showAll, setShowAll] = useState(false);
+  const groups = useMemo(() => {
+    const out = SOURCE_GROUPS.map((g) => ({ id: g.id, label: g.label, items: sources.filter((s) => g.kinds.includes(s.kind)) }));
+    out.push({ id: "other", label: "Gradebook & Other", items: sources.filter((s) => !SOURCE_GROUPS.some((g) => g.kinds.includes(s.kind))) });
+    return out.filter((g) => g.items.length > 0);
+  }, [sources]);
+  const openState = useGroupOpenState((_id, index) => index === 0, showAll);
+  const grouped = sources.length > 5;
+
+  return (
+    <Section title="Sources" className="!mb-0" aside={grouped ? <span className="nums">{sources.length}</span> : undefined}>
+      {!grouped ? (
+        <ul className="space-y-1.5">
+          {sources.map((src) => (
+            <li key={src.id}>
+              <SourceChip sourceId={src.id} className="w-full" />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="space-y-1">
+          {groups.map((g, i) => {
+            const open = openState.isOpen(g.id, i);
+            const shown = showAll ? g.items : g.items.slice(0, SOURCE_PREVIEW);
+            return (
+              <Collapsible key={g.id} open={open}>
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => openState.toggle(g.id, i)}
+                  className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-[0.75rem] font-medium text-fg-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/70"
+                >
+                  <ChevronRight size={12} aria-hidden className={cx("flex-none text-fg-subtle transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
+                  <span className="min-w-0 flex-1 truncate">{g.label}</span>
+                  <span className="nums text-fg-subtle">{g.items.length}</span>
+                </button>
+                <CollapsiblePanel>
+                  <ul className="space-y-1.5 pb-1.5 pl-5 pt-0.5">
+                    {shown.map((src) => (
+                      <li key={src.id}>
+                        <SourceChip sourceId={src.id} className="w-full" />
+                      </li>
+                    ))}
+                    {g.items.length > shown.length && (
+                      <li>
+                        <button type="button" onClick={() => setShowAll(true)} className="cursor-pointer px-1 text-[0.72rem] text-fg-subtle hover:text-fg">
+                          +{g.items.length - shown.length} more
+                        </button>
+                      </li>
+                    )}
+                  </ul>
+                </CollapsiblePanel>
+              </Collapsible>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="mt-0.5 w-full cursor-pointer rounded-md px-1 py-1 text-left text-[0.75rem] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+          >
+            {showAll ? "Show fewer" : `Show all ${sources.length} sources`}
+          </button>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+const KIND_ORDER: ReadonlyArray<AssessmentKind> = ["Assignment", "Lab", "Quiz", "Exam", "Project"];
+const KIND_PLURAL: Readonly<Record<AssessmentKind, string>> = {
+  Assignment: "Assignments",
+  Lab: "Labs",
+  Quiz: "Quizzes",
+  Exam: "Exams",
+  Project: "Projects",
+};
 
 export default function CourseDetailPage() {
   const { courseId } = useParams({ from: "/courses/$courseId" });
@@ -356,9 +585,15 @@ export default function CourseDetailPage() {
   const { settings } = useHayzen();
   const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
   const [error, setError] = useState<string | null>(null);
+  const [kindFilter, setKindFilter] = useState<AssessmentKind | "all">("all");
   const course = semester.courses.find((c) => c.id === courseId);
   const items = useMemo(() => semester.assessments.filter((a) => a.courseId === courseId), [semester.assessments, courseId]);
   const grades = useMemo(() => (course ? evaluateCourseGrades(course, items) : null), [course, items]);
+  const kindOptions = useMemo(() => {
+    const counts = new Map<AssessmentKind, number>();
+    for (const a of items) counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
+    return KIND_ORDER.filter((k) => counts.has(k)).map((k) => ({ value: k, label: KIND_PLURAL[k], count: counts.get(k) ?? 0 }));
+  }, [items]);
 
   if (!course || !grades) {
     return (
@@ -369,13 +604,19 @@ export default function CourseDetailPage() {
     );
   }
 
+  const showKindFilter = items.length > 6 && kindOptions.length > 1;
+  const activeKind = showKindFilter && kindFilter !== "all" && kindOptions.some((o) => o.value === kindFilter) ? kindFilter : "all";
+  const visible = activeKind === "all" ? items : items.filter((a) => a.kind === activeKind);
   const bySort = (a: Assessment, b: Assessment) => dueSortKeyMs(a.due) - dueSortKeyMs(b.due);
-  const graded = items.filter((a) => a.score !== null).sort(bySort);
-  const upcoming = items.filter((a) => a.score === null && (a.state === "upcoming" || a.state === "missing") && !classifyUrgency(a, now).missed).sort(bySort);
-  const submitted = items.filter((a) => a.score === null && (a.state === "submitted" || a.state === "graded")).sort(bySort);
-  const missed = items.filter((a) => a.score === null && (a.state === "missed" || ((a.state === "upcoming" || a.state === "missing") && classifyUrgency(a, now).missed))).sort(bySort);
-  const excused = items.filter((a) => a.score === null && a.state === "excused");
+  const graded = visible.filter((a) => a.score !== null).sort(bySort);
+  const upcoming = visible.filter((a) => a.score === null && (a.state === "upcoming" || a.state === "missing") && !classifyUrgency(a, now).missed).sort(bySort);
+  const submitted = visible.filter((a) => a.score === null && (a.state === "submitted" || a.state === "graded")).sort(bySort);
+  const missed = visible.filter((a) => a.score === null && (a.state === "missed" || ((a.state === "upcoming" || a.state === "missing") && classifyUrgency(a, now).missed))).sort(bySort);
+  const excused = visible.filter((a) => a.score === null && a.state === "excused");
   const droppedIds = new Set<string>(grades.droppedAssessmentIds);
+  // Plain mean of the scores shown (dropped ones excluded): a quick read, not the weighted course grade.
+  const gradedScores = graded.flatMap((a) => (a.score === null || droppedIds.has(a.id) ? [] : [a.score]));
+  const gradedAverage = gradedScores.length > 0 ? gradedScores.reduce((sum, v) => sum + v, 0) / gradedScores.length : null;
   const sources = semester.sources.filter((s) => s.courseId === course.id);
   const meetings = semester.meetings
     .filter((m) => m.courseId === course.id)
@@ -432,12 +673,27 @@ export default function CourseDetailPage() {
       <div className="grid gap-x-8 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0">
           {items.length === 0 && <EmptyNote>Assessments appear here after a Brightspace sync, or add one with the Add menu.</EmptyNote>}
+          {showKindFilter && (
+            <FilterChips
+              className="-ml-1.5 mb-4"
+              label="Filter assessments by kind"
+              value={activeKind}
+              onChange={setKindFilter}
+              options={[{ value: "all", label: "All", count: items.length }, ...kindOptions]}
+            />
+          )}
           <AssessmentTable title="Coming up" items={upcoming} {...tableProps} />
           <AssessmentTable title="Submitted, awaiting grade" items={submitted} {...tableProps} />
-          <AssessmentTable title="Graded" items={graded} {...tableProps} />
-          <AssessmentTable title="Past / Missed" items={missed} {...tableProps} />
-          <AssessmentTable title="Excused" items={excused} {...tableProps} />
-          {!grades.categoryMode && Math.abs(s.totalWeight - 100) > 0.01 && items.length > 0 && (
+          <AssessmentTable
+            title="Graded"
+            items={graded}
+            collapsible
+            defaultOpen={graded.length <= 8}
+            badge={gradedAverage !== null ? <span className="nums text-fg-subtle" title="Plain average of these scores">avg {pct(gradedAverage)}</span> : undefined}
+            {...tableProps}
+          />
+          <AssessmentTable title="Past / Missed" items={missed} collapsible defaultOpen={missed.length <= 3} {...tableProps} />
+          <AssessmentTable title="Excused" items={excused} collapsible defaultOpen={excused.length <= 3} {...tableProps} />          {!grades.categoryMode && Math.abs(s.totalWeight - 100) > 0.01 && items.length > 0 && (
             <p className="nums -mt-4 mb-8 text-[0.82rem] text-warn">
               Weights add up to {pct(s.totalWeight)}, not 100%. Fix them above so projections can be trusted.
             </p>
@@ -505,17 +761,7 @@ export default function CourseDetailPage() {
               </ul>
             </Section>
           )}
-          {sources.length > 0 && (
-            <Section title="Sources" className="!mb-0">
-              <ul className="space-y-1.5">
-                {sources.map((src) => (
-                  <li key={src.id}>
-                    <SourceChip sourceId={src.id} className="w-full" />
-                  </li>
-                ))}
-              </ul>
-            </Section>
-          )}
+          {sources.length > 0 && <SourcesSection sources={sources} />}
         </div>
       </div>
     </div>

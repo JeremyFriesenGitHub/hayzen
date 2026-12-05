@@ -4,6 +4,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   BookOpen,
   CalendarClock,
+  ChevronRight,
   GraduationCap,
   Inbox,
   Library,
@@ -17,6 +18,7 @@ import {
   Sun,
   Trash2,
   WifiOff,
+  X,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "~/components/ui/button";
@@ -83,6 +85,39 @@ function StudyRow() {
   );
 }
 
+const BUCKET_LABEL = "px-(--sidebar-row-content-inset) pb-0.5 text-2xs font-medium text-sidebar-muted-foreground/60";
+const FILTER_MIN_THREADS = 6;
+const DAY_MS = 86_400_000;
+
+type BucketKey = "today" | "yesterday" | "week" | "older";
+const BUCKET_ORDER: ReadonlyArray<{ readonly key: BucketKey; readonly label: string }> = [
+  { key: "today", label: "Today" },
+  { key: "yesterday", label: "Yesterday" },
+  { key: "week", label: "Previous 7 days" },
+  { key: "older", label: "Older" },
+];
+
+/** Recency buckets on the student's local calendar; empty buckets are dropped. */
+function bucketThreads<T extends { readonly updatedAt: string }>(threads: ReadonlyArray<T>, now: Date) {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const keyOf = (iso: string): BucketKey => {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t) || t < midnight - 7 * DAY_MS) return "older";
+    if (t >= midnight) return "today";
+    if (t >= midnight - DAY_MS) return "yesterday";
+    return "week";
+  };
+  const groups = new Map<BucketKey, T[]>();
+  for (const t of threads) {
+    const k = keyOf(t.updatedAt);
+    groups.set(k, [...(groups.get(k) ?? []), t]);
+  }
+  return BUCKET_ORDER.flatMap((b) => {
+    const list = groups.get(b.key);
+    return list && list.length > 0 ? [{ ...b, threads: list }] : [];
+  });
+}
+
 function ThreadList() {
   const { threads, deleteThread } = useHayzen();
   const { setSidebarOpen } = useUi();
@@ -91,6 +126,9 @@ function ThreadList() {
   const location = useRouterState({ select: (s) => s.location });
   const activeThread = location.pathname === "/" ? (location.search as { thread?: string }).thread : undefined;
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  // null = follow the default (collapse a long Older bucket when newer chats exist).
+  const [olderOpenPref, setOlderOpenPref] = useState<boolean | null>(null);
 
   const remove = async (id: ThreadId) => {
     setError(null);
@@ -102,44 +140,109 @@ function ThreadList() {
     }
   };
 
+  const showFilter = threads.length >= FILTER_MIN_THREADS;
+  const q = showFilter ? query.trim().toLowerCase() : "";
+  const filtering = q.length > 0;
+  const visible = filtering ? threads.filter((t) => (t.title || "Untitled thread").toLowerCase().includes(q)) : threads;
+  const buckets = bucketThreads(visible, now);
+  const older = buckets.find((b) => b.key === "older");
+  const hasNewer = buckets.some((b) => b.key !== "older");
+  const activeInOlder = older?.threads.some((t) => t.id === activeThread) ?? false;
+  const olderDefaultOpen = !hasNewer || (older?.threads.length ?? 0) <= 4 || activeInOlder;
+  const olderOpen = filtering || (olderOpenPref ?? olderDefaultOpen);
+
+  const row = (t: (typeof threads)[number]) => {
+    const active = t.id === activeThread;
+    return (
+      <li key={t.id} className="group/thread relative">
+        <Link
+          to="/"
+          search={{ thread: t.id }}
+          onClick={() => closeOnNarrow(setSidebarOpen)}
+          className={cx(ROW, "pr-8 font-normal", active && ROW_ACTIVE)}
+          title={t.title}
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{t.title || "Untitled thread"}</span>
+          </span>
+          <span className="flex-none text-2xs tabular-nums text-sidebar-muted-foreground/60 group-hover/thread:opacity-0">{relativeTime(t.updatedAt, now).replace(" ago", "")}</span>
+        </Link>
+        <button
+          type="button"
+          aria-label={`Delete thread "${t.title}"`}
+          title="Delete thread"
+          onClick={() => void remove(t.id)}
+          className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-destructive-foreground focus:opacity-100 group-hover/thread:opacity-100"
+        >
+          <Trash2 className="size-3.5" />
+        </button>
+      </li>
+    );
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between pb-1 pt-4 pr-(--sidebar-row-content-inset)">
         <span className={GROUP_LABEL}>Threads</span>
-        {threads.length > 0 && <span className="text-2xs tabular-nums text-sidebar-muted-foreground/70">{threads.length}</span>}
+        {threads.length > 0 && <span className="text-2xs tabular-nums text-sidebar-muted-foreground/70">{filtering ? `${visible.length}/${threads.length}` : threads.length}</span>}
       </div>
-      <ul className="-mx-1 min-h-0 flex-1 space-y-px overflow-y-auto px-1 pb-2">
-        {threads.length === 0 && <li className="px-(--sidebar-row-content-inset) py-1.5 text-xs text-sidebar-muted-foreground/70">Conversations with Hayzen appear here.</li>}
-        {threads.map((t) => {
-          const active = t.id === activeThread;
+      {showFilter && (
+        <div className="relative mb-1 flex-none">
+          <Search aria-hidden className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-sidebar-muted-foreground/60" />
+          <input
+            type="search"
+            value={query}
+            maxLength={120}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setQuery("");
+            }}
+            placeholder="Filter chats…"
+            aria-label="Filter chats"
+            className="h-7 w-full rounded-md bg-sidebar-control-surface pl-6.5 pr-6 text-xs text-sidebar-foreground outline-none ring-1 ring-sidebar-border transition-shadow placeholder:text-sidebar-muted-foreground/60 focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear filter"
+              onClick={() => setQuery("")}
+              className="absolute right-1 top-1/2 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          )}
+        </div>
+      )}
+      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+        {threads.length === 0 && <p className="px-(--sidebar-row-content-inset) py-1.5 text-xs text-sidebar-muted-foreground/70">Conversations with Hayzen appear here.</p>}
+        {filtering && visible.length === 0 && (
+          <p className="px-(--sidebar-row-content-inset) py-1.5 text-xs text-sidebar-muted-foreground/70">No chats match “{query.trim()}”.</p>
+        )}
+        {buckets.map((b) => {
+          const collapsible = b.key === "older" && hasNewer && !filtering;
+          const open = b.key !== "older" || olderOpen;
           return (
-            <li key={t.id} className="group/thread relative">
-              <Link
-                to="/"
-                search={{ thread: t.id }}
-                onClick={() => closeOnNarrow(setSidebarOpen)}
-                className={cx(ROW, "pr-8 font-normal", active && ROW_ACTIVE)}
-                title={t.title}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{t.title || "Untitled thread"}</span>
-                </span>
-                <span className="flex-none text-2xs tabular-nums text-sidebar-muted-foreground/60 group-hover/thread:opacity-0">{relativeTime(t.updatedAt, now).replace(" ago", "")}</span>
-              </Link>
-              <button
-                type="button"
-                aria-label={`Delete thread "${t.title}"`}
-                title="Delete thread"
-                onClick={() => void remove(t.id)}
-                className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-destructive-foreground focus:opacity-100 group-hover/thread:opacity-100"
-              >
-                <Trash2 className="size-3.5" />
-              </button>
-            </li>
+            <div key={b.key} className="pt-2 first:pt-0.5">
+              {collapsible ? (
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => setOlderOpenPref(!open)}
+                  className={cx(BUCKET_LABEL, "flex w-full cursor-pointer items-center gap-1 rounded-md hover:text-sidebar-foreground")}
+                >
+                  <ChevronRight aria-hidden className={cx("size-3 transition-transform", open && "rotate-90")} />
+                  {b.label}
+                  <span className="ml-auto tabular-nums">{b.threads.length}</span>
+                </button>
+              ) : (
+                <p className={BUCKET_LABEL}>{b.label}</p>
+              )}
+              {open && <ul className="space-y-px">{b.threads.map(row)}</ul>}
+            </div>
           );
         })}
-      </ul>
-      {error && <p className="mx-2 mb-2 rounded-md bg-error-surface px-2 py-1 text-xs text-destructive-foreground">{error}</p>}
+      </div>
+      {error &&<p className="mx-2 mb-2 rounded-md bg-error-surface px-2 py-1 text-xs text-destructive-foreground">{error}</p>}
     </div>
   );
 }
