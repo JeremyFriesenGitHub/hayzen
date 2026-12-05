@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { ExamEvent, ExamId, Flashcard, FlashcardId } from "@hayzen/contracts";
 import { createDemoSemester } from "./demo.js";
 import { isFlashcardDue, scheduleFlashcardReview } from "./fsrs.js";
-import { extractTextFromPdfStream, segmentTextDocument } from "./materials.js";
+import {
+  classifyMaterialCategory,
+  extractTextFromPdfStream,
+  naturalCompare,
+  organizeCourseMaterials,
+  segmentTextDocument,
+} from "./materials.js";
 import { checkExamConflicts, computeWorkloadHeatmap, rankStudyRoi } from "./study-roi.js";
 
 describe("FSRS spaced repetition", () => {
@@ -118,5 +124,35 @@ describe("Material segmentation & PDF text extraction", () => {
     const stream = "BT /F1 12 Tf 72 720 Td (B+ Tree) Tj [(Node) -200 (Split)] TJ ET";
     expect(extractTextFromPdfStream(stream)).toContain("B+ Tree");
     expect(extractTextFromPdfStream(stream)).toContain("Node Split");
+  });
+
+  it("organizes course materials naturally by folder and smart category", () => {
+    expect(["Lecture 10", "Lecture 2", "Lecture 1"].sort(naturalCompare)).toEqual([
+      "Lecture 1",
+      "Lecture 2",
+      "Lecture 10",
+    ]);
+
+    const files = [
+      { id: "m1", title: "Lab 10 Synthesis", fileName: "lab10.pdf", modulePath: "Labs", mimeType: "application/pdf" },
+      { id: "m2", title: "Lab 2 Multiplexers", fileName: "lab2.pdf", modulePath: "Labs", mimeType: "application/pdf" },
+      { id: "m3", title: "Course Outline Fall 2026", fileName: "outline.pdf", modulePath: "Course Info", mimeType: "application/pdf" },
+      { id: "m4", title: "Midterm Review Sheet", fileName: "midterm_review.pdf", modulePath: "Exams", mimeType: "application/pdf" },
+      { id: "m5", title: "Lecture 12 FSM", fileName: "lec12.pptx", modulePath: "Lectures", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+      { id: "m6", title: "Lecture 3 Karnaugh Maps", fileName: "lec3.pptx", modulePath: "Lectures", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+    ];
+
+    expect(classifyMaterialCategory(files[2]!)).toBe("syllabus");
+    expect(classifyMaterialCategory(files[3]!)).toBe("exams");
+    expect(classifyMaterialCategory(files[0]!)).toBe("labs");
+    expect(classifyMaterialCategory(files[4]!)).toBe("lectures");
+
+    const byFolder = organizeCourseMaterials(files, { mode: "folder", courseCode: "SYSC 2310" });
+    expect(byFolder.map((g) => g.label)).toEqual(["Course Info", "Lectures", "Labs", "Exams"]);
+    expect(byFolder[1]!.items.map((x) => x.id)).toEqual(["m6", "m5"]);
+    expect(byFolder[2]!.items.map((x) => x.id)).toEqual(["m2", "m1"]);
+
+    const byCat = organizeCourseMaterials(files, { mode: "category" });
+    expect(byCat.map((g) => g.category)).toEqual(["syllabus", "lectures", "labs", "exams"]);
   });
 });
