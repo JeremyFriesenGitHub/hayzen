@@ -1,0 +1,75 @@
+import { build } from "esbuild";
+import { rmSync } from "node:fs";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const desktopDir = resolve(here, "..");
+const outDir = resolve(desktopDir, "dist-electron");
+const serverWorkerEntry = resolve(desktopDir, "../server/src/db/sqlite-worker.ts");
+const serverAiEntry = resolve(desktopDir, "../server/src/ai/index.ts");
+
+rmSync(outDir, { recursive: true, force: true });
+
+const external = ["electron", "node:sqlite", "bufferutil", "utf-8-validate"];
+
+/** Keeps the entire AI SDK out of main.cjs so cold start parses zero AI code. */
+const lazyAiExternalPlugin = {
+  name: "hayzen-lazy-ai-chunk",
+  setup(b) {
+    b.onResolve({ filter: /^\.\/ai\/index\.js$/ }, () => ({
+      path: "./ai-service.cjs",
+      external: true,
+    }));
+  },
+};
+
+await Promise.all([
+  build({
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node22",
+    sourcemap: true,
+    minify: true,
+    external,
+    plugins: [lazyAiExternalPlugin],
+    entryPoints: [resolve(desktopDir, "src/main.ts")],
+    outfile: resolve(outDir, "main.cjs"),
+  }),
+  build({
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node22",
+    sourcemap: true,
+    minify: true,
+    external,
+    entryPoints: [resolve(desktopDir, "src/preload.ts")],
+    outfile: resolve(outDir, "preload.cjs"),
+  }),
+  build({
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node22",
+    sourcemap: true,
+    minify: true,
+    external,
+    entryPoints: [serverWorkerEntry],
+    outfile: resolve(outDir, "sqlite-worker.cjs"),
+  }),
+  build({
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node22",
+    sourcemap: true,
+    minify: true,
+    external,
+    entryPoints: [serverAiEntry],
+    outfile: resolve(outDir, "ai-service.cjs"),
+  }),
+]);
+
+console.log("Built apps/desktop/dist-electron/{main,preload,sqlite-worker,ai-service}.cjs");

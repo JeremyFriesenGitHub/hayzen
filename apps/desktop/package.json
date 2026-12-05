@@ -1,0 +1,23 @@
+{
+  "name": "@hayzen/desktop",
+  "version": "2.0.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/start.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@hayzen/contracts": "workspace:*",
+    "@hayzen/core": "workspace:*",
+    "@hayzen/server": "workspace:*"
+  },
+  "devDependencies": {
+    "electron": "^36.2.0",
+    "esbuild": "^0.25.4"
+  }
+}
