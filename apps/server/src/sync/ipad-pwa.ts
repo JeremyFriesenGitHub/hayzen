@@ -4,6 +4,15 @@
  * Works with ZERO Apple Developer account, ZERO Mac, and ZERO App Store friction:
  * scan the QR code on Hayzen Desktop -> opens in iPad Safari -> Share -> Add to Home Screen
  * -> fullscreen 120Hz Apple Pencil canvas + live WebSocket annotation sync + Follow-Me + FSRS flashcards.
+ *
+ * Self-contained by design (no CDN scripts) so it keeps working on an offline LAN:
+ * - Pencil / Highlight / Eraser / Lasso → "Ask Desktop AI" tools, plus Undo for this session's strokes.
+ * - Strokes drawn during a Wi-Fi drop are queued in `localStorage` and replayed on reconnect;
+ *   the annotation stream re-subscribes with `sinceSeq` so ops missed while offline are caught up.
+ * - Material and page changes are broadcast over `POST /cursors` so Desktop's "Follow iPad" tracks live.
+ *
+ * NOTE: this HTML lives inside a TS template literal — the inline script must not use backticks,
+ * `${`, or backslash escapes.
  */
 
 export const IPAD_MANIFEST_JSON = JSON.stringify(
@@ -39,19 +48,24 @@ export const IPAD_PWA_HTML = `<!doctype html>
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif; overscroll-behavior: none; }
-    button, input, textarea { font: inherit; color: inherit; }
+    button, input, textarea, select { font: inherit; color: inherit; }
     .app { display: flex; flex-direction: column; height: 100dvh; padding-top: env(safe-area-inset-top); }
     .topbar { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--border); background: #101014; flex: none; }
     .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; }
     .dot { width: 8px; height: 8px; border-radius: 99px; background: var(--muted); }
     .dot.live { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .sync-chip { font-size: 11px; color: var(--yellow); border: 1px solid rgba(234,179,8,.35); border-radius: 999px; padding: 3px 9px; }
+    .sync-chip[hidden] { display: none; }
     .pill { border: 1px solid var(--border); background: var(--card2); color: var(--fg); border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
     .pill.active { background: var(--brand); border-color: var(--brand); color: #fff; }
     .pill.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+    .pill:disabled { opacity: .4; cursor: default; }
     .spacer { flex: 1; }
     .main { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
     .drawer { width: 270px; border-right: 1px solid var(--border); background: #101014; overflow-y: auto; padding: 10px; flex: none; }
     .drawer.hidden { display: none; }
+    .drawer-head { position: sticky; top: -10px; margin: -10px -10px 8px; padding: 10px; background: #101014; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; z-index: 1; }
+    .field { width: 100%; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--bg); font-size: 13px; }
     .mat-item { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 9px 10px; margin-bottom: 4px; cursor: pointer; }
     .mat-item:hover, .mat-item.active { background: var(--card2); border-color: var(--border); }
     .mat-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -63,13 +77,22 @@ export const IPAD_PWA_HTML = `<!doctype html>
     .pdf-frame { width: 100%; height: 920px; border: 0; border-radius: 8px; background: #fff; }
     canvas.ink { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; touch-action: none; }
     canvas.ink.passthrough { pointer-events: none; }
-    .toolbar { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: rgba(20,20,26,.92); border: 1px solid var(--border); backdrop-filter: blur(14px); box-shadow: 0 10px 30px rgba(0,0,0,.5); }
-    .swatch { width: 22px; height: 22px; border-radius: 99px; border: 2px solid transparent; cursor: pointer; }
+    canvas.ink.eraser { cursor: cell; }
+    canvas.ink.lasso { cursor: crosshair; }
+    .toolbar { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: rgba(20,20,26,.92); border: 1px solid var(--border); backdrop-filter: blur(14px); box-shadow: 0 10px 30px rgba(0,0,0,.5); max-width: calc(100vw - 16px); overflow-x: auto; }
+    .sep { width: 1px; height: 18px; background: var(--border); flex: none; }
+    .swatch { width: 22px; height: 22px; border-radius: 99px; border: 2px solid transparent; cursor: pointer; flex: none; }
     .swatch.active { border-color: #fff; transform: scale(1.12); }
+    .lasso-panel { position: fixed; bottom: calc(76px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 31; width: min(440px, calc(100vw - 24px)); padding: 12px; border-radius: 14px; background: rgba(20,20,26,.96); border: 1px solid rgba(239,68,68,.45); box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+    .lasso-panel[hidden] { display: none; }
+    .lasso-row { display: flex; gap: 6px; margin-top: 8px; }
+    .toast { position: fixed; top: calc(60px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40; padding: 8px 14px; border-radius: 999px; background: var(--card2); border: 1px solid var(--border); font-size: 12px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    .toast.show { opacity: 1; }
     .margin-pane { width: 290px; border-left: 1px solid var(--border); background: #101014; overflow-y: auto; padding: 12px; flex: none; }
     .margin-pane.hidden { display: none; }
     .ann-card { border: 1px solid var(--border); background: var(--card); border-radius: 10px; padding: 9px 11px; margin-bottom: 8px; font-size: 12px; }
     .ann-card.ai { border-color: rgba(168,85,247,.45); background: rgba(168,85,247,.08); }
+    .ann-card.ask { border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.07); }
     .tag { display: inline-block; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 2px 6px; border-radius: 99px; background: var(--card2); color: var(--muted); }
     .pair-screen { max-width: 400px; margin: auto; padding: 28px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; text-align: center; }
     .pair-screen input { width: 100%; margin: 12px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font-family: ui-monospace, monospace; font-size: 16px; text-align: center; }
@@ -86,6 +109,7 @@ export const IPAD_PWA_HTML = `<!doctype html>
       <button id="btnDrawer" class="pill" title="Materials">☰</button>
       <div class="brand"><span id="statusDot" class="dot"></span> Hayzen iPad</div>
       <span id="pageLabel" style="font-size:12px;color:var(--muted);margin-left:6px"></span>
+      <span id="syncChip" class="sync-chip" hidden></span>
       <div class="spacer"></div>
       <button id="btnModeDocs" class="pill active">Notes &amp; PDFs</button>
       <button id="btnModeCards" class="pill">Flashcards</button>
@@ -104,7 +128,13 @@ export const IPAD_PWA_HTML = `<!doctype html>
     </div>
 
     <div id="workView" class="main" style="display:none">
-      <aside id="drawer" class="drawer"></aside>
+      <aside id="drawer" class="drawer">
+        <div class="drawer-head">
+          <input id="matSearch" class="field" type="search" placeholder="Search materials…" autocomplete="off" />
+          <select id="courseFilter" class="field"><option value="">All courses</option></select>
+        </div>
+        <div id="matList"></div>
+      </aside>
       <section class="stage">
         <div id="docArea" class="canvas-wrap">
           <div id="pageSheet" class="page-sheet">
@@ -129,78 +159,244 @@ export const IPAD_PWA_HTML = `<!doctype html>
       </aside>
     </div>
 
+    <div id="lassoPanel" class="lasso-panel" hidden>
+      <div style="font-size:13px;font-weight:600">Ask Desktop AI about this region</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:2px">Saved as a red “confused” highlight — it appears instantly in Desktop Side View for the AI.</div>
+      <div class="lasso-row">
+        <input id="lassoQuestion" class="field" placeholder="Optional question (e.g. why is this O(log n)?)" autocomplete="off" />
+      </div>
+      <div class="lasso-row" style="justify-content:flex-end">
+        <button id="btnLassoCancel" class="pill ghost">Cancel</button>
+        <button id="btnAskAi" class="pill active">Ask Desktop AI</button>
+      </div>
+    </div>
+
     <div id="toolbar" class="toolbar" style="display:none">
       <button id="toolScroll" class="pill">Scroll</button>
       <button id="toolPen" class="pill active">Pencil</button>
       <button id="toolHilite" class="pill">Highlight</button>
+      <button id="toolEraser" class="pill" title="Tap or drag over ink to erase it">Eraser</button>
+      <button id="toolLasso" class="pill" title="Circle a diagram or equation, then Ask Desktop AI">Lasso · Ask AI</button>
+      <button id="btnUndo" class="pill" title="Undo your last stroke or highlight" disabled>Undo</button>
       <button id="btnPenOnly" class="pill" title="Ignore finger touches while drawing">Palm Reject: On</button>
-      <span style="width:1px;height:18px;background:var(--border)"></span>
+      <span class="sep"></span>
       <button class="swatch active" data-color="#f4f4f6" data-tag="key" data-cname="yellow" style="background:#f4f4f6" title="White Ink"></button>
       <button class="swatch" data-color="#eab308" data-tag="key" data-cname="yellow" style="background:#eab308" title="Key (Yellow)"></button>
       <button class="swatch" data-color="#ef4444" data-tag="confused" data-cname="red" style="background:#ef4444" title="Confused / Ask AI (Red)"></button>
       <button class="swatch" data-color="#3b82f6" data-tag="exam" data-cname="blue" style="background:#3b82f6" title="Exam-likely (Blue)"></button>
       <button class="swatch" data-color="#22c55e" data-tag="formula" data-cname="green" style="background:#22c55e" title="Formula (Green)"></button>
-      <span style="width:1px;height:18px;background:var(--border)"></span>
+      <span class="sep"></span>
       <button id="btnPrev" class="pill">‹</button>
       <button id="btnNext" class="pill">›</button>
     </div>
+    <div id="toast" class="toast"></div>
   </div>
 
 <script>
 (() => {
   const TOKEN_KEY = "hayzen_ipad_device_token";
-  let token = localStorage.getItem(TOKEN_KEY) || "";
-  let ws = null, reqSeq = 1;
+  const QUEUE_KEY = "hayzen_ipad_offline_queue";
+  const MAX_QUEUE = 500;
+  const RPC_TIMEOUT_MS = 15000;
+  const CURSOR_HEARTBEAT_MS = 60000; // well inside the server's 2-minute cursor staleness window
+  const ERASER_RADIUS_PX = 10;
+  const COLOR_HEX = { yellow: "#eab308", red: "#ef4444", blue: "#3b82f6", green: "#22c55e", purple: "#a855f7" };
+
+  // localStorage can throw (private mode, quota) — every access is guarded.
+  const storage = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+
+  let token = storage.get(TOKEN_KEY) || "";
+  let ws = null, reqSeq = 1, reconnectDelay = 2000;
   const pending = new Map();
-  let materials = [], activeMat = null, currentPage = 1, annotations = [], flashcards = [];
+  let materials = [], courses = [], activeMat = null, currentPage = 1, annotations = [], flashcards = [];
   let tool = "pen", penOnly = true, inkColor = "#f4f4f6", tagName = "key", colorName = "yellow";
   let drawing = false, activePoints = [];
+  let matQuery = "", courseFilterId = "";
+  // Sync bookkeeping: highest op seq seen (for sinceSeq catch-up) and the last seq applied per annotation.
+  let lastSeq = 0;
+  const annSeq = new Map();
+  // Annotation ids (server or local_*) this iPad session created with Pencil / Highlight / Lasso, newest last.
+  let undoStack = [];
+  let queue = loadQueue();
+  let flushing = false;
+  let lassoBox = null;
 
   const $ = (id) => document.getElementById(id);
   const canvas = $("inkCanvas");
   const ctx = canvas.getContext("2d");
 
+  function offlineError() {
+    const e = new Error("Offline");
+    e.offline = true;
+    return e;
+  }
+  const isOnline = () => !!ws && ws.readyState === 1;
+
   function rpc(method, params) {
     return new Promise((resolve, reject) => {
-      if (!ws || ws.readyState !== 1) return reject(new Error("Offline"));
+      if (!isOnline()) return reject(offlineError());
       const id = "r" + (reqSeq++);
-      pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (pending.delete(id)) reject(offlineError());
+      }, RPC_TIMEOUT_MS);
+      pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
       ws.send(JSON.stringify({ type: "request", id, method, params }));
     });
   }
 
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  // ── Offline queue (localStorage) ──
+  function loadQueue() {
+    try {
+      const q = JSON.parse(storage.get(QUEUE_KEY) || "[]");
+      return Array.isArray(q) ? q.filter((x) => x && typeof x.method === "string" && x.params).slice(-MAX_QUEUE) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+  function saveQueue() {
+    if (queue.length > 0) storage.set(QUEUE_KEY, JSON.stringify(queue));
+    else storage.del(QUEUE_KEY);
+    renderSync();
+  }
+  function enqueue(item) {
+    queue.push(item);
+    if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
+    saveQueue();
+  }
+  function renderSync() {
+    const chip = $("syncChip");
+    if (queue.length === 0 && isOnline()) { chip.hidden = true; return; }
+    chip.hidden = false;
+    chip.textContent = isOnline() ? "Syncing " + queue.length + "…" : "Offline" + (queue.length ? " · " + queue.length + " queued" : "");
+  }
+  function pendingFor(materialId) {
+    return queue
+      .filter((q) => q.method === "annotations.upsert" && q.params.materialId === materialId)
+      .map((q) => Object.assign({}, q.params, { id: q.localId, layer: "student", pending: true }));
+  }
+
+  async function flushQueue() {
+    if (flushing || !isOnline()) return;
+    flushing = true;
+    try {
+      while (queue.length > 0 && isOnline()) {
+        const item = queue[0];
+        let res = null;
+        try {
+          res = await rpc(item.method, item.params);
+        } catch (e) {
+          if (e && e.offline) break; // keep it; retried on the next reconnect
+          // The server rejected it (e.g. the material was deleted) — drop it so the queue never wedges.
+        }
+        const stillQueued = queue.indexOf(item) >= 0;
+        queue = queue.filter((q) => q !== item);
+        saveQueue();
+        if (item.localId) {
+          annotations = annotations.filter((a) => a.id !== item.localId);
+          if (res && res.annotation) {
+            if (stillQueued) {
+              undoStack = undoStack.map((id) => (id === item.localId ? res.annotation.id : id));
+              noteOp(res.op);
+            } else {
+              // Undone while in flight — remove what just landed.
+              rpc("annotations.delete", { id: res.annotation.id }).catch(() => {});
+            }
+          } else {
+            undoStack = undoStack.filter((id) => id !== item.localId);
+          }
+        }
+      }
+    } finally {
+      flushing = false;
+      renderSync();
+      renderUndo();
+      renderInk();
+      renderMargin();
+    }
+  }
+
+  // ── WebSocket sync ──
+  function subscribeAnnotations() {
+    // After a reconnect, sinceSeq replays every op committed while this iPad was away.
+    const params = lastSeq > 0 ? { sinceSeq: lastSeq } : {};
+    ws.send(JSON.stringify({ type: "request", id: "sub_ann", method: "annotations.subscribe", params }));
+  }
+
   function connectWs() {
+    if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/rpc?token=" + encodeURIComponent(token));
-    ws.onopen = async () => {
+    const socket = new WebSocket(proto + "//" + location.host + "/rpc?token=" + encodeURIComponent(token));
+    ws = socket;
+    socket.onopen = async () => {
+      reconnectDelay = 2000;
       $("statusDot").classList.add("live");
-      ws.send(JSON.stringify({ type: "request", id: "sub_ann", method: "annotations.subscribe", params: {} }));
-      await loadAll();
+      const catchUp = lastSeq > 0;
+      const hadMaterial = !!activeMat;
+      subscribeAnnotations();
+      renderSync();
+      try {
+        await loadAll();
+        // Without a seq to resume from, re-list instead of replaying the whole op log.
+        if (!catchUp && hadMaterial) await refreshAnnotations();
+        await flushQueue();
+        broadcastCursor();
+      } catch (e) {}
     };
-    ws.onclose = (ev) => {
+    socket.onclose = (ev) => {
+      if (ws !== socket) return;
       $("statusDot").classList.remove("live");
+      for (const p of pending.values()) p.reject(offlineError());
+      pending.clear();
+      renderSync();
       if (ev.code === 4401) {
-        localStorage.removeItem(TOKEN_KEY);
+        storage.del(TOKEN_KEY);
         token = "";
         showPair("This iPad was revoked on Desktop. Pair again.");
         return;
       }
-      setTimeout(() => token && connectWs(), 2000);
+      setTimeout(() => token && connectWs(), reconnectDelay);
+      reconnectDelay = Math.min(15000, reconnectDelay * 2);
     };
-    ws.onmessage = (ev) => {
-      const f = JSON.parse(ev.data);
+    socket.onmessage = (ev) => {
+      let f;
+      try { f = JSON.parse(ev.data); } catch (e) { return; }
       if (f.type === "response" && pending.has(f.id)) {
         const p = pending.get(f.id);
         pending.delete(f.id);
-        f.ok ? p.resolve(f.result) : p.reject(new Error(f.error?.message || "RPC failed"));
+        f.ok ? p.resolve(f.result) : p.reject(new Error((f.error && f.error.message) || "RPC failed"));
       } else if (f.type === "event" && f.id === "sub_ann" && f.event) {
         applyOp(f.event);
       }
     };
   }
 
-  function applyOp(op) {
-    if (!activeMat || op.materialId !== activeMat.id) return;
+  /** Records an op's seq; returns false when it is stale (already applied for that annotation). */
+  function noteOp(op) {
+    if (!op || typeof op.seq !== "number") return false;
+    if (op.seq > lastSeq) lastSeq = op.seq;
+    if (op.seq <= (annSeq.get(op.annotationId) || 0)) return false;
+    annSeq.set(op.annotationId, op.seq);
+    if (op.opType === "delete") {
+      undoStack = undoStack.filter((id) => id !== op.annotationId);
+      renderUndo();
+    }
+    if (!activeMat || op.materialId !== activeMat.id) return true;
     if (op.opType === "delete") {
       annotations = annotations.filter((a) => a.id !== op.annotationId);
     } else if (op.annotation) {
@@ -208,42 +404,127 @@ export const IPAD_PWA_HTML = `<!doctype html>
       if (idx >= 0) annotations[idx] = op.annotation;
       else annotations.push(op.annotation);
     }
-    renderInk();
-    renderMargin();
+    return true;
+  }
+
+  function applyOp(op) {
+    if (noteOp(op) && activeMat && op.materialId === activeMat.id) {
+      renderInk();
+      renderMargin();
+    }
   }
 
   async function loadAll() {
     materials = await rpc("materials.list", {});
+    try {
+      const sem = await rpc("semester.get", {});
+      courses = (sem && sem.courses) || [];
+    } catch (e) {
+      courses = [];
+    }
+    renderCourseFilter();
     renderDrawer();
     if (!activeMat && materials.length > 0) await openMaterial(materials[0], 1);
+    else if (activeMat) activeMat = materials.find((m) => m.id === activeMat.id) || activeMat;
     flashcards = await rpc("flashcards.list", { dueOnly: false });
   }
 
+  async function refreshAnnotations() {
+    if (!activeMat) return;
+    let server = [];
+    try {
+      server = await rpc("annotations.list", { materialId: activeMat.id });
+    } catch (e) {
+      server = annotations.filter((a) => !a.pending);
+    }
+    annotations = server.concat(pendingFor(activeMat.id));
+    renderInk();
+    renderMargin();
+  }
+
+  // ── Materials drawer: search + course filter ──
+  function courseLabel(courseId) {
+    const c = courses.find((x) => x.id === courseId);
+    return c ? c.code : "";
+  }
+
+  function renderCourseFilter() {
+    const sel = $("courseFilter");
+    const ids = [];
+    for (const m of materials) if (m.courseId && ids.indexOf(m.courseId) < 0) ids.push(m.courseId);
+    if (courseFilterId && ids.indexOf(courseFilterId) < 0) courseFilterId = "";
+    sel.innerHTML = "";
+    const all = document.createElement("option");
+    all.value = ""; all.textContent = "All courses";
+    sel.appendChild(all);
+    for (const id of ids) {
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = courseLabel(id) || id;
+      sel.appendChild(opt);
+    }
+    sel.value = courseFilterId;
+    sel.style.display = ids.length > 1 ? "" : "none";
+  }
+
+  function materialMatches(m) {
+    if (courseFilterId && m.courseId !== courseFilterId) return false;
+    if (!matQuery) return true;
+    const hay = [m.title, m.fileName, m.modulePath, courseLabel(m.courseId)].join(" ").toLowerCase();
+    return matQuery.split(" ").filter(Boolean).every((word) => hay.indexOf(word) >= 0);
+  }
+
   function renderDrawer() {
-    const el = $("drawer");
-    el.innerHTML = '<div style="font-size:11px;font-weight:600;text-transform:uppercase;color:var(--muted);padding:4px 8px 8px">Course Materials</div>';
-    for (const m of materials) {
+    const el = $("matList");
+    el.innerHTML = "";
+    const shown = materials.filter(materialMatches);
+    const head = document.createElement("div");
+    head.style.cssText = "font-size:11px;font-weight:600;text-transform:uppercase;color:var(--muted);padding:4px 8px 8px";
+    head.textContent = "Course Materials" + (shown.length !== materials.length ? " · " + shown.length + "/" + materials.length : "");
+    el.appendChild(head);
+    if (shown.length === 0) {
+      const empty = document.createElement("p");
+      empty.style.cssText = "font-size:12px;color:var(--muted);padding:0 8px";
+      empty.textContent = materials.length ? "No materials match." : "No materials yet — import or sync them on Desktop.";
+      el.appendChild(empty);
+      return;
+    }
+    for (const m of shown) {
       const btn = document.createElement("button");
       btn.className = "mat-item" + (activeMat && activeMat.id === m.id ? " active" : "");
       btn.innerHTML = '<div class="mat-title"></div><div class="mat-sub"></div>';
       btn.querySelector(".mat-title").textContent = m.title;
-      btn.querySelector(".mat-sub").textContent = (m.modulePath ? m.modulePath + " · " : "") + (m.pageCount || 1) + "p";
+      const code = courseLabel(m.courseId);
+      btn.querySelector(".mat-sub").textContent = (code ? code + " · " : "") + (m.modulePath ? m.modulePath + " · " : "") + (m.pageCount || 1) + "p";
       btn.onclick = () => openMaterial(m, 1);
       el.appendChild(btn);
     }
   }
 
+  // ── Follow-Me: broadcast this device's cursor (material + page) to Desktop ──
+  let cursorTimer = null;
+  function broadcastCursor() {
+    if (!activeMat || !token) return;
+    const materialId = activeMat.id, pageNumber = currentPage;
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(() => {
+      fetch("/cursors", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + token },
+        body: JSON.stringify({ materialId, pageNumber }),
+      }).catch(() => {});
+    }, 120);
+  }
+  setInterval(() => { if (isOnline() && !document.hidden) broadcastCursor(); }, CURSOR_HEARTBEAT_MS);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) broadcastCursor(); });
+
   async function openMaterial(m, page) {
     activeMat = m;
     currentPage = Math.max(1, Math.min(page, m.pageCount || 1));
+    hideLasso();
     renderDrawer();
     $("pageLabel").textContent = m.title + " · p." + currentPage + "/" + (m.pageCount || 1);
-    // Notify Desktop Follow-Me cursor
-    fetch("/cursors", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer " + token },
-      body: JSON.stringify({ materialId: m.id, pageNumber: currentPage }),
-    }).catch(() => {});
+    broadcastCursor();
 
     const box = $("pageContent");
     if (m.mimeType === "application/pdf" && m.sha256) {
@@ -253,14 +534,16 @@ export const IPAD_PWA_HTML = `<!doctype html>
       iframe.src = "/files/" + m.sha256 + "?token=" + encodeURIComponent(token) + "#page=" + currentPage;
       box.appendChild(iframe);
     } else {
-      const pages = await rpc("materials.readPages", { materialId: m.id, startPage: currentPage, endPage: currentPage });
-      box.textContent = pages[0]?.textContent || "(No extracted text for this page yet)";
+      try {
+        const pages = await rpc("materials.readPages", { materialId: m.id, startPage: currentPage, endPage: currentPage });
+        box.textContent = (pages[0] && pages[0].textContent) || "(No extracted text for this page yet)";
+      } catch (e) {
+        box.textContent = "(Offline — page text loads when Desktop is reachable. Your ink still saves.)";
+      }
     }
 
-    annotations = await rpc("annotations.list", { materialId: m.id });
+    await refreshAnnotations();
     resizeCanvas();
-    renderInk();
-    renderMargin();
   }
 
   function resizeCanvas() {
@@ -272,6 +555,7 @@ export const IPAD_PWA_HTML = `<!doctype html>
     renderInk();
   }
 
+  // ── Rendering ──
   function drawStroke(s, w, h) {
     if (!s.points || s.points.length < 2) return;
     ctx.save();
@@ -279,7 +563,6 @@ export const IPAD_PWA_HTML = `<!doctype html>
     ctx.lineWidth = Math.max(1.5, (s.width || 0.003) * w);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    if (s.color && s.color.startsWith("rgba")) ctx.globalCompositeOperation = "source-over";
     ctx.beginPath();
     ctx.moveTo(s.points[0][0] * w, s.points[0][1] * h);
     for (let i = 1; i < s.points.length - 1; i++) {
@@ -293,16 +576,59 @@ export const IPAD_PWA_HTML = `<!doctype html>
     ctx.restore();
   }
 
+  function drawRect(r, color, w, h, dashed) {
+    ctx.save();
+    ctx.fillStyle = hexAlpha(color, 0.14);
+    ctx.strokeStyle = hexAlpha(color, 0.85);
+    ctx.lineWidth = 1.5;
+    if (dashed) ctx.setLineDash([6, 4]);
+    ctx.fillRect(r.x * w, r.y * h, r.w * w, r.h * h);
+    ctx.strokeRect(r.x * w, r.y * h, r.w * w, r.h * h);
+    ctx.restore();
+  }
+
   function renderInk() {
     const rect = $("pageSheet").getBoundingClientRect();
-    ctx.clearRect(0, 0, rect.width, rect.height);
+    const w = rect.width, h = rect.height;
+    ctx.clearRect(0, 0, w, h);
     const pageAnns = annotations.filter((a) => a.pageNumber === currentPage);
     for (const a of pageAnns) {
-      for (const s of a.strokes || []) drawStroke(s, rect.width, rect.height);
+      for (const r of a.rects || []) drawRect(r, COLOR_HEX[a.color] || COLOR_HEX.yellow, w, h, !!a.pending);
+      for (const s of a.strokes || []) drawStroke(s, w, h);
     }
-    if (drawing && activePoints.length > 1) {
-      drawStroke({ color: tool === "hilite" ? hexAlpha(inkColor, 0.32) : inkColor, width: tool === "hilite" ? 0.018 : 0.0035, points: activePoints }, rect.width, rect.height);
+    if (lassoBox) drawRect(lassoBox, COLOR_HEX.red, w, h, true);
+    if (!drawing || activePoints.length === 0) return;
+    if (tool === "eraser") {
+      const p = activePoints[activePoints.length - 1];
+      ctx.save();
+      ctx.strokeStyle = "rgba(244,244,246,.8)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(p[0] * w, p[1] * h, ERASER_RADIUS_PX, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (tool === "lasso" && activePoints.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = COLOR_HEX.red;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(activePoints[0][0] * w, activePoints[0][1] * h);
+      for (const p of activePoints) ctx.lineTo(p[0] * w, p[1] * h);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    } else if (activePoints.length > 1) {
+      drawStroke(currentStrokeStyle(activePoints), w, h);
     }
+  }
+
+  function currentStrokeStyle(points) {
+    return {
+      color: tool === "hilite" ? hexAlpha(inkColor, 0.32) : inkColor,
+      width: tool === "hilite" ? 0.018 : 0.0035,
+      points,
+    };
   }
 
   function hexAlpha(hex, a) {
@@ -311,15 +637,17 @@ export const IPAD_PWA_HTML = `<!doctype html>
     return "rgba(" + r + "," + g + "," + b + "," + a + ")";
   }
 
+  const round4 = (n) => Math.round(Math.max(0, Math.min(1, n)) * 10000) / 10000;
+
   function simplify(pts) {
-    if (pts.length <= 2) return pts;
+    if (pts.length <= 2) return pts.map(([x, y]) => [round4(x), round4(y)]);
     const out = [pts[0]];
     for (let i = 1; i < pts.length - 1; i++) {
       const prev = out[out.length - 1];
       if (Math.hypot(pts[i][0] - prev[0], pts[i][1] - prev[1]) >= 0.0025) out.push(pts[i]);
     }
     out.push(pts[pts.length - 1]);
-    return out.map(([x, y]) => [Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000]);
+    return out.map(([x, y]) => [round4(x), round4(y)]);
   }
 
   function toNorm(ev) {
@@ -327,6 +655,157 @@ export const IPAD_PWA_HTML = `<!doctype html>
     return [Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))];
   }
 
+  // ── Create / delete (online, or queued offline) ──
+  function isUndoable(params) {
+    return params.kind === "ink" || params.kind === "highlight";
+  }
+
+  async function createAnnotation(params) {
+    const localId = "local_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const local = Object.assign({}, params, { id: localId, layer: "student", pending: true });
+    annotations.push(local);
+    if (isUndoable(params)) undoStack.push(localId);
+    renderInk();
+    renderMargin();
+    renderUndo();
+    if (isOnline()) {
+      try {
+        const res = await rpc("annotations.upsert", params);
+        annotations = annotations.filter((a) => a.id !== localId);
+        if (local.cancelled) {
+          // Undone or erased before the server answered — remove what just landed.
+          rpc("annotations.delete", { id: res.annotation.id }).catch(() => {});
+        } else {
+          undoStack = undoStack.map((id) => (id === localId ? res.annotation.id : id));
+          noteOp(res.op);
+        }
+        renderInk();
+        renderMargin();
+        renderUndo();
+        return res.annotation;
+      } catch (e) {
+        if (!e || !e.offline) {
+          annotations = annotations.filter((a) => a.id !== localId);
+          undoStack = undoStack.filter((id) => id !== localId);
+          renderInk();
+          renderMargin();
+          renderUndo();
+          toast("Desktop rejected that annotation: " + ((e && e.message) || "error"));
+          return null;
+        }
+      }
+    }
+    if (local.cancelled) return null;
+    enqueue({ localId, method: "annotations.upsert", params });
+    return local;
+  }
+
+  async function removeAnnotation(id) {
+    const target = annotations.find((a) => a.id === id);
+    if (target) target.cancelled = true;
+    undoStack = undoStack.filter((x) => x !== id);
+    annotations = annotations.filter((a) => a.id !== id);
+    renderInk();
+    renderMargin();
+    renderUndo();
+    if (id.indexOf("local_") === 0) {
+      queue = queue.filter((q) => q.localId !== id);
+      saveQueue();
+      return;
+    }
+    if (isOnline()) {
+      try {
+        const res = await rpc("annotations.delete", { id });
+        if (res && res.op) noteOp(res.op);
+        return;
+      } catch (e) {
+        if (!e || !e.offline) return;
+      }
+    }
+    enqueue({ method: "annotations.delete", params: { id } });
+  }
+
+  function renderUndo() {
+    $("btnUndo").disabled = undoStack.length === 0;
+  }
+
+  function undoLast() {
+    const id = undoStack.pop();
+    if (id) removeAnnotation(id);
+  }
+
+  // ── Eraser: delete any ink/highlight stroke the eraser touches on this page ──
+  function segDist(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+
+  function strokeHit(s, px, py, w, h) {
+    const pts = s.points || [];
+    const reach = ERASER_RADIUS_PX + Math.max(1.5, (s.width || 0.003) * w) / 2;
+    if (pts.length === 1) return Math.hypot(px - pts[0][0] * w, py - pts[0][1] * h) <= reach;
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (segDist(px, py, pts[i][0] * w, pts[i][1] * h, pts[i + 1][0] * w, pts[i + 1][1] * h) <= reach) return true;
+    }
+    return false;
+  }
+
+  function eraseAt(p) {
+    const rect = $("pageSheet").getBoundingClientRect();
+    const px = p[0] * rect.width, py = p[1] * rect.height;
+    const hits = annotations.filter(
+      (a) => a.pageNumber === currentPage && a.layer !== "ai" && (a.strokes || []).some((s) => strokeHit(s, px, py, rect.width, rect.height)),
+    );
+    for (const a of hits) removeAnnotation(a.id);
+  }
+
+  // ── Lasso → Ask Desktop AI ──
+  function lassoBounds(pts) {
+    let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+    for (const p of pts) {
+      x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]);
+      x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]);
+    }
+    const x = round4(x0), y = round4(y0);
+    return { x, y, w: round4(Math.min(1 - x, x1 - x0)), h: round4(Math.min(1 - y, y1 - y0)) };
+  }
+
+  function showLasso(box) {
+    lassoBox = box;
+    $("lassoQuestion").value = "";
+    $("lassoPanel").hidden = false;
+    renderInk();
+  }
+
+  function hideLasso() {
+    lassoBox = null;
+    $("lassoPanel").hidden = true;
+    renderInk();
+  }
+
+  async function askDesktopAi() {
+    if (!lassoBox || !activeMat) return;
+    const question = $("lassoQuestion").value.trim();
+    const comment = "Ask AI (iPad lasso): " + (question || "Explain the circled region on page " + currentPage + ".");
+    const params = {
+      materialId: activeMat.id,
+      pageNumber: currentPage,
+      kind: "highlight",
+      tag: "confused",
+      color: "red",
+      rects: [lassoBox],
+      comment: comment.slice(0, 8000),
+    };
+    if (activeMat.courseId) params.courseId = activeMat.courseId;
+    hideLasso();
+    const created = await createAnnotation(params);
+    if (created) toast(created.pending ? "Saved offline — sends to Desktop AI on reconnect" : "Sent to Desktop AI");
+  }
+
+  // ── Pointer input ──
   canvas.addEventListener("pointerdown", (ev) => {
     if (!activeMat || tool === "scroll") return;
     if (penOnly && ev.pointerType === "touch") return; // Palm rejection for Apple Pencil
@@ -334,38 +813,53 @@ export const IPAD_PWA_HTML = `<!doctype html>
     canvas.setPointerCapture(ev.pointerId);
     drawing = true;
     activePoints = [toNorm(ev)];
+    if (tool === "lasso") hideLasso();
+    if (tool === "eraser") eraseAt(activePoints[0]);
+    renderInk();
   });
 
   canvas.addEventListener("pointermove", (ev) => {
     if (!drawing) return;
     ev.preventDefault();
     const batch = typeof ev.getCoalescedEvents === "function" ? ev.getCoalescedEvents() : [ev];
-    for (const e of batch) activePoints.push(toNorm(e));
+    for (const e of batch.length ? batch : [ev]) {
+      const p = toNorm(e);
+      if (tool === "eraser") {
+        activePoints = [p];
+        eraseAt(p);
+      } else {
+        activePoints.push(p);
+      }
+    }
     renderInk();
   });
 
-  canvas.addEventListener("pointerup", async (ev) => {
+  function finishGesture(cancelled) {
     if (!drawing) return;
     drawing = false;
-    const pts = simplify(activePoints);
+    const pts = activePoints;
     activePoints = [];
-    if (pts.length < 2 || !activeMat) return renderInk();
-    const stroke = {
-      color: tool === "hilite" ? hexAlpha(inkColor, 0.32) : inkColor,
-      width: tool === "hilite" ? 0.018 : 0.0035,
-      points: pts,
+    if (cancelled || !activeMat || tool === "eraser") return renderInk();
+    if (tool === "lasso") {
+      const box = lassoBounds(pts);
+      if (pts.length < 3 || box.w < 0.01 || box.h < 0.01) return renderInk();
+      return showLasso(box);
+    }
+    const simplified = simplify(pts);
+    if (simplified.length < 2) return renderInk();
+    const params = {
+      materialId: activeMat.id,
+      pageNumber: currentPage,
+      kind: tool === "hilite" ? "highlight" : "ink",
+      color: colorName,
+      tag: tagName,
+      strokes: [currentStrokeStyle(simplified)],
     };
-    try {
-      await rpc("annotations.upsert", {
-        materialId: activeMat.id,
-        pageNumber: currentPage,
-        kind: tool === "hilite" ? "highlight" : "ink",
-        color: colorName,
-        tag: tagName,
-        strokes: [stroke],
-      });
-    } catch {}
-  });
+    if (activeMat.courseId) params.courseId = activeMat.courseId;
+    createAnnotation(params);
+  }
+  canvas.addEventListener("pointerup", () => finishGesture(false));
+  canvas.addEventListener("pointercancel", () => finishGesture(true));
 
   function renderMargin() {
     const showAi = $("chkAi").checked;
@@ -373,14 +867,15 @@ export const IPAD_PWA_HTML = `<!doctype html>
     list.innerHTML = "";
     const filtered = annotations.filter((a) => a.pageNumber === currentPage && (showAi || a.layer !== "ai") && (a.quote || a.comment || a.ocrText));
     if (filtered.length === 0) {
-      list.innerHTML = '<p style="font-size:12px;color:var(--muted)">No text notes on this page yet. Highlight, write with Apple Pencil, or add a note above.</p>';
+      list.innerHTML = '<p style="font-size:12px;color:var(--muted)">No text notes on this page yet. Highlight, write with Apple Pencil, lasso a region to Ask Desktop AI, or add a note above.</p>';
       return;
     }
     for (const a of filtered) {
       const div = document.createElement("div");
-      div.className = "ann-card" + (a.layer === "ai" ? " ai" : "");
+      const isAsk = a.tag === "confused" && (a.rects || []).length > 0;
+      div.className = "ann-card" + (a.layer === "ai" ? " ai" : isAsk ? " ask" : "");
       div.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><span class="tag"></span></div><div class="q"></div><div class="c" style="margin-top:4px;color:var(--muted)"></div>';
-      div.querySelector(".tag").textContent = (a.layer === "ai" ? "AI · " : "") + a.tag;
+      div.querySelector(".tag").textContent = (a.layer === "ai" ? "AI · " : "") + (a.tag || "note") + (a.pending ? " · queued" : "");
       div.querySelector(".q").textContent = a.quote || a.ocrText || "";
       div.querySelector(".c").textContent = a.comment || "";
       list.appendChild(div);
@@ -412,27 +907,35 @@ export const IPAD_PWA_HTML = `<!doctype html>
         b.className = r === 3 ? "pill active" : "pill";
         b.textContent = lbl;
         b.onclick = async () => {
-          await rpc("flashcards.review", { id: card.id, rating: r });
-          flipped = false; cardIdx++;
-          flashcards = await rpc("flashcards.list", { dueOnly: false });
-          renderCards();
+          try {
+            await rpc("flashcards.review", { id: card.id, rating: r });
+            flipped = false; cardIdx++;
+            flashcards = await rpc("flashcards.list", { dueOnly: false });
+            renderCards();
+          } catch (e) {
+            toast("Reconnect to Desktop to save reviews.");
+          }
         };
         btns.appendChild(b);
       }
     }
   }
 
-  // Controls
+  // ── Controls ──
+  const TOOL_BUTTONS = { scroll: "toolScroll", pen: "toolPen", hilite: "toolHilite", eraser: "toolEraser", lasso: "toolLasso" };
   const setTool = (t) => {
     tool = t;
-    $("toolScroll").classList.toggle("active", t === "scroll");
-    $("toolPen").classList.toggle("active", t === "pen");
-    $("toolHilite").classList.toggle("active", t === "hilite");
+    for (const k in TOOL_BUTTONS) $(TOOL_BUTTONS[k]).classList.toggle("active", k === t);
     canvas.classList.toggle("passthrough", t === "scroll");
+    canvas.classList.toggle("eraser", t === "eraser");
+    canvas.classList.toggle("lasso", t === "lasso");
+    if (t !== "lasso") hideLasso();
   };
-  $("toolScroll").onclick = () => setTool("scroll");
-  $("toolPen").onclick = () => setTool("pen");
-  $("toolHilite").onclick = () => setTool("hilite");
+  for (const k in TOOL_BUTTONS) $(TOOL_BUTTONS[k]).onclick = () => setTool(k);
+  $("btnUndo").onclick = undoLast;
+  $("btnAskAi").onclick = askDesktopAi;
+  $("btnLassoCancel").onclick = hideLasso;
+  $("lassoQuestion").addEventListener("keydown", (ev) => { if (ev.key === "Enter") askDesktopAi(); });
   $("btnPenOnly").onclick = () => { penOnly = !penOnly; $("btnPenOnly").textContent = "Palm Reject: " + (penOnly ? "On" : "Off"); };
   document.querySelectorAll(".swatch").forEach((el) => {
     el.onclick = () => {
@@ -441,6 +944,8 @@ export const IPAD_PWA_HTML = `<!doctype html>
       inkColor = el.dataset.color; tagName = el.dataset.tag; colorName = el.dataset.cname;
     };
   });
+  $("matSearch").addEventListener("input", (ev) => { matQuery = ev.target.value.trim().toLowerCase(); renderDrawer(); });
+  $("courseFilter").addEventListener("change", (ev) => { courseFilterId = ev.target.value; renderDrawer(); });
   $("btnPrev").onclick = () => activeMat && currentPage > 1 && openMaterial(activeMat, currentPage - 1);
   $("btnNext").onclick = () => activeMat && currentPage < (activeMat.pageCount || 1) && openMaterial(activeMat, currentPage + 1);
   $("btnDrawer").onclick = () => $("drawer").classList.toggle("hidden");
@@ -450,7 +955,9 @@ export const IPAD_PWA_HTML = `<!doctype html>
     const val = $("noteInput").value.trim();
     if (!val || !activeMat) return;
     $("noteInput").value = "";
-    await rpc("annotations.upsert", { materialId: activeMat.id, pageNumber: currentPage, kind: "note", color: colorName, tag: tagName, comment: val });
+    const params = { materialId: activeMat.id, pageNumber: currentPage, kind: "note", color: colorName, tag: tagName, comment: val };
+    if (activeMat.courseId) params.courseId = activeMat.courseId;
+    await createAnnotation(params);
   };
   $("btnModeDocs").onclick = () => {
     $("btnModeDocs").classList.add("active"); $("btnModeCards").classList.remove("active");
@@ -459,9 +966,11 @@ export const IPAD_PWA_HTML = `<!doctype html>
   $("btnModeCards").onclick = () => {
     $("btnModeCards").classList.add("active"); $("btnModeDocs").classList.remove("active");
     $("docArea").style.display = "none"; $("cardsArea").style.display = "flex"; $("toolbar").style.display = "none";
+    hideLasso();
     renderCards();
   };
   window.addEventListener("resize", resizeCanvas);
+  window.addEventListener("online", () => { if (token) connectWs(); });
 
   async function redeem(code) {
     $("pairErr").textContent = "";
@@ -474,7 +983,7 @@ export const IPAD_PWA_HTML = `<!doctype html>
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Invalid or expired pairing code.");
       token = data.deviceToken;
-      localStorage.setItem(TOKEN_KEY, token);
+      storage.set(TOKEN_KEY, token);
       history.replaceState({}, "", "/ipad");
       showWork();
       connectWs();
@@ -487,12 +996,14 @@ export const IPAD_PWA_HTML = `<!doctype html>
     $("pairView").style.display = "flex";
     $("workView").style.display = "none";
     $("toolbar").style.display = "none";
+    $("lassoPanel").hidden = true;
     if (msg) $("pairErr").textContent = msg;
   }
   function showWork() {
     $("pairView").style.display = "none";
     $("workView").style.display = "flex";
     $("toolbar").style.display = "flex";
+    renderSync();
   }
 
   $("btnPair").onclick = () => redeem($("codeInput").value);

@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Script } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MaterialId } from "@hayzen/contracts";
 import { importLocalMaterial } from "../materials/service.js";
 import { cleanupTempDirs, connectRpc, makeTempDir, startTestServer } from "../test-support.js";
+import { IPAD_MANIFEST_JSON, IPAD_PWA_HTML } from "./ipad-pwa.js";
 import {
   CURSOR_STALE_MS,
   PAIRING_GRANT_TTL_MS,
@@ -333,6 +335,73 @@ describe("HTTP pairing → paired device access", () => {
       desktopClient.close();
 
       expect(existsSync(join(server.dir, "paired-devices.json"))).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("/ipad Apple Pencil companion PWA", () => {
+  const inlineScript = () => {
+    const m = /<script>([\s\S]*)<\/script>/.exec(IPAD_PWA_HTML);
+    expect(m).not.toBeNull();
+    return m![1]!;
+  };
+
+  it("is self-contained and its inline script compiles", () => {
+    expect(IPAD_PWA_HTML).not.toMatch(/<script[^>]+src=/i);
+    expect(IPAD_PWA_HTML).not.toMatch(/https?:\/\/(?!schemas)/i);
+    expect(() => new Script(inlineScript(), { filename: "ipad-pwa.js" })).not.toThrow();
+    expect(JSON.parse(IPAD_MANIFEST_JSON)).toMatchObject({ start_url: "/ipad", display: "standalone" });
+  });
+
+  it("ships eraser, undo, lasso → Ask Desktop AI, offline queue + sinceSeq catch-up, drawer search, and Follow-Me", () => {
+    const html = IPAD_PWA_HTML;
+    const script = inlineScript();
+
+    // Eraser deletes intersecting strokes; Undo deletes this session's last stroke.
+    expect(html).toContain('id="toolEraser"');
+    expect(html).toContain('id="btnUndo"');
+    expect(script).toContain("function eraseAt(");
+    expect(script).toContain("function undoLast(");
+    expect(script).toContain('rpc("annotations.delete", { id })');
+
+    // Lasso saves a red "confused" highlight with a normalized bbox rect for Desktop AI.
+    expect(html).toContain('id="toolLasso"');
+    expect(html).toContain('id="btnAskAi"');
+    expect(html).toContain('id="lassoQuestion"');
+    expect(script).toContain("function lassoBounds(");
+    expect(script).toContain('kind: "highlight"');
+    expect(script).toContain('tag: "confused"');
+    expect(script).toContain('color: "red"');
+    expect(script).toContain("rects: [lassoBox]");
+    expect(script).toContain("Ask AI (iPad lasso): ");
+
+    // Offline queue in localStorage, replayed on reconnect; stream resumes from the last seen seq.
+    expect(script).toContain('"hayzen_ipad_offline_queue"');
+    expect(script).toContain("function flushQueue(");
+    expect(script).toContain('method: "annotations.upsert"');
+    expect(script).toContain("{ sinceSeq: lastSeq }");
+    expect(script).toContain("if (op.seq > lastSeq) lastSeq = op.seq;");
+
+    // Materials drawer search + course filter; Follow-Me cursor on material/page changes.
+    expect(html).toContain('id="matSearch"');
+    expect(html).toContain('id="courseFilter"');
+    expect(script).toContain('fetch("/cursors"');
+    expect(script).toMatch(/async function openMaterial\([\s\S]*?broadcastCursor\(\);/);
+  });
+
+  it("is served at /ipad with no-store caching", async () => {
+    const server = await startTestServer();
+    try {
+      const res = await fetch(`${server.rpc.httpUrl}/ipad`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/html");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      const body = await res.text();
+      expect(body).toBe(IPAD_PWA_HTML);
+      const manifest = await fetch(`${server.rpc.httpUrl}/ipad/manifest.json`);
+      expect(await manifest.json()).toMatchObject({ name: "Hayzen iPad Companion" });
     } finally {
       await server.close();
     }

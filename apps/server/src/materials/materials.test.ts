@@ -1,13 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { deflateSync } from "node:zlib";
+import { crc32, deflateRawSync, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnnotationOp, CourseId, MaterialId } from "@hayzen/contracts";
 import { CURRENT_SCHEMA_VERSION } from "../db/schema.js";
 import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import { cleanupTempDirs, makeTempDir, startTestServer } from "../test-support.js";
-import { resolveBlobPath } from "./blob-store.js";
+import { decodeXmlEntities, extractDocumentPages, resolveBlobPath } from "./blob-store.js";
 import { importLocalMaterial, parseBrightspaceContentToc } from "./service.js";
 
 afterEach(() => {
@@ -35,6 +35,148 @@ function buildSyntheticPdf(pageTexts: ReadonlyArray<string>): Buffer {
   });
   parts.push(Buffer.from("trailer\n<< /Root 1 0 R >>\n%%EOF\n", "latin1"));
   return Buffer.concat(parts);
+}
+
+/** Builds a real ZIP archive in memory (STORE or raw DEFLATE per entry) with valid CRCs and central directory. */
+function buildZip(files: ReadonlyArray<{ name: string; data: string | Buffer; store?: boolean }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const raw = typeof file.data === "string" ? Buffer.from(file.data, "utf8") : file.data;
+    const method = file.store ? 0 : 8;
+    const body = method === 0 ? raw : deflateRawSync(raw);
+    const name = Buffer.from(file.name, "utf8");
+    const crc = crc32(raw) >>> 0;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, body);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += 30 + name.length + body.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+/** Byte offset of an entry's central-directory header (for tampering tests). */
+function centralHeaderOffset(zip: Buffer, name: string): number {
+  let p = zip.readUInt32LE(zip.length - 22 + 16);
+  while (p < zip.length - 22) {
+    const nameLen = zip.readUInt16LE(p + 28);
+    if (zip.toString("utf8", p + 46, p + 46 + nameLen) === name) return p;
+    p += 46 + nameLen + zip.readUInt16LE(p + 30) + zip.readUInt16LE(p + 32);
+  }
+  throw new Error(`no central entry ${name}`);
+}
+
+const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const NS_P = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships";
+const REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/** A slide/notes shape: each inner array is one `<a:p>` paragraph made of `<a:r><a:t>` runs ("\n" = `<a:br/>`). */
+function pptShape(paragraphs: ReadonlyArray<ReadonlyArray<string>>, placeholder?: string): string {
+  const ph = placeholder ? `<p:nvPr><p:ph type="${placeholder}"/></p:nvPr>` : "<p:nvPr/>";
+  const body = paragraphs
+    .map((runs) => {
+      const inner = runs.map((t) => (t === "\n" ? "<a:br/>" : `<a:r><a:rPr lang="en-CA"/><a:t>${t}</a:t></a:r>`)).join("");
+      return `<a:p><a:pPr lvl="0"/>${inner}</a:p>`;
+    })
+    .join("");
+  return `<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/>${ph}</p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>${body}</p:txBody></p:sp>`;
+}
+
+function pptPart(root: "p:sld" | "p:notes", shapes: string): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><${root} ${NS_P}><p:cSld><p:spTree>${shapes}</p:spTree></p:cSld></${root}>`;
+}
+
+function rels(list: ReadonlyArray<{ id: string; type: string; target: string }>): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="${REL_NS}">${list
+    .map((r) => `<Relationship Id="${r.id}" Type="${REL_TYPE}/${r.type}" Target="${r.target}"/>`)
+    .join("")}</Relationships>`;
+}
+
+/**
+ * Three-slide deck whose slide files are numbered out of presentation order (PowerPoint keeps part names
+ * when slides are reordered), with entity-escaped text, a `<a:br/>`, speaker notes, and one STORE entry.
+ */
+function buildSyntheticPptx(): Buffer {
+  const slide1 = pptPart("p:sld", pptShape([["Dijkstra &amp; Prim"], ["Greedy ", "edge relaxation: d[v] &lt; d[u] + w"]]));
+  const slide2 = pptPart(
+    "p:sld",
+    pptShape([["Heap invariants"]]) + pptShape([["Parent &#8804; child &#x2014; &quot;min-heap&quot;"], ["Sift-up", "\n", "sift-down"]]),
+  );
+  const slide10 = pptPart("p:sld", pptShape([["Amortized analysis"], ["Fibonacci heap decrease-key is O(1) amortized"]]));
+  const notes1 = pptPart(
+    "p:notes",
+    pptShape([[""]], "sldImg") + pptShape([["Remind class: Prim&apos;s cut property proof on midterm"]], "body") + pptShape([["1"]], "sldNum"),
+  );
+  const notes10 = pptPart("p:notes", pptShape([["   "]], "body") + pptShape([["3"]], "sldNum"));
+  return buildZip([
+    { name: "[Content_Types].xml", data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>', store: true },
+    {
+      name: "ppt/presentation.xml",
+      data: `<?xml version="1.0"?><p:presentation ${NS_P}><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/><p:sldId id="258" r:id="rId4"/></p:sldIdLst></p:presentation>`,
+    },
+    {
+      name: "ppt/_rels/presentation.xml.rels",
+      data: rels([
+        { id: "rId2", type: "slide", target: "slides/slide1.xml" },
+        { id: "rId3", type: "slide", target: "slides/slide10.xml" },
+        { id: "rId4", type: "slide", target: "slides/slide2.xml" },
+      ]),
+    },
+    { name: "ppt/slides/slide2.xml", data: slide2 },
+    { name: "ppt/slides/slide1.xml", data: slide1 },
+    { name: "ppt/slides/slide10.xml", data: slide10, store: true },
+    { name: "ppt/slides/_rels/slide1.xml.rels", data: rels([{ id: "rId1", type: "notesSlide", target: "../notesSlides/notesSlide7.xml" }]) },
+    { name: "ppt/slides/_rels/slide10.xml.rels", data: rels([{ id: "rId1", type: "notesSlide", target: "../notesSlides/notesSlide1.xml" }]) },
+    { name: "ppt/slides/_rels/slide2.xml.rels", data: rels([{ id: "rId1", type: "slideLayout", target: "../slideLayouts/slideLayout1.xml" }]) },
+    { name: "ppt/notesSlides/notesSlide7.xml", data: notes1 },
+    { name: "ppt/notesSlides/notesSlide1.xml", data: notes10 },
+    { name: "ppt/notesSlides/notesSlide2.xml", data: pptPart("p:notes", pptShape([["Orphaned notes part"]], "body")) },
+  ]);
+}
+
+function wordParagraph(text: string, style?: string): string {
+  const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : "";
+  return `<w:p>${pPr}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+}
+
+function buildSyntheticDocx(bodyXml: string): Buffer {
+  const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyXml}<w:sectPr/></w:body></w:document>`;
+  return buildZip([
+    { name: "[Content_Types].xml", data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>' },
+    { name: "_rels/.rels", data: rels([{ id: "rId1", type: "officeDocument", target: "word/document.xml" }]) },
+    { name: "word/document.xml", data: document },
+  ]);
 }
 
 describe("SQLite v3 materials schema & demo study data", () => {
@@ -155,6 +297,135 @@ describe("importLocalMaterial", () => {
     } finally {
       await store.close();
     }
+  });
+});
+
+describe("OOXML (.pptx / .docx) extraction", () => {
+  it("imports a multi-slide .pptx into one page per slide in presentation order, with notes, and indexes it for BM25", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    try {
+      const mat = await importLocalMaterial(dir, store, {
+        fileName: "COMP2402 L07 Heaps.pptx",
+        mimeType: "application/octet-stream",
+        content: buildSyntheticPptx().toString("base64"),
+      });
+      expect(mat.mimeType).toBe(PPTX_MIME);
+      expect(mat.pageCount).toBe(3);
+
+      const pages = await store.readMaterialPages(mat.id, 1, 3);
+      expect(pages.map((p) => p.pageNumber)).toEqual([1, 2, 3]);
+      expect(pages.map((p) => p.heading)).toEqual(["Dijkstra & Prim", "Amortized analysis", "Heap invariants"]);
+      expect(pages[0]!.textContent).toBe(
+        "Dijkstra & Prim\nGreedy edge relaxation: d[v] < d[u] + w\n\nNotes:\nRemind class: Prim's cut property proof on midterm",
+      );
+      // Whitespace-only notes and the slide-number placeholder are dropped.
+      expect(pages[1]!.textContent).toBe("Amortized analysis\nFibonacci heap decrease-key is O(1) amortized");
+      // slide2.xml has relationships but no notesSlide link, so it never borrows the orphaned notesSlide2.xml.
+      expect(pages[2]!.textContent).toBe('Heap invariants\nParent \u2264 child \u2014 "min-heap"\nSift-up\nsift-down');
+
+      const fib = await store.searchMaterials({ query: "Fibonacci decrease-key" });
+      expect(fib[0]).toMatchObject({ materialId: mat.id, pageNumber: 2 });
+      const notesHit = await store.searchMaterials({ query: "cut property", materialId: mat.id });
+      expect(notesHit[0]).toMatchObject({ materialId: mat.id, pageNumber: 1 });
+      const heap = await store.searchMaterials({ query: "invariants", materialId: mat.id });
+      expect(heap[0]).toMatchObject({ pageNumber: 3 });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("falls back to numeric slide order and same-numbered notes when presentation.xml and .rels are absent", () => {
+    const shape = (t: string) => pptPart("p:sld", pptShape([[t]]));
+    const zip = buildZip([
+      { name: "ppt/slides/slide11.xml", data: shape("Eleven") },
+      { name: "ppt/slides/slide2.xml", data: shape("Two") },
+      { name: "ppt/slides/slide1.xml", data: shape("") },
+      { name: "ppt/notesSlides/notesSlide2.xml", data: pptPart("p:notes", pptShape([["Say two"]], "body")) },
+      { name: "ppt/media/image1.png", data: Buffer.alloc(64, 1), store: true },
+    ]);
+    const { pageCount, pages } = extractDocumentPages(zip, "application/octet-stream", "deck.PPTX");
+    expect(pageCount).toBe(3);
+    expect(pages).toEqual([
+      { pageNumber: 1, heading: "Slide 1", textContent: "" },
+      { pageNumber: 2, heading: "Two", textContent: "Two\n\nNotes:\nSay two" },
+      { pageNumber: 3, heading: "Eleven", textContent: "Eleven" },
+    ]);
+  });
+
+  it("imports a .docx by paragraphs, honours page breaks, and makes it searchable", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    try {
+      const body =
+        wordParagraph("Finite State Machines", "Title") +
+        `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>A Moore machine&apos;s outputs depend only on state.</w:t></w:r></w:p>` +
+        `<w:p><w:r><w:t>Setup time</w:t></w:r><w:r><w:tab/><w:t>t</w:t></w:r><w:r><w:br/><w:t>hold &gt; 0 ns</w:t></w:r></w:p>` +
+        `<w:p><w:r><w:br w:type="page"/></w:r></w:p>` +
+        wordParagraph("Karnaugh Maps", "Heading1") +
+        wordParagraph("Group adjacent 1s in powers of two &amp; read off prime implicants.") +
+        `<w:p><w:del><w:r><w:delText>deleted tracked text</w:delText></w:r></w:del><w:r><w:t/></w:r></w:p>`;
+      const mat = await importLocalMaterial(dir, store, {
+        fileName: "sysc2310-notes.docx",
+        mimeType: DOCX_MIME,
+        content: buildSyntheticDocx(body).toString("base64"),
+      });
+      expect(mat.mimeType).toBe(DOCX_MIME);
+      expect(mat.pageCount).toBe(2);
+      const pages = await store.readMaterialPages(mat.id, 1, 2);
+      expect(pages[0]!.heading).toBe("Finite State Machines");
+      expect(pages[0]!.textContent).toBe(
+        "# Finite State Machines\nA Moore machine's outputs depend only on state.\nSetup time\tt\nhold > 0 ns",
+      );
+      expect(pages[1]!.heading).toBe("Karnaugh Maps");
+      expect(pages[1]!.textContent).toBe("# Karnaugh Maps\nGroup adjacent 1s in powers of two & read off prime implicants.");
+      expect(pages.map((p) => p.textContent).join("\n")).not.toContain("deleted tracked text");
+
+      const hits = await store.searchMaterials({ query: "prime implicants" });
+      expect(hits[0]).toMatchObject({ materialId: mat.id, pageNumber: 2 });
+      expect((await store.searchMaterials({ query: "Moore", materialId: mat.id }))[0]).toMatchObject({ pageNumber: 1 });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("segments a long unbroken .docx with segmentTextDocument", () => {
+    const paragraphs = Array.from({ length: 60 }, (_, i) => wordParagraph(`Paragraph ${i + 1}: ${"lorem ipsum ".repeat(10)}`)).join("");
+    const { pageCount, pages } = extractDocumentPages(buildSyntheticDocx(paragraphs), DOCX_MIME, "long.docx");
+    expect(pageCount).toBeGreaterThan(1);
+    expect(pages.every((p, i) => p.pageNumber === i + 1 && p.textContent.length <= 3600)).toBe(true);
+    expect(pages.at(-1)!.textContent).toContain("Paragraph 60:");
+  });
+
+  it("refuses zip bombs, lying headers, corrupt CRCs, and non-ZIP bytes without throwing", () => {
+    const empty = (bytes: Buffer, name = "x.docx") => extractDocumentPages(bytes, DOCX_MIME, name);
+    const emptyResult = { pageCount: 1, pages: [{ pageNumber: 1, heading: "x.docx", textContent: "" }] };
+
+    // 64 MiB of zeros deflates to ~64 KiB but exceeds the per-entry inflate cap.
+    const bomb = buildZip([{ name: "word/document.xml", data: Buffer.alloc(64 * 1024 * 1024, 0x20) }]);
+    expect(bomb.length).toBeLessThan(1024 * 1024);
+    expect(empty(bomb)).toEqual(emptyResult);
+
+    // A header that understates the inflated size is caught by maxOutputLength, not trusted.
+    const doc = buildSyntheticDocx(wordParagraph("Hello world") + wordParagraph("x".repeat(5000)));
+    const lying = Buffer.from(doc);
+    lying.writeUInt32LE(100, centralHeaderOffset(lying, "word/document.xml") + 24);
+    expect(empty(lying)).toEqual(emptyResult);
+
+    const corrupt = Buffer.from(doc);
+    corrupt.writeUInt32LE(0xdeadbeef, centralHeaderOffset(corrupt, "word/document.xml") + 16);
+    expect(empty(corrupt)).toEqual(emptyResult);
+
+    expect(empty(Buffer.from("PK\u0003\u0004 definitely not a zip"))).toEqual(emptyResult);
+    expect(empty(Buffer.alloc(0))).toEqual(emptyResult);
+    expect(empty(doc.subarray(0, doc.length - 5))).toEqual(emptyResult);
+    expect(extractDocumentPages(doc, DOCX_MIME, "x.docx").pages[0]!.textContent).toContain("Hello world");
+  });
+
+  it("decodes named and numeric XML entities exactly once", () => {
+    expect(decodeXmlEntities("a &amp;lt; b &lt; c &gt; &quot;d&quot; &apos;e&apos; &#65;&#x42;&#X43; &#xD800; &bogus;")).toBe(
+      "a &lt; b < c > \"d\" 'e' ABC  &bogus;",
+    );
   });
 });
 
