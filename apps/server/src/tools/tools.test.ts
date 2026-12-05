@@ -1,0 +1,278 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import type { CourseId } from "@hayzen/contracts";
+import type { SemesterStore } from "../interfaces.js";
+import { createSqliteSemesterStore } from "../store/sqlite-store.js";
+import { cleanupTempDirs, makeTempDir } from "../test-support.js";
+import { compactToolSchema, EAGER_TOOL_NAMES, MAX_SEARCH_RESULTS, MAX_SEARCH_SCHEMA_BYTES, searchToolCatalog } from "./exposure.js";
+import { EAGER_HAYZEN_TOOLS, getMcpToolDescriptors, HAYZEN_TOOLS, type ToolExecutionResult } from "./registry.js";
+import { compactJsonSchema } from "./schema-compact.js";
+
+afterEach(() => cleanupTempDirs());
+
+const CONCRETE_TOOLS = HAYZEN_TOOLS.filter((t) => t.name !== "tool_search" && t.name !== "tool_call");
+
+describe("compactJsonSchema", () => {
+  it("strips Zod JSON Schema verbosity models don't need", () => {
+    const raw = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      additionalProperties: true,
+      properties: {
+        count: { type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER },
+        bounded: { type: "integer", minimum: 1, maximum: 20 },
+        level: { type: "number", enum: [1, 2, 3] },
+        color: { type: "string", enum: ["red", "blue"] },
+        optionalNote: { anyOf: [{ type: "string" }, { type: "null" }] },
+        optionalArrayNull: { type: ["string", "null"] },
+        requiredArrayNull: { type: ["string", "null"] },
+        requiredNote: { anyOf: [{ type: "string" }, { type: "null" }] },
+        strict: { type: "object", additionalProperties: false, properties: {} },
+      },
+      required: ["requiredNote", "requiredArrayNull"],
+    };
+    const out = compactJsonSchema(raw);
+
+    expect(out).not.toHaveProperty("$schema");
+    expect(out).not.toHaveProperty("additionalProperties");
+    const props = out.properties as Record<string, Record<string, unknown>>;
+    expect(props.count).toEqual({ type: "integer" });
+    expect(props.bounded).toEqual({ type: "integer", minimum: 1, maximum: 20 });
+    expect(props.level).toEqual({ type: "number" }); // Gemini rejects non-string enums
+    expect(props.color).toEqual({ type: "string", enum: ["red", "blue"] });
+    // Optional nullable wrapper collapses; a required nullable field keeps its null branch.
+    expect(props.optionalNote).toEqual({ type: "string" });
+    expect(props.requiredNote).toEqual({ anyOf: [{ type: "string" }, { type: "null" }] });
+    expect(props.strict).toEqual({ type: "object", additionalProperties: false, properties: {} });
+    expect(props.optionalArrayNull).toEqual({ type: "string" });
+    expect(props.requiredArrayNull).toEqual({ type: ["string", "null"] });
+    expect(out.required).toEqual(["requiredNote", "requiredArrayNull"]);
+    // Input is not mutated.
+    expect(raw).toHaveProperty("$schema");
+  });
+
+  it("flattens a tagged union of objects into one object with a single tag enum", () => {
+    const out = compactJsonSchema({
+      type: "object",
+      properties: {
+        action: {
+          anyOf: [
+            {
+              type: "object",
+              properties: { kind: { type: "string", enum: ["move"] }, to: { type: "string" }, note: { type: "string" } },
+              required: ["kind", "to", "note"],
+            },
+            {
+              type: "object",
+              properties: { kind: { type: "string", enum: ["delete"] }, force: { type: "boolean" }, note: { type: "string" } },
+              required: ["kind", "note"],
+            },
+          ],
+        },
+      },
+      required: ["action"],
+    });
+    const action = (out.properties as Record<string, unknown>).action;
+    expect(action).toEqual({
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["move", "delete"] },
+        to: { type: "string" },
+        note: { type: "string" },
+        force: { type: "boolean" },
+      },
+      required: ["kind", "note"],
+    });
+  });
+
+  it("leaves untagged unions alone and compacts real Zod schemas", () => {
+    const untagged = compactJsonSchema({ anyOf: [{ type: "string" }, { type: "number" }] });
+    expect(untagged).toEqual({ anyOf: [{ type: "string" }, { type: "number" }] });
+
+    const compact = compactToolSchema(
+      z.object({
+        id: z.string(),
+        limit: z.number().int().default(8),
+        mode: z.enum(["fast", "slow"]).optional(),
+        note: z.string().nullable().optional(),
+      }),
+    );
+    const serialized = JSON.stringify(compact);
+    expect(serialized).not.toContain("$schema");
+    expect(serialized).not.toContain(String(Number.MAX_SAFE_INTEGER));
+    expect((compact.properties as Record<string, unknown>).note).toEqual({ type: "string" });
+    expect(compact.required).toContain("id");
+  });
+});
+
+describe("tool_search catalog", () => {
+  const namesFor = (query: string) => searchToolCatalog(HAYZEN_TOOLS, query).map((t) => t.name);
+
+  it("boosts domain synonyms students actually type", () => {
+    expect(namesFor("pdf").slice(0, 4).sort()).toEqual(
+      ["material_list", "material_outline", "material_read_pages", "material_search"].sort(),
+    );
+    expect(namesFor("ipad")).toEqual(expect.arrayContaining(["annotations_list", "annotation_add_ai_note"]));
+    expect(namesFor("anki").slice(0, 3).sort()).toEqual(["flashcard_create_batch", "flashcard_due_list", "flashcard_review_record"]);
+    expect(namesFor("crunch")[0]).toBe("workload_heatmap");
+    expect(namesFor("gpa").slice(0, 2).sort()).toEqual(["get_transcript_and_cgpa", "simulate_cgpa"]);
+  });
+
+  it("scores an exact tool name above everything else", () => {
+    for (const name of ["workload_heatmap", "exam_conflict_check", "draft_professor_email"]) {
+      expect(namesFor(name)[0]).toBe(name);
+    }
+    expect(namesFor("zzzzqx")).toEqual([]);
+  });
+
+  it("never returns meta tools and keeps advertised schemas within the 8 KB budget", () => {
+    for (const query of ["", "pdf", "study exam conflict gpa schedule", "material annotation flashcard course"]) {
+      const results = searchToolCatalog(HAYZEN_TOOLS, query);
+      expect(results.length).toBeLessThanOrEqual(MAX_SEARCH_RESULTS);
+      expect(results.some((r) => r.name === "tool_search" || r.name === "tool_call")).toBe(false);
+      const schemaBytes = results
+        .filter((r) => r.inputSchema)
+        .reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r), "utf8"), 0);
+      expect(schemaBytes).toBeLessThanOrEqual(MAX_SEARCH_SCHEMA_BYTES);
+      expect(Buffer.byteLength(JSON.stringify(results), "utf8")).toBeLessThan(MAX_SEARCH_SCHEMA_BYTES + 4_000);
+      for (const r of results) {
+        if (r.inputSchema) expect(JSON.stringify(r.inputSchema)).not.toContain("$schema");
+      }
+    }
+  });
+
+  it("is reachable through the tool_search meta tool", async () => {
+    const toolSearch = HAYZEN_TOOLS.find((t) => t.name === "tool_search")!;
+    const res = (await toolSearch.execute({ query: "flashcards anki" }, {} as SemesterStore)) as ToolExecutionResult & {
+      data: { tools: Array<{ name: string }> };
+    };
+    expect(res.data.tools[0]!.name.startsWith("flashcard_")).toBe(true);
+    expect(res.summary).toContain("flashcards anki");
+  });
+});
+
+describe("eager vs deferred exposure", () => {
+  it("keeps the eager set compact while the full catalog exposes every tool", () => {
+    expect(EAGER_HAYZEN_TOOLS.length).toBeLessThanOrEqual(10);
+    expect(EAGER_HAYZEN_TOOLS.map((t) => t.name)).toEqual(expect.arrayContaining(["tool_search", "tool_call", "get_today"]));
+    expect(EAGER_HAYZEN_TOOLS.every((t) => EAGER_TOOL_NAMES.has(t.name))).toBe(true);
+    expect(EAGER_TOOL_NAMES.size).toBe(EAGER_HAYZEN_TOOLS.length);
+
+    expect(HAYZEN_TOOLS.length).toBeGreaterThanOrEqual(27);
+    const names = HAYZEN_TOOLS.map((t) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const t of HAYZEN_TOOLS) expect(t.name).toMatch(/^[a-z][a-z0-9_]{2,63}$/);
+
+    // MCP only advertises read-only tools.
+    const mcpNames = getMcpToolDescriptors().map((d) => d.name);
+    expect(mcpNames).not.toContain("propose_change");
+    expect(mcpNames).not.toContain("annotation_add_ai_note");
+    expect(mcpNames).toContain("material_search");
+  });
+});
+
+describe("tool_call executes deferred tools against a real SQLite store", () => {
+  it("runs every study tool end-to-end", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const toolCall = HAYZEN_TOOLS.find((t) => t.name === "tool_call")!;
+    const call = async <T = Record<string, unknown>>(name: string, args: Record<string, unknown> = {}) =>
+      (await toolCall.execute({ name, arguments: args }, store)) as ToolExecutionResult & { data: T };
+
+    try {
+      const semester = await store.getSemester();
+      const comp = semester.courses[0]!;
+      const courseId = comp.id as CourseId;
+
+      const list = await call<{ materials: Array<{ id: string; courseCode?: string }> }>("material_list");
+      expect(list.data.materials.map((m) => m.id)).toEqual(expect.arrayContaining(["mat_demo_bplustree", "mat_demo_fsm"]));
+      expect(list.data.materials.find((m) => m.id === "mat_demo_bplustree")!.courseCode).toBe(comp.code);
+
+      const outline = await call<{ outline: Array<{ pageNumber: number; annotationCount: number; tags: string[] }> }>(
+        "material_outline",
+        { materialId: "mat_demo_bplustree" },
+      );
+      expect(outline.data.outline[0]!.annotationCount).toBeGreaterThanOrEqual(1);
+      expect(outline.data.outline[0]!.tags).toContain("confused");
+
+      const read = await call<{ pages: Array<{ textContent: string }>; annotations: Array<{ tag: string }> }>(
+        "material_read_pages",
+        { materialId: "mat_demo_bplustree", startPage: 1 },
+      );
+      expect(read.data.pages[0]!.textContent).toContain("B+");
+      expect(read.data.annotations.map((a) => a.tag)).toContain("confused");
+
+      const missing = await call<{ error: string }>("material_read_pages", { materialId: "mat_nope" });
+      expect(missing.data.error).toBe("Material not found.");
+
+      const examNotes = await call<{ annotations: Array<{ materialId: string }> }>("annotations_list", { tag: "exam" });
+      expect(examNotes.data.annotations).toHaveLength(1);
+      expect(examNotes.data.annotations[0]!.materialId).toBe("mat_demo_fsm");
+
+      const aiNote = await call<{ annotation: { id: string; layer: string; kind: string; color: string } }>(
+        "annotation_add_ai_note",
+        { materialId: "mat_demo_bplustree", pageNumber: 1, comment: "Mnemonic: leaves copy, internals push." },
+      );
+      expect(aiNote.data.annotation).toMatchObject({ layer: "ai", kind: "ai_note", color: "purple" });
+      const ops = await store.listAnnotationOps(0, "mat_demo_bplustree" as never);
+      expect(ops.at(-1)!.deviceId).toBe("hayzen-ai");
+      const aiLayer = await call<{ annotations: Array<{ id: string }> }>("annotations_list", { layer: "ai" });
+      expect(aiLayer.data.annotations.map((a) => a.id)).toContain(aiNote.data.annotation.id);
+
+      const created = await call<{ createdCount: number; cards: Array<{ id: string }> }>("flashcard_create_batch", {
+        cards: [
+          { courseId, materialId: "mat_demo_bplustree", pageNumber: 1, front: "Leaf split?", back: "Copy up" },
+          { courseId, front: "Internal split?", back: "Push up", tags: ["btree"] },
+        ],
+      });
+      expect(created.data.createdCount).toBe(2);
+
+      const due = await call<{ count: number; cards: Array<{ id: string }> }>("flashcard_due_list", {});
+      expect(due.data.count).toBe(5);
+      const courseDue = await call<{ count: number }>("flashcard_due_list", { courseId, dueOnly: false });
+      expect(courseDue.data.count).toBe(4);
+
+      const reviewed = await call<{ card: { id: string; reps: number; dueAt: string } }>("flashcard_review_record", {
+        id: created.data.cards[0]!.id,
+        rating: 4,
+      });
+      expect(reviewed.data.card.reps).toBe(1);
+      expect(Date.parse(reviewed.data.card.dueAt)).toBeGreaterThan(Date.now());
+      const badRating = await call<{ error: string }>("flashcard_review_record", { id: created.data.cards[0]!.id, rating: 7 });
+      expect(badRating.data.error).toBe("Invalid arguments");
+
+      const roi = await call<{ ranked: unknown[] }>("optimize_study_roi", { limit: 3 });
+      expect(Array.isArray(roi.data.ranked)).toBe(true);
+      expect(roi.data.ranked.length).toBeLessThanOrEqual(3);
+
+      const heatmap = await call<{ weeks: Array<{ level: string }> }>("workload_heatmap", { weeks: 3 });
+      expect(heatmap.data.weeks).toHaveLength(3);
+      expect(heatmap.summary).toMatch(/^3-week heatmap/);
+
+      const conflicts = await call<{ examCount: number; conflictCount: number; findings: unknown[] }>("exam_conflict_check");
+      expect(conflicts.data.examCount).toBe(semester.exams.length);
+      expect(conflicts.data.conflictCount).toBe(conflicts.data.findings.length);
+
+      const sheet = await call<{ course: { code: string }; excerpts: Array<{ materialId: string }>; existingFlashcardCount: number }>(
+        "compile_study_sheet",
+        { courseId },
+      );
+      expect(sheet.data.course.code).toBe(comp.code);
+      expect(sheet.data.excerpts.some((e) => e.materialId === "mat_demo_bplustree")).toBe(true);
+      expect(sheet.data.existingFlashcardCount).toBe(4);
+
+      const email = await call<{ topic: string; course: { code: string; instructor: string | null } }>("draft_professor_email", {
+        courseId,
+        topic: "Midterm accommodation",
+      });
+      expect(email.data.topic).toBe("Midterm accommodation");
+      expect(email.data.course.code).toBe(comp.code);
+      expect(email.data.course.instructor).toBe(comp.instructor ?? null);
+
+      const unknown = await call<{ error: string }>("definitely_not_a_tool");
+      expect(unknown.data.error).toContain("Call tool_search first");
+    } finally {
+      await store.close();
+    }
+  });
+});

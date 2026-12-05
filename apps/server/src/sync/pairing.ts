@@ -1,0 +1,343 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
+import { join } from "node:path";
+import { HayzenRpcError } from "@hayzen/contracts";
+
+/**
+ * Device pairing + live presence for the iPad companion.
+ *
+ * Pairing flow (design adapted from T3 Code's `PairingGrantStore`, MIT):
+ *  1. Desktop (holding the launch token) mints a short-lived, single-use grant and shows it as a QR code.
+ *  2. The iPad scans it and redeems the code once → receives a long-lived random `deviceToken`.
+ *  3. Only `sha256(deviceToken)` is persisted (`paired-devices.json`, atomic temp+rename, mode 0o600).
+ *     Verification hashes the presented token and compares against every stored hash with `timingSafeEqual`.
+ *
+ * Everything here is in-process and file-backed: no daemon, no extra SQLite connection.
+ */
+
+export const PAIRING_GRANT_TTL_MS = 5 * 60 * 1000;
+export const MAX_ACTIVE_GRANTS = 8;
+export const MAX_PAIRED_DEVICES = 32;
+/** Cursors older than this are treated as gone (iPad backgrounded / walked away). */
+export const CURSOR_STALE_MS = 2 * 60 * 1000;
+const LAST_SEEN_PERSIST_INTERVAL_MS = 60 * 1000;
+const DEVICES_FILE = "paired-devices.json";
+
+export const DEVICE_PLATFORMS = ["ipados", "ios", "android", "macos", "windows", "linux", "web", "other"] as const;
+export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+
+export interface PairingGrant {
+  readonly code: string;
+  readonly expiresAt: string;
+}
+
+export interface RedeemedDevice {
+  readonly deviceId: string;
+  readonly deviceToken: string;
+  readonly deviceName: string;
+  readonly platform: DevicePlatform;
+}
+
+/** Public device view — never contains token material. */
+export interface PairedDevice {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly platform: DevicePlatform;
+  readonly pairedAt: string;
+  readonly lastSeenAt: string;
+}
+
+export interface DeviceCursor {
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly materialId: string;
+  readonly pageNumber: number;
+  readonly updatedAt: string;
+}
+
+export type CursorListener = (cursor: DeviceCursor) => void;
+
+interface StoredDevice extends PairedDevice {
+  readonly tokenHash: string;
+}
+
+interface DevicesFile {
+  readonly version: 1;
+  readonly devices: ReadonlyArray<StoredDevice>;
+}
+
+export interface PairingServiceOptions {
+  /** Directory for `paired-devices.json`. When omitted, pairings live in memory only. */
+  readonly dataDir?: string | undefined;
+  readonly grantTtlMs?: number | undefined;
+  /** Injectable clock (ms since epoch) for deterministic tests. */
+  readonly now?: (() => number) | undefined;
+}
+
+export interface PairingService {
+  readonly createPairingGrant: () => PairingGrant;
+  readonly redeemPairingGrant: (code: string, deviceName: string, platform: string) => RedeemedDevice;
+  readonly verifyDeviceToken: (token: string) => PairedDevice | null;
+  readonly listDevices: () => ReadonlyArray<PairedDevice>;
+  readonly revokeDevice: (deviceId: string) => boolean;
+  readonly updateCursor: (input: {
+    readonly deviceId: string;
+    readonly deviceName: string;
+    readonly materialId: string;
+    readonly pageNumber: number;
+  }) => DeviceCursor;
+  readonly getCursors: () => ReadonlyArray<DeviceCursor>;
+  readonly subscribeCursors: (listener: CursorListener) => () => void;
+}
+
+const sha256 = (value: string): Buffer => createHash("sha256").update(value, "utf8").digest();
+
+function normalizePlatform(raw: string): DevicePlatform {
+  const lower = raw.trim().toLowerCase();
+  return (DEVICE_PLATFORMS as ReadonlyArray<string>).includes(lower) ? (lower as DevicePlatform) : "other";
+}
+
+function normalizeDeviceName(raw: string): string {
+  // Strip control characters; device names are rendered in the desktop UI.
+  const clean = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80);
+  if (!clean) throw new HayzenRpcError("Invalid", "Device name is required.");
+  return clean;
+}
+
+function isStoredDevice(value: unknown): value is StoredDevice {
+  if (!value || typeof value !== "object") return false;
+  const d = value as Record<string, unknown>;
+  return (
+    typeof d.deviceId === "string" &&
+    typeof d.deviceName === "string" &&
+    typeof d.platform === "string" &&
+    typeof d.tokenHash === "string" &&
+    /^[a-f0-9]{64}$/.test(d.tokenHash) &&
+    typeof d.pairedAt === "string" &&
+    typeof d.lastSeenAt === "string"
+  );
+}
+
+function toPublic(d: StoredDevice): PairedDevice {
+  return {
+    deviceId: d.deviceId,
+    deviceName: d.deviceName,
+    platform: d.platform,
+    pairedAt: d.pairedAt,
+    lastSeenAt: d.lastSeenAt,
+  };
+}
+
+export function createPairingService(options: PairingServiceOptions = {}): PairingService {
+  const now = options.now ?? Date.now;
+  const ttlMs = options.grantTtlMs ?? PAIRING_GRANT_TTL_MS;
+  const filePath = options.dataDir ? join(options.dataDir, DEVICES_FILE) : null;
+
+  /** Active grants keyed by sha256(code) hex → expiry (ms). Plaintext codes are never retained. */
+  const grants = new Map<string, number>();
+  const devices = new Map<string, StoredDevice>();
+  const lastPersistedSeen = new Map<string, number>();
+  const cursors = new Map<string, DeviceCursor>();
+  const cursorListeners = new Set<CursorListener>();
+
+  if (filePath && existsSync(filePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<DevicesFile>;
+      for (const d of Array.isArray(parsed.devices) ? parsed.devices : []) {
+        if (isStoredDevice(d)) devices.set(d.deviceId, { ...d, platform: normalizePlatform(d.platform) });
+      }
+    } catch {
+      // Corrupt file: start with no paired devices (they simply re-pair). Never crash startup.
+    }
+  }
+
+  const persist = () => {
+    if (!filePath || !options.dataDir) return;
+    mkdirSync(options.dataDir, { recursive: true });
+    const body: DevicesFile = { version: 1, devices: [...devices.values()] };
+    const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify(body, null, 2), { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, filePath);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
+    }
+  };
+
+  const pruneGrants = (at: number) => {
+    for (const [key, expiresAt] of grants) {
+      if (expiresAt <= at) grants.delete(key);
+    }
+  };
+
+  const isKnownDevice = (deviceId: string) => deviceId === "desktop" || devices.has(deviceId);
+
+  const pruneCursors = (at: number) => {
+    for (const [id, c] of cursors) {
+      if (at - Date.parse(c.updatedAt) > CURSOR_STALE_MS || !isKnownDevice(id)) cursors.delete(id);
+    }
+  };
+
+  return {
+    createPairingGrant() {
+      const at = now();
+      pruneGrants(at);
+      if (grants.size >= MAX_ACTIVE_GRANTS) {
+        // Bound memory: drop the oldest outstanding grant (Map preserves insertion order).
+        const oldest = grants.keys().next().value;
+        if (oldest !== undefined) grants.delete(oldest);
+      }
+      const code = randomBytes(18).toString("base64url");
+      const expiresAt = at + ttlMs;
+      grants.set(sha256(code).toString("hex"), expiresAt);
+      return { code, expiresAt: new Date(expiresAt).toISOString() };
+    },
+
+    redeemPairingGrant(code, deviceName, platform) {
+      if (typeof code !== "string" || code.length < 8 || code.length > 128) {
+        throw new HayzenRpcError("Unauthorized", "Invalid or already used pairing code.");
+      }
+      const key = sha256(code).toString("hex");
+      const expiresAt = grants.get(key);
+      // Single-use: consume synchronously before any other work so a racing redeem can never reuse it.
+      grants.delete(key);
+      if (expiresAt === undefined) {
+        throw new HayzenRpcError("Unauthorized", "Invalid or already used pairing code.");
+      }
+      if (expiresAt <= now()) {
+        throw new HayzenRpcError("Unauthorized", "Pairing code expired. Generate a new QR code on the desktop.");
+      }
+      const name = normalizeDeviceName(deviceName);
+      if (devices.size >= MAX_PAIRED_DEVICES) {
+        throw new HayzenRpcError("Conflict", `At most ${MAX_PAIRED_DEVICES} devices can be paired. Revoke one first.`);
+      }
+
+      const deviceId = `dev_${randomBytes(8).toString("hex")}`;
+      const deviceToken = `hzd_${randomBytes(32).toString("base64url")}`;
+      const stamp = new Date(now()).toISOString();
+      const stored: StoredDevice = {
+        deviceId,
+        deviceName: name,
+        platform: normalizePlatform(platform ?? ""),
+        tokenHash: sha256(deviceToken).toString("hex"),
+        pairedAt: stamp,
+        lastSeenAt: stamp,
+      };
+      devices.set(deviceId, stored);
+      try {
+        persist();
+      } catch (err) {
+        devices.delete(deviceId);
+        throw new HayzenRpcError("Internal", `Could not save paired device: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      lastPersistedSeen.set(deviceId, now());
+      return { deviceId, deviceToken, deviceName: stored.deviceName, platform: stored.platform };
+    },
+
+    verifyDeviceToken(token) {
+      if (typeof token !== "string" || !token.startsWith("hzd_") || token.length > 256) return null;
+      const presented = sha256(token);
+      let match: StoredDevice | null = null;
+      // Compare against every stored hash (no early exit) so timing doesn't reveal position or prefix.
+      for (const d of devices.values()) {
+        const stored = Buffer.from(d.tokenHash, "hex");
+        if (stored.length === presented.length && timingSafeEqual(stored, presented)) match = d;
+      }
+      if (!match) return null;
+
+      const at = now();
+      const updated: StoredDevice = { ...match, lastSeenAt: new Date(at).toISOString() };
+      devices.set(match.deviceId, updated);
+      if (at - (lastPersistedSeen.get(match.deviceId) ?? 0) >= LAST_SEEN_PERSIST_INTERVAL_MS) {
+        lastPersistedSeen.set(match.deviceId, at);
+        try {
+          persist();
+        } catch {
+          // lastSeenAt is cosmetic; a failed write must never block an authenticated device.
+        }
+      }
+      return toPublic(updated);
+    },
+
+    listDevices() {
+      return [...devices.values()]
+        .map(toPublic)
+        .sort((a, b) => a.pairedAt.localeCompare(b.pairedAt) || a.deviceId.localeCompare(b.deviceId));
+    },
+
+    revokeDevice(deviceId) {
+      const existing = devices.get(deviceId);
+      if (!existing) return false;
+      devices.delete(deviceId);
+      lastPersistedSeen.delete(deviceId);
+      cursors.delete(deviceId);
+      try {
+        persist();
+      } catch (err) {
+        devices.set(deviceId, existing);
+        throw new HayzenRpcError("Internal", `Could not revoke device: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return true;
+    },
+
+    updateCursor(input) {
+      if (typeof input.materialId !== "string" || !input.materialId.trim() || input.materialId.length > 200) {
+        throw new HayzenRpcError("Invalid", "materialId is required.");
+      }
+      if (!Number.isInteger(input.pageNumber) || input.pageNumber < 1 || input.pageNumber > 100_000) {
+        throw new HayzenRpcError("Invalid", "pageNumber must be a positive integer.");
+      }
+      const cursor: DeviceCursor = {
+        deviceId: input.deviceId,
+        deviceName: input.deviceName.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || input.deviceId,
+        materialId: input.materialId.trim(),
+        pageNumber: input.pageNumber,
+        updatedAt: new Date(now()).toISOString(),
+      };
+      cursors.set(cursor.deviceId, cursor);
+      for (const listener of cursorListeners) {
+        try {
+          listener(cursor);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
+      return cursor;
+    },
+
+    getCursors() {
+      pruneCursors(now());
+      return [...cursors.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    },
+
+    subscribeCursors(listener) {
+      cursorListeners.add(listener);
+      return () => {
+        cursorListeners.delete(listener);
+      };
+    },
+  };
+}
+
+/**
+ * Private-LAN IPv4 addresses the desktop can be reached on (for the QR payload).
+ * Excludes loopback, internal adapters, and link-local `169.254.*` (APIPA) addresses.
+ */
+export function listLanAddresses(
+  interfaces: NodeJS.Dict<ReadonlyArray<NetworkInterfaceInfo>> = networkInterfaces(),
+): string[] {
+  const out = new Set<string>();
+  for (const entries of Object.values(interfaces)) {
+    for (const info of entries ?? []) {
+      // Node 18.0–18.3 reported `family` as the number 4.
+      const family = info.family as string | number;
+      if (family !== "IPv4" && family !== 4) continue;
+      if (info.internal) continue;
+      if (info.address.startsWith("127.") || info.address.startsWith("169.254.")) continue;
+      out.add(info.address);
+    }
+  }
+  return [...out].sort();
+}

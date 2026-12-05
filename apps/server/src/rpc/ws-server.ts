@@ -1,5 +1,11 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { createServer as createHttpServer, type IncomingMessage, type Server } from "node:http";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type OutgoingHttpHeaders,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   ConnectionProviderSchema,
@@ -9,6 +15,7 @@ import {
   RpcClientFrameSchema,
   type ConnectionProvider,
   type RpcMethodName,
+  type RpcErrorCode,
   type RpcServerFrame,
 } from "@hayzen/contracts";
 import type { AiService, BrightspaceBridge, SemesterStore, SecretStore } from "../interfaces.js";
@@ -19,12 +26,83 @@ import { handleMcpHttpRequest } from "../mcp/mcp-http.js";
 import { getMcpToolDescriptors } from "../tools/registry.js";
 import { resolveBlobPath, serveBlobHttpRange } from "../materials/blob-store.js";
 import { downloadBrightspaceMaterial, importLocalMaterial } from "../materials/service.js";
+import {
+  createPairingService,
+  listLanAddresses,
+  type PairedDevice,
+  type PairingService,
+} from "../sync/pairing.js";
+import { IPAD_MANIFEST_JSON, IPAD_PWA_HTML } from "../sync/ipad-pwa.js";
 
 function safeEquals(a: string, b: string): boolean {
   const ba = Buffer.from(a, "utf8");
   const bb = Buffer.from(b, "utf8");
   if (ba.length !== bb.length) return false;
   return timingSafeEqual(ba, bb);
+}
+
+/** Who is calling: the desktop renderer (launch token) or a paired companion device (device token). */
+type Principal = { readonly kind: "desktop" } | { readonly kind: "device"; readonly device: PairedDevice };
+
+/**
+ * Least privilege for paired companions: study surfaces only (materials, annotations, flashcards, live semester).
+ * Settings, AI providers, MCP config, sync, wipe/export and Inbox approvals stay desktop-only.
+ */
+const PAIRED_DEVICE_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodName>([
+  "server.hello",
+  "semester.get",
+  "semester.subscribe",
+  "materials.list",
+  "materials.get",
+  "materials.readPages",
+  "materials.search",
+  "annotations.list",
+  "annotations.upsert",
+  "annotations.delete",
+  "annotations.subscribe",
+  "flashcards.list",
+  "flashcards.create",
+  "flashcards.review",
+]);
+
+const MAX_JSON_BODY_BYTES = 16 * 1024;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
+const HTTP_STATUS_BY_CODE: Record<RpcErrorCode, number> = {
+  Invalid: 400,
+  Unauthorized: 401,
+  NotFound: 404,
+  Conflict: 409,
+  Unavailable: 503,
+  Internal: 500,
+};
+
+function presentedTokenOf(req: IncomingMessage, url: URL): string {
+  const auth = req.headers.authorization;
+  if (auth?.startsWith("Bearer ")) return auth.slice(7).trim();
+  return url.searchParams.get("token") ?? "";
+}
+
+async function readSmallJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    total += buf.byteLength;
+    if (total > MAX_JSON_BODY_BYTES) throw new HayzenRpcError("Invalid", "Request body too large.");
+    chunks.push(buf);
+  }
+  if (total === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HayzenRpcError("Invalid", "Request body must be JSON.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new HayzenRpcError("Invalid", "Request body must be a JSON object.");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 export interface RpcServerDeps {
@@ -38,6 +116,12 @@ export interface RpcServerDeps {
   readonly port?: number | undefined;
   readonly token?: string | undefined;
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
+  /**
+   * Interface to bind. Defaults to loopback (`127.0.0.1`). The desktop opts into `0.0.0.0` only when the
+   * student enables iPad pairing; every route still requires the launch token or a paired device token.
+   */
+  readonly host?: string | undefined;
+  readonly pairing?: PairingService | undefined;
 }
 
 export interface StartedRpcServer {
@@ -45,6 +129,7 @@ export interface StartedRpcServer {
   readonly wsUrl: string;
   readonly httpUrl: string;
   readonly token: string;
+  readonly pairing: PairingService;
   readonly close: () => Promise<void>;
 }
 
@@ -68,10 +153,168 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     return fresh;
   };
 
+  const pairing = deps.pairing ?? createPairingService({ dataDir: deps.dataDir });
+  const listenHost = deps.host ?? "127.0.0.1";
+  /** Open sockets per paired device so revocation disconnects them immediately. */
+  const deviceSockets = new Map<string, Set<WebSocket>>();
+  const socketPrincipals = new WeakMap<WebSocket, Principal>();
+
+  const authenticate = (presented: string): Principal | null => {
+    if (!presented) return null;
+    if (safeEquals(presented, token)) return { kind: "desktop" };
+    const device = pairing.verifyDeviceToken(presented);
+    return device ? { kind: "device", device } : null;
+  };
+
+  const lanUrls = (): string[] => {
+    if (LOOPBACK_HOSTS.has(listenHost)) return [];
+    const hosts = listenHost === "0.0.0.0" || listenHost === "::" ? listLanAddresses() : [listenHost];
+    return hosts.map((h) => `http://${h.includes(":") ? `[${h}]` : h}:${boundPort}`);
+  };
+
+  const sendJson = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    status: number,
+    body: unknown,
+  ) => {
+    const headers: OutgoingHttpHeaders = {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      ...corsHeadersFor(req),
+    };
+    res.writeHead(status, headers);
+    res.end(JSON.stringify(body));
+  };
+
+  const isOwnServerOrigin = (origin: string, req: IncomingMessage): boolean => {
+    if (!boundPort) return false;
+    const host = req.headers.host;
+    if (!host) return false;
+    if (origin !== `http://${host}` && origin !== `https://${host}`) return false;
+    if (host === `127.0.0.1:${boundPort}` || host === `localhost:${boundPort}`) return true;
+    return lanUrls().some((u) => u === `http://${host}`);
+  };
+
+  const isTrustedBrowserOrigin = (origin: string, req: IncomingMessage): boolean =>
+    allowedOrigins.has(origin) || isOwnServerOrigin(origin, req);
+
+  const corsHeadersFor = (req: IncomingMessage): OutgoingHttpHeaders => {
+    const origin = req.headers.origin;
+    return origin && isTrustedBrowserOrigin(origin, req) ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+  };
+
+  /** Pairing, device management, and Follow-Me cursor routes. Returns false when the path isn't ours. */
+  const handlePairingRoutes = (req: IncomingMessage, res: ServerResponse, url: URL): boolean => {
+    const path = url.pathname;
+    const isDeviceItem = path.startsWith("/devices/");
+    if (!["/pair/grant", "/pair/redeem", "/devices", "/cursors"].includes(path) && !isDeviceItem) return false;
+
+    // Browsers from unknown origins never reach these routes (CSRF / DNS-rebinding defense in depth).
+    const origin = req.headers.origin;
+    if (origin && !isTrustedBrowserOrigin(origin, req)) {
+      sendJson(req, res, 403, { error: "Forbidden origin" });
+      return true;
+    }
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        ...corsHeadersFor(req),
+        "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+        "access-control-allow-headers": "authorization, content-type",
+        "access-control-max-age": "600",
+      });
+      res.end();
+      return true;
+    }
+
+    const route = `${req.method ?? "GET"} ${isDeviceItem ? "/devices/:id" : path}`;
+    const principal = route === "POST /pair/redeem" ? null : authenticate(presentedTokenOf(req, url));
+    const requireDesktop = () => {
+      if (principal?.kind !== "desktop") throw new HayzenRpcError("Unauthorized", "Unauthorized");
+    };
+
+    const run = async (): Promise<unknown> => {
+      switch (route) {
+        case "POST /pair/grant": {
+          requireDesktop();
+          const grant = pairing.createPairingGrant();
+          const urls = lanUrls();
+          const qr = new URLSearchParams({ v: "1", code: grant.code });
+          for (const u of urls) qr.append("url", u);
+          return { code: grant.code, expiresAt: grant.expiresAt, lanUrls: urls, ipadUrls: urls.map((u) => `${u}/ipad?code=${encodeURIComponent(grant.code)}`), qrPayload: `hayzen://pair?${qr.toString()}` };
+        }
+        case "POST /pair/redeem": {
+          const body = await readSmallJsonBody(req);
+          const code = typeof body.code === "string" ? body.code : "";
+          const deviceName = typeof body.deviceName === "string" ? body.deviceName : "";
+          const platform = typeof body.platform === "string" ? body.platform : "other";
+          const redeemed = pairing.redeemPairingGrant(code, deviceName, platform);
+          return { ...redeemed, wsPath: "/rpc", filesPath: "/files" };
+        }
+        case "GET /devices":
+          requireDesktop();
+          return { devices: pairing.listDevices() };
+        case "DELETE /devices/:id": {
+          requireDesktop();
+          const deviceId = decodeURIComponent(path.slice("/devices/".length));
+          const revoked = pairing.revokeDevice(deviceId);
+          if (!revoked) throw new HayzenRpcError("NotFound", `Device ${deviceId} not found.`);
+          for (const ws of deviceSockets.get(deviceId) ?? []) ws.close(4401, "Device revoked");
+          deviceSockets.delete(deviceId);
+          return { revoked: true };
+        }
+        case "GET /cursors":
+          if (!principal) throw new HayzenRpcError("Unauthorized", "Unauthorized");
+          return { cursors: pairing.getCursors() };
+        case "POST /cursors": {
+          if (!principal) throw new HayzenRpcError("Unauthorized", "Unauthorized");
+          const body = await readSmallJsonBody(req);
+          const cursor = pairing.updateCursor({
+            // Identity comes from the verified token, never from the body.
+            deviceId: principal.kind === "device" ? principal.device.deviceId : "desktop",
+            deviceName:
+              principal.kind === "device"
+                ? principal.device.deviceName
+                : typeof body.deviceName === "string"
+                  ? body.deviceName
+                  : "Desktop",
+            materialId: typeof body.materialId === "string" ? body.materialId : "",
+            pageNumber: typeof body.pageNumber === "number" ? body.pageNumber : Number.NaN,
+          });
+          return { cursor };
+        }
+        default:
+          throw new HayzenRpcError("NotFound", "Not found");
+      }
+    };
+
+    void run().then(
+      (result) => sendJson(req, res, 200, result),
+      (err: unknown) => {
+        if (res.headersSent) return;
+        const code: RpcErrorCode = err instanceof HayzenRpcError ? err.code : "Internal";
+        const message = err instanceof Error ? err.message : "Internal error";
+        sendJson(req, res, HTTP_STATUS_BY_CODE[code], { error: message, code });
+      },
+    );
+    return true;
+  };
+
   let boundPort = 0;
 
   const httpServer: Server = createHttpServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (handlePairingRoutes(req, res, url)) return;
+    if ((url.pathname === "/ipad" || url.pathname === "/ipad/") && req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(IPAD_PWA_HTML);
+      return;
+    }
+    if (url.pathname === "/ipad/manifest.json" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "no-store" });
+      res.end(IPAD_MANIFEST_JSON);
+      return;
+    }
     if (url.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION }));
@@ -90,8 +333,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       return;
     }
     if (url.pathname.startsWith("/files/") && (req.method === "GET" || req.method === "HEAD")) {
-      const presented = url.searchParams.get("token") ?? (req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7).trim() : "");
-      if (!presented || !safeEquals(presented, token)) {
+      if (!authenticate(presentedTokenOf(req, url))) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "Unauthorized" }));
         return;
@@ -104,7 +346,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         return;
       }
       const origin = req.headers.origin;
-      const corsOrigin = origin && allowedOrigins.has(origin) ? origin : undefined;
+      const corsOrigin = origin && isTrustedBrowserOrigin(origin, req) ? origin : undefined;
       void deps.store.getMaterialBySha256(sha256).then((mat) => {
         serveBlobHttpRange(req, res, blobPath, mat?.mimeType ?? "application/octet-stream", corsOrigin);
       }).catch(() => {
@@ -121,7 +363,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
   const isOriginAllowed = (req: IncomingMessage): boolean => {
     const origin = req.headers.origin;
     if (!origin) return true; // Non-browser local clients (e.g. unit tests) that already hold the launch token
-    return allowedOrigins.has(origin);
+    return isTrustedBrowserOrigin(origin, req);
   };
 
   httpServer.on("upgrade", (req, socket, head) => {
@@ -136,13 +378,25 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       socket.destroy();
       return;
     }
-    const presented = url.searchParams.get("token") ?? "";
-    if (!presented || !safeEquals(presented, token)) {
+    const principal = authenticate(presentedTokenOf(req, url));
+    if (!principal) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      socketPrincipals.set(ws, principal);
+      if (principal.kind === "device") {
+        const set = deviceSockets.get(principal.device.deviceId) ?? new Set<WebSocket>();
+        set.add(ws);
+        deviceSockets.set(principal.device.deviceId, set);
+        ws.once("close", () => {
+          set.delete(ws);
+          if (set.size === 0 && deviceSockets.get(principal.device.deviceId) === set) {
+            deviceSockets.delete(principal.device.deviceId);
+          }
+        });
+      }
       wss.emit("connection", ws, req);
     });
   });
@@ -155,6 +409,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
   wss.on("connection", (ws) => {
     const activeStreams = new Map<string, () => void>();
+    const principal: Principal = socketPrincipals.get(ws) ?? { kind: "desktop" };
 
     ws.on("close", () => {
       for (const cancel of activeStreams.values()) cancel();
@@ -193,6 +448,16 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         return;
       }
 
+      if (principal.kind === "device" && !PAIRED_DEVICE_RPC_METHODS.has(methodName)) {
+        sendFrame(ws, {
+          type: "response",
+          id: frame.id,
+          ok: false,
+          error: { code: "Unauthorized", message: `${methodName} is only available on the Hayzen desktop app.` },
+        });
+        return;
+      }
+
       const parsedInput = def.input.safeParse(frame.params ?? {});
       if (!parsedInput.success) {
         sendFrame(ws, {
@@ -209,6 +474,10 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       }
 
       const input = parsedInput.data as Record<string, unknown>;
+      if (principal.kind === "device" && (methodName === "annotations.upsert" || methodName === "annotations.delete")) {
+        // Attribute every annotation op to the verified device, never a client-claimed id.
+        input.deviceId = principal.device.deviceId;
+      }
       // Reuse `brightspace.connect` for per-platform sign-in without changing RPC_METHODS contracts:
       // if the caller supplies `platform: "brightspace" | "banner_sis" | "uachieve_audit"`, validate and forward it.
       if (
@@ -338,7 +607,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
   await new Promise<void>((resolve, reject) => {
     httpServer.once("error", reject);
-    httpServer.listen(deps.port ?? 0, "127.0.0.1", () => {
+    httpServer.listen(deps.port ?? 0, listenHost, () => {
       const addr = httpServer.address();
       boundPort = typeof addr === "object" && addr ? addr.port : 0;
       resolve();
@@ -353,6 +622,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     httpUrl,
     wsUrl,
     token,
+    pairing,
     async close() {
       for (const client of wss.clients) client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));

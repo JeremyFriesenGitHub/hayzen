@@ -14,6 +14,8 @@ export interface CreateServerOptions {
   readonly port?: number | undefined;
   readonly token?: string | undefined;
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
+  /** Bind address; loopback by default. `0.0.0.0` only when iPad pairing over Wi-Fi is enabled. */
+  readonly host?: string | undefined;
 }
 
 export interface HayzenServerInstance extends StartedRpcServer {
@@ -81,6 +83,7 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     port: options.port,
     token: options.token,
     allowedOrigins: options.allowedOrigins,
+    host: options.host,
   });
 
   return {

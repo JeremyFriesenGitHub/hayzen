@@ -90,6 +90,13 @@ function compact(schema: Json, optional: boolean): Json {
         : compact(value, false);
   }
 
+  // Zod v4 also emits nullable as `type: ["string", "null"]`; on optional fields the null branch is redundant.
+  if (optional && Array.isArray(result.type) && result.type.includes("null")) {
+    const nonNull = result.type.filter((t) => t !== "null");
+    if (nonNull.length === 1) result.type = nonNull[0];
+    else if (nonNull.length > 1) result.type = nonNull;
+  }
+
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
       .flatMap((b) => (isBareAnyOf(b) ? b.anyOf : [b]))

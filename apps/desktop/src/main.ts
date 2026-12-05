@@ -312,7 +312,9 @@ if (!gotLock) {
     const secrets = createElectronSafeStorage(dataDir);
     const bridge = createElectronBrightspaceBridge(() => mainWindow);
 
+    const lanEnabled = process.env.HAYZEN_ALLOW_LAN === "1" || existsSync(join(dataDir, "lan-pairing.enabled"));
     serverInstance = await createServer({
+      ...(lanEnabled ? { host: "0.0.0.0" } : {}),
       dataDir,
       workerScriptPath,
       secrets,
