@@ -31,6 +31,7 @@ import {
   TaskSchema,
   ThreadIdSchema,
   UniversityIdSchema,
+  UniversityManifestSummarySchema,
 } from "./domain.js";
 import { AppSettingsPatchSchema, AppSettingsSchema, McpStatusSchema } from "./settings.js";
 import {
@@ -221,6 +222,29 @@ export const RPC_METHODS = {
     output: SourceSchema,
   }),
 
+  // University Platform (Pluggable Multi-System Single-SSO)
+  "university.list": defineMethod({
+    name: "university.list",
+    kind: "unary",
+    input: EmptyInput,
+    output: z.array(UniversityManifestSummarySchema),
+  }),
+  "university.syncAll": defineMethod({
+    name: "university.syncAll",
+    kind: "unary",
+    input: z.object({
+      universityId: UniversityIdSchema.optional(),
+    }),
+    output: z.object({
+      connections: z.array(ConnectionSchema),
+      coursesSynced: z.number().int().min(0),
+      meetingsSynced: z.number().int().min(0),
+      examsSynced: z.number().int().min(0),
+      transcriptCoursesSynced: z.number().int().min(0),
+      changesProposed: z.number().int().min(0),
+    }),
+  }),
+
   // Brightspace (Embedded Browser + Session Fetch)
   "brightspace.status": defineMethod({
     name: "brightspace.status",
@@ -353,6 +377,12 @@ export const RPC_METHODS = {
     input: z.object({ threadId: ThreadIdSchema }),
     output: z.object({ cancelled: z.boolean() }),
   }),
+  "chat.thread.delete": defineMethod({
+    name: "chat.thread.delete",
+    kind: "unary",
+    input: z.object({ threadId: ThreadIdSchema }),
+    output: z.object({ deleted: z.boolean() }),
+  }),
 
   // Settings & Data Management
   "settings.get": defineMethod({
@@ -468,7 +498,7 @@ export interface HayzenDesktopBootstrap {
 
 export interface HayzenDesktopBridge {
   readonly bootstrap: () => Promise<HayzenDesktopBootstrap>;
-  readonly openBrightspace: (universityId?: "carleton" | "uottawa") => Promise<void>;
+  readonly openBrightspace: (universityId?: string) => Promise<void>;
   readonly openExternal: (url: string) => Promise<void>;
   readonly showDataFolder: () => Promise<void>;
   readonly getMemoryUsage: () => Promise<{ rssMb: number; heapUsedMb: number }>;

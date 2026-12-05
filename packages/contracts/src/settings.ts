@@ -3,7 +3,7 @@ import { UniversityIdSchema } from "./domain.js";
 
 export const AppSettingsSchema = z.object({
   calmMode: z.boolean().default(false),
-  theme: z.enum(["paper", "system"]).default("paper"),
+  theme: z.enum(["dark", "light", "system", "paper"]).default("dark"),
   timezone: z.string().min(1).default("America/Toronto"),
   universityId: UniversityIdSchema.default("carleton"),
   mcpEnabled: z.boolean().default(false),

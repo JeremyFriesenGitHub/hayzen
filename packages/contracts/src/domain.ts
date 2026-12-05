@@ -32,6 +32,9 @@ export type MessageId = z.infer<typeof MessageIdSchema>;
 export const CategoryIdSchema = z.string().min(1).brand<"CategoryId">();
 export type CategoryId = z.infer<typeof CategoryIdSchema>;
 
+export const ExamIdSchema = z.string().min(1).brand<"ExamId">();
+export type ExamId = z.infer<typeof ExamIdSchema>;
+
 // ── Time & DueAt (never a bare Date) ─────────────────────────────────────────
 
 export const IsoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD");
@@ -58,8 +61,40 @@ export type DueAt = z.infer<typeof DueAtSchema>;
 
 // ── Universities & Course Colors ─────────────────────────────────────────────
 
-export const UniversityIdSchema = z.enum(["carleton", "uottawa"]);
+export const UniversityIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9-]+$/, "Expected lowercase slug (e.g. carleton, uottawa, waterloo)");
 export type UniversityId = z.infer<typeof UniversityIdSchema>;
+
+export const PlatformDriverKindSchema = z.enum([
+  "brightspace_d2l",
+  "ellucian_banner_ssb",
+  "uachieve_audit",
+  "canvas_lms",
+  "moodle_lms",
+]);
+export type PlatformDriverKind = z.infer<typeof PlatformDriverKindSchema>;
+
+export const UniversityManifestSummarySchema = z.object({
+  id: UniversityIdSchema,
+  name: z.string(),
+  shortName: z.string(),
+  domain: z.string(),
+  portalName: z.string(),
+  gpaMaximum: z.number(),
+  drivers: z.array(PlatformDriverKindSchema),
+  capabilities: z.object({
+    lms: z.boolean(),
+    timetable: z.boolean(),
+    exams: z.boolean(),
+    officialGrades: z.boolean(),
+    degreeAudit: z.boolean(),
+    singleSso: z.boolean(),
+  }),
+});
+export type UniversityManifestSummary = z.infer<typeof UniversityManifestSummarySchema>;
 
 export const CourseColorSchema = z.enum(["moss", "plum", "denim", "ochre", "rose"]);
 export type CourseColor = z.infer<typeof CourseColorSchema>;
@@ -136,6 +171,10 @@ export type Weekday = z.infer<typeof WeekdaySchema>;
 export const ClassMeetingSchema = z.object({
   id: MeetingIdSchema,
   courseId: CourseIdSchema,
+  courseCode: z.string().max(40).optional(),
+  section: z.string().max(24).optional(),
+  crn: z.string().max(24).optional(),
+  instructor: z.string().max(120).optional(),
   kind: z.enum(["Lecture", "Lab", "Tutorial", "Seminar", "OfficeHours"]),
   day: WeekdaySchema,
   startTime: ClockTimeSchema,
@@ -145,6 +184,98 @@ export const ClassMeetingSchema = z.object({
   endDate: IsoDateSchema.optional(),
 });
 export type ClassMeeting = z.infer<typeof ClassMeetingSchema>;
+
+export const ExamEventSchema = z.object({
+  id: ExamIdSchema,
+  courseId: CourseIdSchema.optional(),
+  courseCode: z.string().min(1).max(40),
+  section: z.string().max(24).optional(),
+  title: z.string().min(1).max(240),
+  crn: z.string().max(24).optional(),
+  termCode: z.string().max(24).optional(),
+  examType: z.enum(["Final", "Midterm", "Deferred", "Other"]).default("Final"),
+  date: IsoDateSchema,
+  startTime: ClockTimeSchema,
+  endTime: ClockTimeSchema,
+  durationMinutes: z.number().int().positive().optional(),
+  availability: z.string().max(120).optional(),
+  location: z.string().max(180).optional(),
+  rows: z.string().max(80).optional(),
+  delivery: z.enum(["in_person", "online", "tba"]).default("in_person"),
+  alternate: z.boolean().default(false),
+  sourceIds: z.array(SourceIdSchema).default([]),
+});
+export type ExamEvent = z.infer<typeof ExamEventSchema>;
+
+export const TranscriptCourseSchema = z.object({
+  termCode: z.string().min(1).max(24),
+  termLabel: z.string().min(1).max(80),
+  crn: z.string().max(24).optional(),
+  courseCode: z.string().min(1).max(40),
+  section: z.string().max(24).optional(),
+  title: z.string().min(1).max(240),
+  finalGrade: z.string().min(1).max(24),
+  attemptedCredits: z.number().min(0),
+  earnedCredits: z.number().min(0),
+  gpaHours: z.number().min(0),
+  qualityPoints: z.number().min(0),
+});
+export type TranscriptCourse = z.infer<typeof TranscriptCourseSchema>;
+
+export const StudentHoldSchema = z.object({
+  id: z.string().min(1).max(120),
+  holdType: z.string().min(1).max(180),
+  reason: z.string().max(500),
+  fromDate: z.string().max(40).optional(),
+  toDate: z.string().max(40).optional(),
+  originator: z.string().max(160).optional(),
+  blocksRegistration: z.boolean().default(true),
+});
+export type StudentHold = z.infer<typeof StudentHoldSchema>;
+
+export const StudentProfileSchema = z.object({
+  program: z.string().max(240).optional(),
+  level: z.string().max(80).optional(),
+  major: z.string().max(180).optional(),
+  concentration: z.string().max(180).optional(),
+  college: z.string().max(180).optional(),
+  campus: z.string().max(120).optional(),
+  admitTerm: z.string().max(80).optional(),
+  catalogTerm: z.string().max(80).optional(),
+  academicStanding: z.string().max(120).optional(),
+  cumulativeGpa: z.number().min(0).max(12).optional(),
+  gpaScale: z.number().positive().optional(),
+  totalEarnedCredits: z.number().min(0).optional(),
+  registrationWindows: z
+    .array(z.object({ from: z.string(), beginTime: z.string() }))
+    .default([]),
+});
+export type StudentProfile = z.infer<typeof StudentProfileSchema>;
+
+export const DegreeAuditRequirementSchema = z.object({
+  title: z.string().min(1).max(240),
+  status: z.enum(["complete", "in_progress", "incomplete"]),
+  earnedCredits: z.number().min(0).optional(),
+  requiredCredits: z.number().min(0).optional(),
+  gpa: z.number().min(0).max(12).optional(),
+  summary: z.string().max(500).optional(),
+  remainingCourses: z.array(z.string().max(80)).default([]),
+});
+export type DegreeAuditRequirement = z.infer<typeof DegreeAuditRequirementSchema>;
+
+export const DegreeAuditSummarySchema = z.object({
+  program: z.string().max(240).optional(),
+  catalogYear: z.string().max(40).optional(),
+  runDate: z.string().max(60).optional(),
+  overallGpa: z.number().min(0).max(12).optional(),
+  majorGpa: z.number().min(0).max(12).optional(),
+  earnedCredits: z.number().min(0).optional(),
+  inProgressCredits: z.number().min(0).optional(),
+  requiredCredits: z.number().min(0).optional(),
+  requirements: z.array(DegreeAuditRequirementSchema).default([]),
+  sourceId: SourceIdSchema.optional(),
+});
+export type DegreeAuditSummary = z.infer<typeof DegreeAuditSummarySchema>;
 
 export const TaskSchema = z.object({
   id: TaskIdSchema,
@@ -167,6 +298,12 @@ export const SourceKindSchema = z.enum([
   "brightspace_grade",
   "brightspace_calendar",
   "brightspace_file",
+  "banner_schedule",
+  "banner_exam",
+  "banner_grades",
+  "banner_status",
+  "banner_holds",
+  "uachieve_audit",
   "syllabus",
   "manual",
 ]);
@@ -264,8 +401,11 @@ export const ConnectionStateSchema = z.enum([
 ]);
 export type ConnectionState = z.infer<typeof ConnectionStateSchema>;
 
+export const ConnectionProviderSchema = z.enum(["brightspace", "banner_sis", "uachieve_audit"]);
+export type ConnectionProvider = z.infer<typeof ConnectionProviderSchema>;
+
 export const ConnectionSchema = z.object({
-  provider: z.enum(["brightspace"]),
+  provider: ConnectionProviderSchema,
   universityId: UniversityIdSchema,
   state: ConnectionStateSchema,
   lastSuccessAt: z.string().datetime({ offset: true }).optional(),
@@ -296,6 +436,11 @@ export const SemesterViewSchema = z.object({
   courses: z.array(CourseSchema),
   assessments: z.array(AssessmentSchema),
   meetings: z.array(ClassMeetingSchema),
+  exams: z.array(ExamEventSchema).default([]),
+  transcript: z.array(TranscriptCourseSchema).default([]),
+  holds: z.array(StudentHoldSchema).default([]),
+  profile: StudentProfileSchema.optional(),
+  degreeAudit: DegreeAuditSummarySchema.optional(),
   tasks: z.array(TaskSchema),
   changes: z.array(ChangeSchema),
   sources: z.array(SourceSchema),
