@@ -34,23 +34,27 @@ function chromeUserAgent(nativeUserAgent: string, chromeVersion: string): string
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
 
 /**
- * Persistent Electron BrowserSession + zero-extra-renderer BrightspaceBridge.
+ * Persistent Electron BrowserSession + low-RAM BrightspaceBridge.
  *
- * RAM discipline:
- * - Background Brightspace sync uses `partitionSession.fetch()` directly — 0 extra Chromium renderers.
- * - The native sign-in BrowserWindow is created lazily on demand and destroyed immediately once
- *   the student lands on Brightspace Home (or closes the window), freeing 100% of its renderer RAM.
+ * Why same-origin execution inside a short-lived hidden BrowserWindow during sync:
+ * Brightspace sets SameSite=Lax/Strict session cookies (d2lSessionVal / d2lSecureSessionVal)
+ * that Chromium omits on out-of-page `session.fetch()` calls from Electron main, causing HTTP 403.
+ * Running `fetch(apiPath, { credentials: "include" })` inside a hidden same-origin Brightspace
+ * window makes every call a 100% genuine same-origin Chromium request, and destroying that hidden
+ * window immediately in `endSync()` keeps idle RAM overhead at 0 MB.
  */
 export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWindow | null): BrightspaceBridge {
   const configuredPartitions = new Map<string, Session>();
   let activeSignInWindow: BrowserWindow | null = null;
+  let syncWindow: BrowserWindow | null = null;
+  let syncUniversityId: UniversityId | null = null;
+  let syncIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
   const getPersistentSession = (universityId: UniversityId): Session => {
     const partition = `${PARTITION_PREFIX}${universityId}`;
     const cached = configuredPartitions.get(partition);
     if (cached) return cached;
 
-    // Pin defaultSession first, then set app-wide fallback so Service Workers agree on Chrome UA
     const nativeUa = app.userAgentFallback;
     const cleanUa = chromeUserAgent(nativeUa, process.versions.chrome);
     if (cleanUa !== nativeUa) {
@@ -87,64 +91,144 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     return bsSession;
   };
 
+  const destroySyncWindow = () => {
+    clearTimeout(syncIdleTimer);
+    syncIdleTimer = undefined;
+    const w = syncWindow;
+    syncWindow = null;
+    syncUniversityId = null;
+    if (w && !w.isDestroyed()) w.destroy();
+  };
+
+  const executeSameOriginFetch = async (
+    win: BrowserWindow,
+    apiPath: string,
+  ): Promise<BrightspaceFetchResult> => {
+    const script = `(async () => {
+      try {
+        const r = await fetch(${JSON.stringify(apiPath)}, {
+          method: "GET",
+          credentials: "include",
+          redirect: "manual",
+          headers: { accept: "application/json" },
+        });
+        if (r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400)) {
+          return { status: r.status || 302, data: null, isJson: false, redirectedToSso: true };
+        }
+        if (r.status === 401) {
+          return { status: 401, data: null, isJson: false, redirectedToSso: true };
+        }
+        const ct = r.headers.get("content-type") || "";
+        const text = await r.text();
+        if (!ct.includes("json")) {
+          const loginHtml = /<html|sign\\s*in|microsoftonline|duosecurity|d2l\\/login/i.test(text.slice(0, 2000));
+          return { status: r.status, data: null, isJson: false, redirectedToSso: loginHtml };
+        }
+        try {
+          return { status: r.status, data: JSON.parse(text), isJson: true, redirectedToSso: false };
+        } catch {
+          return { status: r.status, data: null, isJson: false, redirectedToSso: false };
+        }
+      } catch {
+        return { status: 0, data: null, isJson: false, redirectedToSso: false };
+      }
+    })()`;
+    return (await win.webContents.executeJavaScript(script, true)) as BrightspaceFetchResult;
+  };
+
+  const ensureSyncWindow = async (
+    universityId: UniversityId,
+  ): Promise<{ win: BrowserWindow | null; redirectedToSso: boolean }> => {
+    clearTimeout(syncIdleTimer);
+    if (syncWindow && !syncWindow.isDestroyed() && syncUniversityId === universityId) {
+      if (isBrightspaceHomeUrl(syncWindow.webContents.getURL(), universityId)) {
+        return { win: syncWindow, redirectedToSso: false };
+      }
+      destroySyncWindow();
+    } else if (syncWindow) {
+      destroySyncWindow();
+    }
+
+    const bsSession = getPersistentSession(universityId);
+    const origin = UNIVERSITIES[universityId].brightspaceOrigin;
+    const win = new BrowserWindow({
+      width: 1024,
+      height: 700,
+      show: false,
+      webPreferences: {
+        session: bsSession,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    syncWindow = win;
+    syncUniversityId = universityId;
+
+    try {
+      await win.loadURL(`${origin}/d2l/home`);
+    } catch {
+      // Redirects or aborted subresources can throw on loadURL; check final URL below
+    }
+
+    if (win.isDestroyed()) return { win: null, redirectedToSso: false };
+    const landedUrl = win.webContents.getURL();
+    if (!isBrightspaceHomeUrl(landedUrl, universityId)) {
+      destroySyncWindow();
+      return { win: null, redirectedToSso: true };
+    }
+    return { win, redirectedToSso: false };
+  };
+
+  const beginSync = async (universityId: UniversityId): Promise<void> => {
+    await ensureSyncWindow(universityId);
+  };
+
+  const endSync = async (): Promise<void> => {
+    destroySyncWindow();
+  };
+
   const fetchJson = async (
     universityId: UniversityId,
     apiPath: string,
     signal?: AbortSignal,
   ): Promise<BrightspaceFetchResult> => {
-    const origin = UNIVERSITIES[universityId].brightspaceOrigin;
-    const bsSession = getPersistentSession(universityId);
-    const url = `${origin}${apiPath}`;
-
-    const response = await bsSession.fetch(url, {
-      method: "GET",
-      credentials: "include",
-      redirect: "manual",
-      headers: {
-        accept: "application/json",
-      },
-      ...(signal ? { signal } : {}),
-    });
-
-    if (response.status >= 300 && response.status < 400) {
-      return { status: response.status, data: null, isJson: false, redirectedToSso: true };
+    if (signal?.aborted) {
+      return { status: 0, data: null, isJson: false, redirectedToSso: false };
     }
-    if (response.status === 401) {
+    const { win, redirectedToSso } = await ensureSyncWindow(universityId);
+    if (redirectedToSso || !win) {
       return { status: 401, data: null, isJson: false, redirectedToSso: true };
     }
 
-    const contentType = response.headers.get("content-type") ?? "";
-    const text = await response.text();
-    if (!contentType.includes("json")) {
-      const looksLikeLoginHtml = /<html|sign\s*in|microsoftonline|duosecurity|d2l\/login/i.test(
-        text.slice(0, 2000),
-      );
-      return {
-        status: response.status,
-        data: null,
-        isJson: false,
-        redirectedToSso: looksLikeLoginHtml,
-      };
-    }
+    // Auto-destroy hidden window if caller didn't wrap in beginSync/endSync
+    clearTimeout(syncIdleTimer);
+    syncIdleTimer = setTimeout(destroySyncWindow, 15_000);
 
-    try {
-      return {
-        status: response.status,
-        data: JSON.parse(text),
-        isJson: true,
-        redirectedToSso: false,
-      };
-    } catch {
-      return { status: response.status, data: null, isJson: false, redirectedToSso: false };
-    }
+    return executeSameOriginFetch(win, apiPath);
+  };
+
+  const verifyAuthenticatedInWindow = async (win: BrowserWindow): Promise<boolean> => {
+    const versions = await executeSameOriginFetch(win, "/d2l/api/versions/");
+    if (versions.status !== 200 || !versions.isJson || !Array.isArray(versions.data)) return false;
+    const lp = (versions.data as Array<{ ProductCode?: string; LatestVersion?: string }>).find(
+      (v) => v.ProductCode === "lp",
+    )?.LatestVersion;
+    if (!lp || !/^\d+\.\d+$/.test(lp)) return false;
+    const whoami = await executeSameOriginFetch(win, `/d2l/api/lp/${lp}/users/whoami`);
+    return whoami.status === 200 && whoami.isJson && !whoami.redirectedToSso;
   };
 
   const checkSession = async (universityId: UniversityId): Promise<boolean> => {
     try {
-      const res = await fetchJson(universityId, "/d2l/api/versions/");
-      return res.status === 200 && res.isJson && !res.redirectedToSso;
+      const { win, redirectedToSso } = await ensureSyncWindow(universityId);
+      if (redirectedToSso || !win) return false;
+      return await verifyAuthenticatedInWindow(win);
     } catch {
       return false;
+    } finally {
+      destroySyncWindow();
     }
   };
 
@@ -190,10 +274,15 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       };
 
       const checkLanded = async (navUrl: string) => {
-        if (!isBrightspaceHomeUrl(navUrl, universityId)) return;
-        // Double-check API access before closing so we never close on a partial redirect
-        const ok = await checkSession(universityId);
-        if (ok) void finish();
+        if (settled || win.isDestroyed() || !isBrightspaceHomeUrl(navUrl, universityId)) return;
+        try {
+          // Verify real authenticated session inside the same-origin Brightspace window
+          if (await verifyAuthenticatedInWindow(win)) {
+            void finish();
+          }
+        } catch {
+          // Wait for next navigation event
+        }
       };
 
       win.webContents.on("did-navigate", (_event, url) => {
@@ -218,6 +307,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
   };
 
   const clearSession = async (universityId: UniversityId): Promise<void> => {
+    destroySyncWindow();
     const bsSession = getPersistentSession(universityId);
     await bsSession.clearStorageData({
       storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"],
@@ -227,6 +317,8 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
   return {
     openSignInWindow,
     checkSession,
+    beginSync,
+    endSync,
     fetchJson,
     clearSession,
   };
