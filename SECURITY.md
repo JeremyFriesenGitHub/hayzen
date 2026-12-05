@@ -1,0 +1,47 @@
+# Security
+
+To report a security vulnerability privately, follow [.github/SECURITY.md](.github/SECURITY.md). Do not open a public issue or PR containing exploit details or real credentials.
+
+The rest of this file defines Hayzen's trust boundaries for maintainers, contributors, and security reviewers.
+
+## Trust model in one paragraph
+
+Hayzen is a local-first Electron desktop application running as the student's OS user. All academic data lives locally in SQLite (`hayzen.db` / `demo.db` / `config.db`) and never touches a Hayzen cloud backend. Secrets (API keys, OAuth tokens) are encrypted via OS `safeStorage` (DPAPI on Windows, Keychain on macOS, Secret Service on Linux) and stay exclusively in the main/server process. University portals are accessed through an isolated persistent Electron partition (`persist:hayzen-brightspace-<universityId>`) with zero university passwords stored by Hayzen.
+
+## Principals
+
+| Principal | How it connects | What it may do |
+| --- | --- | --- |
+| Desktop renderer (`app://hayzen`) | Loopback WebSocket (`127.0.0.1`) with per-launch 256-bit token + `Origin` check | Call typed RPC methods in `RPC_METHODS`. Never receives raw API keys, OAuth tokens, or university cookies. |
+| Arbitrary local web page / browser tab | Network to `127.0.0.1` | Rejected on `/rpc` (missing launch token and disallowed `Origin`). Rejected on `/mcp` unless enabled and presenting the MCP bearer token. |
+| External MCP client (e.g. Claude Desktop) | Opt-in HTTP `/mcp` with bearer token | Read-only tools declared with `readOnly: true` in `HAYZEN_TOOLS`. Disabled by default (`403`). Cannot call write RPCs or read secrets. |
+| AI model / provider output | Tool calls & streamed text | Can call declared tools in `HAYZEN_TOOLS`. Cannot mutate academic records directly; edits must go through `propose_change` into the student's Inbox. Citations `[S:id]` are server-verified against tool results from that turn. |
+| University portal HTML (Brightspace, Banner, uAchieve) | Fetched inside isolated partition `BrowserWindow` | Untrusted remote content. Parsed as data only; never injected as raw HTML into the Hayzen renderer or given Node/Electron IPC access (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`). |
+| Demo data (`demo.db`) | Separate SQLite file | Strictly isolated from real student records (`hayzen.db`). Clearing demo data deletes `demo.db` without touching `hayzen.db`. |
+
+## What constitutes a real vulnerability
+
+1. **Loopback RPC auth or Origin bypass.** Any request reaching `/rpc` without the per-launch token or from an unauthorized `Origin`.
+2. **MCP privilege escalation.** Reaching `/mcp` while disabled, without its bearer token, or invoking a write operation through MCP.
+3. **Credential or token exposure.** API keys, ChatGPT OAuth tokens, refresh tokens, PKCE verifiers, MCP tokens, or university session cookies leaking to the renderer, LLM context, error messages, logs, or `data.export`.
+4. **Renderer XSS or preload/IPC escape.** Untrusted Brightspace/Banner/AI content executing script in `app://hayzen` or reaching Node/Electron APIs outside `preload.ts`.
+5. **AI direct-mutation bypass.** An AI tool or prompt injection mutating courses, assessments, grades, or settings without explicit student approval in the Inbox.
+6. **Cross-origin cookie leakage or SSRF.** University portal fetches sending session cookies to arbitrary third-party hosts, or following unintended logout/external redirects.
+7. **OS-keychain bypass on desktop.** Storing API keys or OAuth tokens in plaintext when `safeStorage.isEncryptionAvailable()` is true.
+
+## Intended behavior (not vulnerabilities)
+
+- **Same-OS-user local access.** An attacker already executing code as the student's OS user can read local files in `userData` or inspect OS processes. That is outside a local desktop app's threat boundary.
+- **User-configured AI endpoints.** When a student explicitly configures an OpenAI-compatible base URL or local Ollama server, Hayzen sends chat prompts to that endpoint as requested.
+- **Local CLI subscriptions (`claude`, `agy`, `codex`).** Spawning the student's locally installed CLI runs under the student's own CLI login and OS account.
+
+## Where enforcement lives
+
+- **App protocol, CSP, window sandbox, external URL allowlist:** [`apps/desktop/src/main.ts`](apps/desktop/src/main.ts)
+- **OS secret encryption:** [`apps/desktop/src/safe-storage.ts`](apps/desktop/src/safe-storage.ts)
+- **Isolated university browser partition & permission deny-list:** [`apps/desktop/src/browser-session.ts`](apps/desktop/src/browser-session.ts)
+- **Loopback WS token & strict Origin validation:** [`apps/server/src/rpc/ws-server.ts`](apps/server/src/rpc/ws-server.ts)
+- **Opt-in read-only MCP authentication:** [`apps/server/src/mcp/mcp-http.ts`](apps/server/src/mcp/mcp-http.ts)
+- **Secret redaction, write-only provider reads, & citation verification:** [`apps/server/src/ai/service.ts`](apps/server/src/ai/service.ts)
+- **Read-only tool boundaries & Inbox proposal gating:** [`apps/server/src/tools/registry.ts`](apps/server/src/tools/registry.ts)
+- **Demo vs real database isolation:** [`apps/server/src/db/sqlite-engine.ts`](apps/server/src/db/sqlite-engine.ts)

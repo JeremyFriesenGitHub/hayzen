@@ -2,22 +2,33 @@
 
 **Your university life, understood.**
 
-Hayzen is a **100% free, open-source, local-first AI desktop companion** for university students. It connects directly to Brightspace through a built-in persistent browser (no IT approval or Microsoft Entra registration needed), organizes your courses, deadlines, and grades locally in SQLite on your computer, and lets an AI assistant answer questions and propose updates—always with citations and student approval.
+Hayzen is a **100% free, open-source, local-first AI desktop workspace** for university students. Sign in **once** through your university's built-in SSO browser (no IT admin approval needed) to bring your entire academic graph—**courses, live grades, weekly class timetable, official exam schedule & seat rows, official transcript & CGPA, holds, and degree audit**—into local SQLite on your own laptop, ready for any AI model you choose.
 
 ## Why Hayzen?
 
-- **Zero setup friction:** Sign in to Brightspace once inside Hayzen's built-in browser—just like Chrome. Sessions stay alive across restarts and support Windows Hello / Touch ID passkeys.
-- **100% local-first & private:** Your grades, deadlines, and course files stay on your own computer in local SQLite. Zero servers, zero subscriptions, zero data harvesting.
-- **Deterministic math, grounded AI:** Grade calculations, drop-lowest rules, and what-if finals simulations run in deterministic code (`@hayzen/core`). AI reads, explains, and plans using your own **ChatGPT sign-in**, **Ollama** (free & local), or **OpenAI / Anthropic / Gemini** API key—with every claim verified against cited sources.
-- **Built for speed & low RAM:** Runs in-process with Electron + Node's built-in SQLite on a worker thread, zero Playwright bloat, and lazy on-demand provider imports.
-- **Works with your other AI tools (MCP):** Optional local MCP server lets Claude Desktop, Cursor, or any MCP client query your organized semester safely (read-only).
+- **One university sign-in, everything synced:** On single-SSO universities (like Carleton University), signing in once unlocks Brightspace, Carleton Central (Ellucian Banner SSB), and myAudit (uAchieve) together—with zero passwords stored in Hayzen.
+- **Built for any university:** Reusable platform drivers (`brightspace_d2l`, `ellucian_banner_ssb`, `uachieve_audit`) + tiny declarative manifests mean any student can add their school in under 40 lines. See [CONTRIBUTING-UNIVERSITIES.md](./CONTRIBUTING-UNIVERSITIES.md).
+- **AI-first, model-agnostic:** Use your existing local subscriptions (**Claude Code**, **Antigravity / Gemini**, **Codex**), **Sign in with ChatGPT**, **Ollama** (100% offline & free), or any API key (**Anthropic**, **Gemini**, **OpenAI / OpenRouter / Groq**)—with 13 deterministic academic tools and server-verified `[S:id]` citations.
+- **Code computes, AI interprets:** Course grades, drop-lowest rules, minimum-exam hurdles, CGPA projections, and open study slots are calculated deterministically in `@hayzen/core`. AI suggestions always land in your **Inbox** with transactional Approve / Dismiss / Undo.
+- **Ultra-low RAM & fast startup:** Built-in `node:sqlite` on a worker thread, zero Playwright bloat, lazy AI SDK loading, and `0 MB` idle university browser overhead.
+- **Local MCP server (opt-in):** Expose your read-only academic tools to Claude Desktop, Cursor, or any local MCP client.
 
 ## Quick Start
 
 ```bash
 pnpm install
-pnpm dev
+pnpm build
+pnpm --filter @hayzen/desktop start
 ```
+
+For hot-reload development (`Vite` + `Electron`), see the [Development Runbook](./docs/operations/00_development.md).
+
+## Documentation
+
+- **Students:** [User Guide](./docs/user/README.md)
+- **Contributors & Maintainers:** [Documentation Index](./docs/README.md) · [Architecture](./docs/internals/01_architecture.md) · [University Connectors](./docs/internals/02_university-connectors.md) · [AI & Tools](./docs/internals/03_ai-and-tools.md)
+- **Adding Your University:** [CONTRIBUTING-UNIVERSITIES.md](./CONTRIBUTING-UNIVERSITIES.md)
+- **Contributing & Governance:** [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md) · [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)
 
 ## License
 
