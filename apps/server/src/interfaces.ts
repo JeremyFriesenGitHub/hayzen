@@ -99,6 +99,8 @@ export interface PortalFetchResult {
 export interface BrightspaceBridge {
   readonly openSignInWindow: (universityId: UniversityId, platform?: ConnectionProvider) => Promise<void>;
   readonly checkSession: (universityId: UniversityId) => Promise<boolean>;
+  /** Fast, zero-window cookie-jar check so the app never displays fake green Connected badges after restart. */
+  readonly hasSessionCookies?: (universityId: UniversityId) => Promise<boolean>;
   readonly beginSync?: (universityId: UniversityId) => Promise<void>;
   readonly endSync?: () => Promise<void>;
   readonly fetchJson: (

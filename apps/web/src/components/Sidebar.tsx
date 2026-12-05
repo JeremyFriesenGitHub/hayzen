@@ -146,7 +146,7 @@ function ThreadList() {
 
 /** Bottom card: active university, platform health, and the one action that makes sense right now. */
 function UniversityBar() {
-  const { semester, settings, syncAll, syncing, lastSync, syncProgress, mode, status, retry } = useHayzen();
+  const { semester, settings, syncAll, signInAndSync, syncing, lastSync, syncProgress, mode, status, retry } = useHayzen();
   const { setConnectOpen, setSidebarOpen } = useUi();
   const now = useNow();
   const uni = getUniversity(settings?.universityId ?? semester?.universityId ?? "carleton");
@@ -212,9 +212,20 @@ function UniversityBar() {
         </button>
         <div className="mt-1 flex items-center gap-1">
           {needsSignIn ? (
-            <Button size="sm" className="flex-1" disabled={mode === "offline"} onClick={() => setConnectOpen(true)}>
+            <Button
+              size="sm"
+              className="flex-1"
+              disabled={mode === "offline"}
+              onClick={() => {
+                if (state === "needs_reauth") {
+                  void signInAndSync(uni.id).catch(() => setConnectOpen(true));
+                } else {
+                  setConnectOpen(true);
+                }
+              }}
+            >
               <LogIn />
-              {state === "needs_reauth" ? "Sign in again" : `Connect ${uni.shortName}`}
+              {state === "needs_reauth" ? "Sign in & sync" : `Connect ${uni.shortName}`}
             </Button>
           ) : (
             <Button

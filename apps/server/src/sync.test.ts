@@ -486,4 +486,69 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
       await store.close();
     }
   });
+
+  it("reconciles stale connected rows to needs_reauth when cookies are absent and short-circuits shared-SSO portals on Unauthorized", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const now = new Date().toISOString();
+    await store.saveConnection({
+      provider: "brightspace",
+      universityId: "carleton",
+      state: "connected",
+      lastSuccessAt: now,
+      lastAttemptAt: now,
+      courseCount: 4,
+    });
+    await store.saveConnection({
+      provider: "banner_sis",
+      universityId: "carleton",
+      state: "connected",
+      lastSuccessAt: now,
+      lastAttemptAt: now,
+      courseCount: 4,
+    });
+    await store.saveConnection({
+      provider: "uachieve_audit",
+      universityId: "carleton",
+      state: "connected",
+      lastSuccessAt: now,
+      lastAttemptAt: now,
+      courseCount: 1,
+    });
+
+    let portalCalls = 0;
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => false,
+      hasSessionCookies: async () => false,
+      beginSync: async () => undefined,
+      endSync: async () => undefined,
+      clearSession: async () => undefined,
+      fetchJson: async () => ({ status: 401, data: null, isJson: false, redirectedToSso: true }),
+      fetchPortalPage: async () => {
+        portalCalls += 1;
+        return { status: 401, html: "", finalUrl: "", redirectedToSso: true };
+      },
+    };
+
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      // 1. Instant cookie-jar reconciliation replaces fake green badges with needs_reauth while keeping lastSuccessAt
+      await brightspace.reconcileSessionState("carleton");
+      const reconciled = await store.getSemester();
+      for (const p of ["brightspace", "banner_sis", "uachieve_audit"] as const) {
+        const c = reconciled.connections.find((x) => x.provider === p);
+        expect(c?.state).toBe("needs_reauth");
+        expect(c?.lastSuccessAt).toBe(now);
+      }
+
+      // 2. When Brightspace fails with Unauthorized on shared-SSO Carleton, Banner & uAchieve short-circuit without portal calls
+      await expect(
+        syncUniversityAll({ store, bridge, brightspace, universityId: "carleton" }),
+      ).rejects.toThrow(/expired|sign in/i);
+      expect(portalCalls).toBe(0);
+    } finally {
+      await store.close();
+    }
+  });
 });

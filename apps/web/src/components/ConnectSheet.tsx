@@ -205,6 +205,7 @@ export function ConnectSheet() {
     setSigningInPlatform(platform ?? "all");
     setError(null);
     setOutcome(null);
+    let signedIn = false;
     try {
       if (settings && settings.universityId !== university) {
         await updateSettings({ universityId: university });
@@ -216,18 +217,16 @@ export function ConnectSheet() {
       if (!platform || platform === "brightspace") {
         setFreshBs(res);
       }
-      if (res.state === "connected") {
-        setOutcome({
-          variant: "success",
-          title: `Signed in to ${platform ? PROVIDER_LABEL[platform].name : profile.shortName}`,
-          detail: "Click Sync all to refresh your latest courses, timetable, exams, and audit.",
-        });
-      }
+      signedIn = res.state === "connected";
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setSigningInPlatform(null);
-      void refresh();
+      await refresh();
+    }
+    // Seamless 1-click flow: once sign-in succeeds, immediately sync all platforms automatically.
+    if (signedIn) {
+      await sync();
     }
   };
 
@@ -447,7 +446,7 @@ export function ConnectSheet() {
                 {signingInPlatform !== null
                   ? "Waiting for sign-in…"
                   : anyNeedsReauth
-                    ? `Sign in to ${profile.shortName} again`
+                    ? "Sign in & sync"
                     : `Sign in with ${profile.shortName}`}
               </Button>
             )}

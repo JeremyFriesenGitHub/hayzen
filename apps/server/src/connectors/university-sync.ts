@@ -16,6 +16,7 @@ import {
   computeCgpaSummary,
   finalizeInterruptedConnection,
   getUniversity,
+  inspectBannerPageStructure,
   isBannerSessionExpired,
   markConnectionSyncing,
   parseBannerDetailSchedule,
@@ -111,6 +112,40 @@ export async function syncUniversityAll(deps: {
     const syncedAt = new Date().toISOString();
     const semester = await deps.store.getSemester();
     const prevByProvider = new Map(semester.connections.map((c) => [c.provider, c]));
+
+    // Short-circuit shared-SSO portals immediately when Brightspace just failed with Unauthorized:
+    // avoids wasting 30+ seconds retrying Banner and myAudit against an already-expired SSO session.
+    const sharedSsoExpired =
+      Boolean(uni.ssoIdpHost) &&
+      brightspaceError instanceof HayzenRpcError &&
+      brightspaceError.code === "Unauthorized";
+    if (sharedSsoExpired) {
+      const ssoMsg = `Sign in to ${uni.shortName} to refresh SSO.`;
+      if (uni.sis) {
+        const prevSis = prevByProvider.get("banner_sis");
+        await deps.store.saveConnection(
+          transitionConnection(prevSis, "banner_sis", universityId, {
+            kind: "needs_reauth",
+            attemptAt: syncedAt,
+            error: ssoMsg,
+          })!,
+        );
+        emit({ platform: "banner_sis", phase: "needs_reauth", message: ssoMsg, done: 0, total: 5 });
+      }
+      if (uni.audit) {
+        const prevAudit = prevByProvider.get("uachieve_audit");
+        await deps.store.saveConnection(
+          transitionConnection(prevAudit, "uachieve_audit", universityId, {
+            kind: "needs_reauth",
+            attemptAt: syncedAt,
+            error: ssoMsg,
+          })!,
+        );
+        emit({ platform: "uachieve_audit", phase: "needs_reauth", message: ssoMsg, done: 0, total: 2 });
+      }
+      throw brightspaceError;
+    }
+
     const courseIdByCode = new Map<string, CourseId>();
     for (const c of semester.courses) {
       courseIdByCode.set(normCode(c.code), c.id);
@@ -224,6 +259,7 @@ export async function syncUniversityAll(deps: {
           } else if (rankedTerms.length > 0) {
             const termForm = parseBannerTermForm(termPage.html);
             const termPostTarget = termForm?.action || schedProc;
+            let lastSchedDiag = "";
             // 2. Try up to the top 3 ranked terms (current season first, e.g. Fall 2026 = 202630) until meetings are found
             for (const candidate of rankedTerms.slice(0, 3)) {
               emit({
@@ -241,7 +277,10 @@ export async function syncUniversityAll(deps: {
                 method: "POST",
                 body: params.toString(),
               });
-              if (schedRes.redirectedToSso || isBannerSessionExpired(schedRes.html)) continue;
+              if (schedRes.redirectedToSso || isBannerSessionExpired(schedRes.html)) {
+                lastSchedDiag = `post=${termPostTarget} status=${schedRes.status} redirected=${schedRes.redirectedToSso} expired=${isBannerSessionExpired(schedRes.html)}`;
+                continue;
+              }
               // If Banner used bwcklibs.P_StoreTerm and returned a meta-refresh to the schedule proc, follow it once.
               const refreshTarget = parseBannerMetaRefresh(schedRes.html);
               if (refreshTarget) {
@@ -255,6 +294,7 @@ export async function syncUniversityAll(deps: {
               if (parsedCourses.length === 0 && termPostTarget !== schedProc) {
                 const directAfterStore = await portal(schedProc, { method: "GET" });
                 if (!directAfterStore.redirectedToSso && !isBannerSessionExpired(directAfterStore.html)) {
+                  schedRes = directAfterStore;
                   parsedCourses = parseBannerDetailSchedule(directAfterStore.html, resolveCourseId);
                 }
               }
@@ -280,7 +320,19 @@ export async function syncUniversityAll(deps: {
                   authority: "official",
                 });
                 break;
+              } else if (!lastSchedDiag) {
+                const info = inspectBannerPageStructure(schedRes.html);
+                lastSchedDiag = `post=${termPostTarget} status=${schedRes.status} title="${info.title}" tables=${info.tableCount} dd=${info.dataTableCount} mtgText=${info.hasMeetingTimesText} courses=${parsedCourses.length} termSelect=${info.hasTermSelect}`;
               }
+            }
+            if (meetings.length === 0 && lastSchedDiag) {
+              emit({
+                platform: "banner_sis",
+                phase: "fetching",
+                message: `No timetable meetings parsed (${lastSchedDiag}).`,
+                done: 1,
+                total: 5,
+              });
             }
           }
 

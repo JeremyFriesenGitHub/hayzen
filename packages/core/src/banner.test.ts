@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isBannerSessionExpired,
   parseBannerDetailSchedule,
   parseBannerFinalGrades,
   parseBannerHolds,
@@ -255,5 +256,22 @@ describe("Banner SSB & Carleton parsers", () => {
     expect(
       parseBannerMetaRefresh('<meta http-equiv="refresh" content="0;url=/prod/twbkwbis.p_idm_logout">'),
     ).toBeNull();
+  });
+
+  it("distinguishes Banner logout meta-refresh bounces from ordinary navbar Exit links", () => {
+    const authedWithExitLink = `
+      <html><head><title>Student Detail Schedule</title></head><body>
+        <a href="/prod/twbkwbis.p_idm_logout">EXIT</a>
+        <table class=datadisplaytable>
+          <caption class="captiontext">Intro to Digital Systems - SYSC 2310 - A</caption>
+          <tr><th>CRN:</th><td>34476</td></tr>
+        </table>
+      </body></html>
+    `;
+    expect(isBannerSessionExpired(authedWithExitLink)).toBe(false);
+    expect(
+      isBannerSessionExpired('<meta http-equiv="refresh" content="0;url=/prod/twbkwbis.p_idm_logout">'),
+    ).toBe(true);
+    expect(isBannerSessionExpired("<title>User Login</title>")).toBe(true);
   });
 });

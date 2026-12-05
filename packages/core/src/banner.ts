@@ -83,16 +83,16 @@ export function parseBannerDate(raw: string): IsoDate | undefined {
   return undefined;
 }
 
-/** Parses "4:35 pm", "11:35 am", or "14:00" into 24-hour HH:MM. */
+/** Parses "4:35 pm", "4:35 p.m.", "11:35 am", or "14:00" into 24-hour HH:MM. */
 export function parseBannerClockTime(raw: string): ClockTime | undefined {
   const s = raw.trim().toLowerCase();
-  const m12 = s.match(/^(\d{1,2}):(\d{2})\s*(am|pm)$/);
+  const m12 = s.match(/^(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)$/);
   if (m12) {
     let h = Number(m12[1]);
     const min = Number(m12[2]);
-    const ap = m12[3];
-    if (ap === "pm" && h < 12) h += 12;
-    if (ap === "am" && h === 12) h = 0;
+    const isPm = m12[3]!.startsWith("p");
+    if (isPm && h < 12) h += 12;
+    if (!isPm && h === 12) h = 0;
     return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
   }
   const m24 = s.match(/^(\d{1,2}):(\d{2})$/);
@@ -166,9 +166,9 @@ function extractTables(html: string): string[] {
     .map((t) => t.html);
 }
 
-/** Checks only the opening `<table>` tag so outer `<table class="plaintable">` wrappers never falsely match. */
+/** Checks only the opening `<table>` tag (quoted or unquoted class) so outer `<table class="plaintable">` wrappers never falsely match. */
 function isDataDisplayTable(tableHtml: string): boolean {
-  return /^<table\b[^>]*\bclass\s*=\s*["'][^"']*\bdatadisplaytable\b/i.test(tableHtml);
+  return /^<table\b[^>]*\bclass\s*=\s*(?:["'][^"']*\bdatadisplaytable\b|datadisplaytable\b)/i.test(tableHtml);
 }
 
 function extractTableCaption(tableHtml: string): string | null {
@@ -198,10 +198,10 @@ function extractRows(tableHtml: string): Array<Array<{ tag: "th" | "td"; cls: st
     const cellRe = /<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
     let c: RegExpExecArray | null;
     while ((c = cellRe.exec(tr[1]!)) !== null) {
-      const clsMatch = c[2]!.match(/class\s*=\s*["']([^"']*)["']/i);
+      const clsMatch = c[2]!.match(/\bclass\s*=\s*(?:["']([^"']*)["']|([^\s>]+))/i);
       cells.push({
         tag: c[1]!.toLowerCase() as "th" | "td",
-        cls: clsMatch ? clsMatch[1]! : "",
+        cls: clsMatch ? (clsMatch[1] ?? clsMatch[2] ?? "") : "",
         text: stripHtml(c[3]!),
       });
     }
@@ -210,9 +210,40 @@ function extractRows(tableHtml: string): Array<Array<{ tag: "th" | "td"; cls: st
   return rows;
 }
 
-/** Detects whether a Banner HTML response is a session-expired logout bounce (never follow it!). */
+/**
+ * Detects whether a Banner HTML response is a session-expired logout bounce (never follow it!).
+ * Carefully avoids matching an ordinary `<a href="...p_idm_logout">Exit</a>` navbar link on authenticated pages.
+ */
 export function isBannerSessionExpired(html: string): boolean {
-  return /twbkwbis\.p_idm_logout|wsignout1\.0|Session timeout occurred|User Login/i.test(html);
+  if (/wsignout1\.0|Session timeout occurred/i.test(html)) return true;
+  if (/<title\b[^>]*>\s*User Login\s*<\/title>/i.test(html)) return true;
+  if (/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*twbkwbis\.p_idm_logout/i.test(html)) return true;
+  if (/location(?:\.href|\.replace)?\s*(?:=|\()[^;\n]*twbkwbis\.p_idm_logout/i.test(html)) return true;
+  if (html.length < 2500 && /twbkwbis\.p_idm_logout/i.test(html) && !/<table\b[^>]*datadisplaytable/i.test(html)) {
+    return true;
+  }
+  return false;
+}
+
+/** Zero-PII structural diagnostics for Banner schedule pages when 0 meetings are parsed. */
+export function inspectBannerPageStructure(html: string): {
+  readonly title: string;
+  readonly tableCount: number;
+  readonly dataTableCount: number;
+  readonly hasTermSelect: boolean;
+  readonly hasMeetingTimesText: boolean;
+  readonly expired: boolean;
+} {
+  const titleMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const tables = extractTables(html);
+  return {
+    title: titleMatch ? stripHtml(titleMatch[1]!).slice(0, 60) : "",
+    tableCount: tables.length,
+    dataTableCount: tables.filter(isDataDisplayTable).length,
+    hasTermSelect: /<select\b[^>]*name\s*=\s*["']?term_in["']?/i.test(html),
+    hasMeetingTimesText: /Scheduled Meeting Times/i.test(html),
+    expired: isBannerSessionExpired(html),
+  };
 }
 
 /** Extracts term `<option value="202630">Fall 2026 ...</option>` lists from Banner term selectors. */
@@ -323,7 +354,8 @@ export interface ParsedBannerCourseDetail {
   readonly meetings: ReadonlyArray<ClassMeeting>;
 }
 
-const COURSE_HEADER_RE = /^(.+?)\s+[-–—]\s+([A-Z]{2,5}\s*\d{3,4}[A-Z]?)\s+[-–—]\s+([A-Z0-9]+)$/i;
+const COURSE_HEADER_RE = /^(.+?)\s+[-–—]\s+([A-Z]{2,5}\s*\d{3,4}[A-Z]?)\s+[-–—]\s+([A-Z0-9]+)(?:\s|$)/i;
+const COURSE_HEADER_CODE_FIRST_RE = /^([A-Z]{2,5}\s*\d{3,4}[A-Z]?)\s+[-–—]\s+([A-Z0-9]+)\s+[-–—]\s+(.+)$/i;
 
 function extractCourseHeaderFromTable(
   tbl: string,
@@ -335,7 +367,7 @@ function extractCourseHeaderFromTable(
       const k = r[0]?.text.replace(/:$/, "").toLowerCase() ?? "";
       return k === "crn" || k === "associated term" || k === "assigned instructor";
     });
-    if (COURSE_HEADER_RE.test(caption) || hasCourseMeta) {
+    if (COURSE_HEADER_RE.test(caption) || COURSE_HEADER_CODE_FIRST_RE.test(caption) || hasCourseMeta) {
       return { headerText: caption, metaStartRow: 0 };
     }
   }
@@ -349,8 +381,11 @@ function extractCourseHeaderFromTable(
 function isMeetingTimesTable(tbl: string): boolean {
   if (/Scheduled Meeting Times/i.test(tbl)) return true;
   if (!isDataDisplayTable(tbl)) return false;
-  const r0 = extractRows(tbl)[0]?.map((c) => c.text.toLowerCase()) ?? [];
-  return r0.some((h) => h.includes("time")) && r0.some((h) => h.includes("days")) && r0.some((h) => h.includes("where"));
+  const rows = extractRows(tbl);
+  return rows.some((r) => {
+    const hs = r.map((c) => c.text.toLowerCase());
+    return hs.some((h) => h.includes("time")) && hs.some((h) => h.includes("day")) && hs.some((h) => h.includes("where"));
+  });
 }
 
 /**
@@ -372,13 +407,19 @@ export function parseBannerDetailSchedule(
     const headerInfo = extractCourseHeaderFromTable(tbl, rows);
     if (!headerInfo) continue;
 
-    // Format: "Programming and Data Management - ECOR 1031 - A" or "Intro to Digital Systems - SYSC 2310 - L4E"
+    // Format: "Programming and Data Management - ECOR 1031 - A" or "ECOR 1031 - A - Programming and Data Management"
     const headerMatch = headerInfo.headerText.match(COURSE_HEADER_RE);
-    const title = headerMatch ? headerMatch[1]!.trim() : headerInfo.headerText;
-    const courseCode = headerMatch
-      ? headerMatch[2]!.replace(/^([A-Z]{2,5})\s*(\d)/i, "$1 $2").replace(/\s+/g, " ").toUpperCase()
+    const codeFirstMatch = headerMatch ? null : headerInfo.headerText.match(COURSE_HEADER_CODE_FIRST_RE);
+    const title = headerMatch
+      ? headerMatch[1]!.trim()
+      : codeFirstMatch
+        ? codeFirstMatch[3]!.trim()
+        : headerInfo.headerText;
+    const rawCodeStr = headerMatch?.[2] ?? codeFirstMatch?.[1];
+    const courseCode = rawCodeStr
+      ? rawCodeStr.replace(/^([A-Z]{2,5})\s*(\d)/i, "$1 $2").replace(/\s+/g, " ").toUpperCase()
       : headerInfo.headerText.slice(0, 20);
-    const section = headerMatch ? headerMatch[3]!.toUpperCase() : "";
+    const section = (headerMatch?.[3] ?? codeFirstMatch?.[2] ?? "").toUpperCase();
 
     const meta = new Map<string, string>();
     for (const r of rows.slice(headerInfo.metaStartRow)) {
@@ -414,16 +455,23 @@ export function parseBannerDetailSchedule(
     }
     if (nextTbl) {
       const mRows = extractRows(nextTbl);
-      const headerRow = mRows[0]?.map((c) => c.text.toLowerCase()) ?? [];
+      const headerRowIdx = Math.max(
+        0,
+        mRows.findIndex((r) => {
+          const hs = r.map((c) => c.text.toLowerCase());
+          return hs.some((h) => h.includes("time")) && hs.some((h) => h.includes("day"));
+        }),
+      );
+      const headerRow = mRows[headerRowIdx]?.map((c) => c.text.toLowerCase()) ?? [];
       const col = (name: string) => headerRow.findIndex((h) => h.includes(name));
       const timeIdx = col("time");
-      const daysIdx = col("days");
+      const daysIdx = col("day");
       const whereIdx = col("where");
       const rangeIdx = col("date range");
       const schedIdx = col("schedule type");
       const instrIdx = col("instructor");
 
-      for (const r of mRows.slice(1)) {
+      for (const r of mRows.slice(headerRowIdx + 1)) {
         if (r.length < 4) continue;
         const timeText = timeIdx >= 0 ? (r[timeIdx]?.text ?? "") : "";
         const daysText = daysIdx >= 0 ? (r[daysIdx]?.text ?? "") : "";
@@ -500,10 +548,11 @@ export function parseCarletonExamSchedule(
 
   for (const tbl of tables) {
     const rows = extractRows(tbl);
-    const headerRow = rows[0];
-    if (!headerRow) continue;
-    const headers = headerRow.map((c) => c.text.toLowerCase());
-    if (!headers.some((h) => h.includes("exam start date"))) continue;
+    const headerRowIdx = rows.findIndex((r) =>
+      r.some((c) => /exam\s+start\s+date|exam\s+date/i.test(c.text)),
+    );
+    if (headerRowIdx < 0) continue;
+    const headers = rows[headerRowIdx]!.map((c) => c.text.toLowerCase());
 
     const col = (needle: string) => headers.findIndex((h) => h.includes(needle));
     const iTerm = col("reg term");
@@ -512,16 +561,16 @@ export function parseCarletonExamSchedule(
     const iSec = col("section");
     const iTitle = col("title");
     const iType = col("exam type");
-    const iDate = col("exam start date");
-    const iStart = col("exam start time");
-    const iEnd = col("exam end time");
+    const iDate = col("exam start date") >= 0 ? col("exam start date") : col("exam date");
+    const iStart = col("exam start time") >= 0 ? col("exam start time") : col("start time");
+    const iEnd = col("exam end time") >= 0 ? col("exam end time") : col("end time");
     const iDur = col("duration");
     const iAvail = col("availability");
     const iLoc = col("bldg");
     const iRows = col("row");
     const iAlt = col("alternate");
 
-    for (const r of rows.slice(1)) {
+    for (const r of rows.slice(headerRowIdx + 1)) {
       const get = (idx: number) => (idx >= 0 ? (r[idx]?.text ?? "").trim() : "");
       const rawCourse = get(iCourse);
       const rawDate = get(iDate);

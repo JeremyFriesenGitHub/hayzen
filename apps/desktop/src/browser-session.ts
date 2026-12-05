@@ -352,7 +352,10 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     const script = `(() => {
       const url = location.href;
       const htmlHead = (document.documentElement?.innerHTML || "").slice(0, 2000);
-      const hasBannerLogoutMarker = /twbkwbis\\.p_idm_logout|wsignout1\\.0|Session timeout occurred/i.test(htmlHead);
+      const hasBannerLogoutMarker =
+        /wsignout1\\.0|Session timeout occurred/i.test(htmlHead) ||
+        /<meta[^>]*http-equiv\\s*=\\s*["']?refresh["']?[^>]*twbkwbis\\.p_idm_logout/i.test(htmlHead) ||
+        /location(?:\\.href|\\.replace)?\\s*(?:=|\\()[^;\\n]*twbkwbis\\.p_idm_logout/i.test(htmlHead);
       const forms = Array.from(document.forms || []);
       const hasSamlAutoPostForm = forms.some((f) => {
         const names = Array.from(f.elements || []).map((el) => (el.name || "").toLowerCase());
@@ -529,7 +532,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
               }
               return;
             }
-            // Brief micro-settle so an immediate client-side redirect on expectedOrigin isn't missed.
+            // Brief settle so immediate SPA/client-side redirects (e.g. uAchieve /dashboard -> SAML) aren't missed.
             clearPendingTimer();
             pendingTimer = setTimeout(() => {
               if (settled || opts.isCancelled() || win.isDestroyed()) return;
@@ -538,7 +541,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
               if (isPortalOriginReady(cur, opts.expectedOrigin)) {
                 finish("landed", cur);
               }
-            }, 150);
+            }, 400);
             return;
           }
 
@@ -603,7 +606,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
               ? isBrightspaceHomeUrl(cur, opts.universityId)
               : isPortalOriginReady(cur, opts.expectedOrigin);
             finish(isReady ? "landed" : "needs_reauth", cur);
-          }, 4_000);
+          }, 8_000);
         })();
       };
 
@@ -811,6 +814,36 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       return second.res;
     }
     return first.res;
+  };
+
+  const hasSessionCookies = async (universityId: UniversityId): Promise<boolean> => {
+    const uni = getUniversity(universityId);
+    const bsSession = getPersistentSession(universityId);
+    const nowSec = Date.now() / 1000;
+    const isLive = (c: Electron.Cookie) =>
+      c.expirationDate === undefined || c.expirationDate > nowSec + 30;
+
+    try {
+      const bsCookies = await bsSession.cookies.get({ url: uni.brightspaceOrigin });
+      const hasBsSession = bsCookies.some(
+        (c) => isLive(c) && /^d2l(?:Secure)?SessionVal$/i.test(c.name) && c.value.length > 0,
+      );
+      if (hasBsSession) return true;
+
+      if (uni.ssoIdpHost) {
+        const idpCookies = await bsSession.cookies.get({ url: `https://${uni.ssoIdpHost}/` });
+        const hasIdpSession = idpCookies.some(
+          (c) =>
+            isLive(c) &&
+            c.value.length > 0 &&
+            /^(?:MSISAuth|ESTSAUTH|Saml|JSESSIONID|CASTGC|_shibsession_|ADFS)/i.test(c.name),
+        );
+        if (hasIdpSession) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
   };
 
   const checkSession = async (universityId: UniversityId): Promise<boolean> => {
@@ -1031,7 +1064,12 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         const r = await fetch(${JSON.stringify(opts.path)}, init);
         const html = await r.text();
         const finalUrl = r.url || location.href;
-        const redirectedToSso = /adfs\\/ls|microsoftonline|duosecurity|twbkwbis\\.p_idm_logout|wsignout1\\.0/i.test(finalUrl + "\\n" + html.slice(0, 1200));
+        const head = html.slice(0, 1800);
+        const redirectedToSso =
+          /adfs\\/ls|microsoftonline|duosecurity|twbkwbis\\.p_idm_logout|wsignout1\\.0/i.test(finalUrl) ||
+          /adfs\\/ls|microsoftonline|duosecurity|wsignout1\\.0|Session timeout occurred/i.test(head) ||
+          /<meta[^>]*http-equiv\\s*=\\s*["']?refresh["']?[^>]*twbkwbis\\.p_idm_logout/i.test(head) ||
+          /location(?:\\.href|\\.replace)?\\s*(?:=|\\()[^;\\n]*twbkwbis\\.p_idm_logout/i.test(head);
         return { status: r.status, html, finalUrl, redirectedToSso };
       } catch (e) {
         return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
@@ -1158,13 +1196,15 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     const runAttempt = async (
       forceRecreate: boolean,
       failedWin?: BrowserWindow,
+      overrideOpts?: PortalFetchOptions,
     ): Promise<{ res: PortalFetchResult; win: BrowserWindow | null }> => {
+      const effectiveOpts = overrideOpts ?? opts;
       if (signal?.aborted) {
         return { res: { status: 0, html: "", finalUrl: "", redirectedToSso: false }, win: null };
       }
       const { win, redirectedToSso, landedUrl } = await acquirePortalWindow(
         universityId,
-        opts,
+        effectiveOpts,
         forceRecreate,
         failedWin,
         signal,
@@ -1176,12 +1216,12 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         return { res: { status: 0, html: "", finalUrl: "", redirectedToSso: false }, win: null };
       }
 
-      const slot = getOrCreateSlot(portalSlotKey(universityId, opts.expectedOrigin), universityId, opts.expectedOrigin);
+      const slot = getOrCreateSlot(portalSlotKey(universityId, effectiveOpts.expectedOrigin), universityId, effectiveOpts.expectedOrigin);
       slot.inFlight += 1;
       clearTimeout(slot.idleTimer);
       slot.idleTimer = undefined;
       try {
-        const res = await executePortalFetch(win, opts);
+        const res = await executePortalFetch(win, effectiveOpts);
         return { res, win };
       } finally {
         slot.inFlight = Math.max(0, slot.inFlight - 1);
@@ -1195,6 +1235,23 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     if (first.res.status === 0 && !first.res.redirectedToSso && !signal?.aborted) {
       const second = await runAttempt(true, first.win ?? undefined);
       return second.res;
+    }
+    // If an entry page (like uAchieve /dashboard) landed before triggering SAML and the subsequent GET
+    // to `opts.path` (like /selfservice/audit/list.html) hit an SSO redirect, retry by navigating the
+    // hidden window directly to `${expectedOrigin}${path}` so Chromium completes the real SAML flow.
+    const directTargetUrl = `${opts.expectedOrigin}${opts.path.startsWith("/") ? opts.path : `/${opts.path}`}`;
+    if (
+      (first.res.redirectedToSso || first.res.status === 401) &&
+      (opts.method ?? "GET") === "GET" &&
+      !opts.clearOriginCookiesBeforeEntry &&
+      opts.entryUrl !== directTargetUrl &&
+      !signal?.aborted
+    ) {
+      const retry = await runAttempt(true, first.win ?? undefined, {
+        ...opts,
+        entryUrl: directTargetUrl,
+      });
+      return retry.res;
     }
     return first.res;
   };
@@ -1225,6 +1282,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
   return {
     openSignInWindow,
     checkSession,
+    hasSessionCookies,
     beginSync,
     endSync,
     fetchJson,

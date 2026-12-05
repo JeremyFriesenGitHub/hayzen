@@ -15,6 +15,7 @@ import type {
   SourceId,
   SyncProgressEvent,
   ThreadId,
+  UniversityId,
 } from "@hayzen/contracts";
 import {
   createContext,
@@ -56,8 +57,10 @@ export interface HayzenStore {
   readonly threads: ReadonlyArray<ChatThread>;
   readonly reloadThreads: () => void;
   readonly deleteThread: (threadId: ThreadId) => Promise<void>;
-  /** One click: sync every platform of the student's university (falls back to Brightspace-only servers). */
+  /** One click: sync every platform of the student's university (auto-prompts sign-in once if SSO expired). */
   readonly syncAll: () => Promise<SyncSummary>;
+  /** One click: open university sign-in and immediately sync all platforms once authenticated. */
+  readonly signInAndSync: (universityId?: UniversityId) => Promise<SyncSummary | null>;
   readonly syncing: boolean;
   readonly lastSync: SyncOutcome | null;
 }
@@ -658,6 +661,37 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   // ── Sync all ──
   const [syncing, setSyncing] = useState(false);
   const [lastSync, setLastSync] = useState<SyncOutcome | null>(null);
+
+  const runSyncOnce = useCallback(async (): Promise<SyncSummary> => {
+    try {
+      const res = await transport.call("university.syncAll", {});
+      return {
+        coursesSynced: res.coursesSynced,
+        meetingsSynced: res.meetingsSynced,
+        examsSynced: res.examsSynced,
+        changesProposed: res.changesProposed,
+        scope: "university",
+        connections: res.connections,
+      };
+    } catch (err) {
+      // Older servers don't know `university.syncAll` yet: fall back to Brightspace-only sync.
+      const unknownMethod =
+        err instanceof HayzenRpcError &&
+        (err.code === "NotFound" || err.code === "Invalid") &&
+        /method|university\.syncAll|unknown/i.test(err.message);
+      if (!unknownMethod) throw err;
+      const res = await transport.call("brightspace.syncNow", {});
+      return {
+        coursesSynced: res.coursesSynced,
+        meetingsSynced: null,
+        examsSynced: null,
+        changesProposed: res.changesProposed,
+        scope: "brightspace",
+        connections: [res.connection],
+      };
+    }
+  }, [transport]);
+
   const syncAll = useCallback(async (): Promise<SyncSummary> => {
     setSyncing(true);
     setSyncProgress(null);
@@ -665,31 +699,26 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     try {
       let summary: SyncSummary;
       try {
-        const res = await transport.call("university.syncAll", {});
-        summary = {
-          coursesSynced: res.coursesSynced,
-          meetingsSynced: res.meetingsSynced,
-          examsSynced: res.examsSynced,
-          changesProposed: res.changesProposed,
-          scope: "university",
-          connections: res.connections,
-        };
+        summary = await runSyncOnce();
       } catch (err) {
-        // Older servers don't know `university.syncAll` yet: fall back to Brightspace-only sync.
-        const unknownMethod =
-          err instanceof HayzenRpcError &&
-          (err.code === "NotFound" || err.code === "Invalid") &&
-          /method|university\.syncAll|unknown/i.test(err.message);
-        if (!unknownMethod) throw err;
-        const res = await transport.call("brightspace.syncNow", {});
-        summary = {
-          coursesSynced: res.coursesSynced,
-          meetingsSynced: null,
-          examsSynced: null,
-          changesProposed: res.changesProposed,
-          scope: "brightspace",
-          connections: [res.connection],
-        };
+        const needsReauth =
+          err instanceof HayzenRpcError && err.code === "Unauthorized";
+        if (!needsReauth || transport.mode !== "live") throw err;
+        // Seamless auto-reauth: if SSO expired mid-session, pop open the university login window once
+        // and automatically resume syncing as soon as the student signs in.
+        setSyncProgress({
+          platform: "brightspace",
+          phase: "connecting",
+          message: "Session expired — finish signing in to continue syncing…",
+          done: 0,
+          total: 1,
+        });
+        const conn = await transport.call("brightspace.connect", {
+          ...(settings?.universityId ? { universityId: settings.universityId } : {}),
+        });
+        if (conn.state !== "connected") throw err;
+        setSyncLog([]);
+        summary = await runSyncOnce();
       }
       const failed = (summary.connections ?? []).filter((c) => c.state === "error" || c.state === "needs_reauth");
       const succeeded = (summary.connections ?? []).some((c) => c.state === "connected");
@@ -711,7 +740,20 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       setSyncProgress(null);
       void refresh();
     }
-  }, [transport, refresh]);
+  }, [transport, refresh, runSyncOnce, settings?.universityId]);
+
+  const signInAndSync = useCallback(
+    async (universityId?: UniversityId): Promise<SyncSummary | null> => {
+      const targetUni = universityId ?? settings?.universityId;
+      const conn = await transport.call("brightspace.connect", {
+        ...(targetUni ? { universityId: targetUni } : {}),
+      });
+      await refresh();
+      if (conn.state !== "connected") return null;
+      return syncAll();
+    },
+    [transport, settings?.universityId, refresh, syncAll],
+  );
 
   const mutate = useCallback(
     async <M extends UnaryMethodName>(method: M, input?: RpcInput<M>): Promise<RpcOutput<M>> => {
@@ -763,6 +805,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       reloadThreads,
       deleteThread,
       syncAll,
+      signInAndSync,
       syncing,
       lastSync,
     }),
@@ -782,6 +825,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       reloadThreads,
       deleteThread,
       syncAll,
+      signInAndSync,
       syncing,
       lastSync,
     ],

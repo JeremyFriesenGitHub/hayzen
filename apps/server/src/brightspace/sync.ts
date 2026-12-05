@@ -42,6 +42,8 @@ const REQUEST_LIMIT = 90;
 
 export interface BrightspaceService {
   readonly status: () => Promise<Connection>;
+  /** Fast, zero-window cookie check to transition stale `connected` rows to `needs_reauth` when cookies are gone. */
+  readonly reconcileSessionState: (universityId?: UniversityId) => Promise<void>;
   readonly connect: (universityId?: UniversityId, platform?: ConnectionProvider) => Promise<Connection>;
   readonly syncNow: (
     universityId?: UniversityId,
@@ -58,6 +60,7 @@ export function createBrightspaceService(deps: {
 }): BrightspaceService {
   const lock = new KeyedLock();
   const progressListeners = new Set<(event: SyncProgressEvent) => void>();
+  let activeOperations = 0;
 
   const emit = (event: SyncProgressEvent) => {
     for (const fn of progressListeners) {
@@ -75,8 +78,36 @@ export function createBrightspaceService(deps: {
     return settings.universityId;
   };
 
+  const reconcileSessionState = async (requestedUniversity?: UniversityId): Promise<void> => {
+    if (!deps.bridge?.hasSessionCookies || activeOperations > 0) return;
+    const universityId = await resolveUniversity(requestedUniversity);
+    const hasCookies = await deps.bridge.hasSessionCookies(universityId).catch(() => true);
+    if (hasCookies) return;
+
+    const sem = await deps.store.getSemester();
+    const now = new Date().toISOString();
+    const uni = getUniversity(universityId);
+    for (const conn of sem.connections) {
+      if (conn.universityId !== universityId) continue;
+      if (conn.state === "connected" || conn.state === "syncing" || conn.state === "waiting_for_signin") {
+        await deps.store.saveConnection(
+          transitionConnection(conn, conn.provider, universityId, {
+            kind: "needs_reauth",
+            attemptAt: now,
+            error: `Sign in to ${uni.shortName} to sync.`,
+          })!,
+        );
+      }
+    }
+  };
+
   return {
-    status: () => deps.store.getConnection(),
+    reconcileSessionState,
+
+    async status() {
+      await reconcileSessionState().catch(() => undefined);
+      return deps.store.getConnection();
+    },
 
     subscribeProgress(listener) {
       progressListeners.add(listener);
@@ -113,6 +144,7 @@ export function createBrightspaceService(deps: {
       };
       await deps.store.saveConnection(waiting);
 
+      activeOperations += 1;
       try {
         await deps.bridge.openSignInWindow(universityId, targetPlatform);
         const now = new Date().toISOString();
@@ -256,6 +288,7 @@ export function createBrightspaceService(deps: {
         if (targetPlatform === "uachieve_audit" && auditConn) return auditConn;
         return bsConn;
       } finally {
+        activeOperations = Math.max(0, activeOperations - 1);
         const latest = await deps.store.getSemester().catch(() => null);
         if (latest) {
           const stuck = latest.connections.find(
@@ -288,6 +321,7 @@ export function createBrightspaceService(deps: {
         await deps.store.saveConnection(
           markConnectionSyncing(prevConn, "brightspace", universityId, attemptAt),
         );
+        activeOperations += 1;
         emit({
           platform: "brightspace",
           phase: "connecting",
@@ -558,6 +592,7 @@ export function createBrightspaceService(deps: {
           emit({ platform: "brightspace", phase: "error", message: msg, done: 0, total: 1 });
           throw err;
         } finally {
+          activeOperations = Math.max(0, activeOperations - 1);
           await deps.bridge.endSync?.().catch(() => undefined);
           const current = await deps.store.getConnection().catch(() => null);
           if (current && current.state === "syncing") {
