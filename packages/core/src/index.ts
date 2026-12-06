@@ -16,3 +16,4 @@ export * from "./study-roi.js";
 export * from "./materials.js";
 export * from "./ink.js";
 export * from "./ics.js";
+export * from "./lms-activity.js";

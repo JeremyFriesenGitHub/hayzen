@@ -57,6 +57,7 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       universityId: "carleton",
       instructor: "Prof. Elena Vance",
       email: "elena.vance@carleton.ca",
+      lmsUpdates: { unreadFeedback: 1, unreadDiscussions: 3, observedAt: isoNow },
       grading: {
         categories: [
           { id: catAssign, name: "Assignments", weight: 30, dropLowest: 1, itemWeighting: "equal" },
@@ -211,6 +212,9 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       categoryId: catAssign,
       score: 74,
       displayedGrade: "74%",
+      feedback: "Good decomposition to 3NF. You lost marks for the missing BCNF justification in Q4.",
+      submissionTracked: true,
+      submittedAt: new Date(now.getTime() - 11 * 86_400_000).toISOString(),
       state: "graded",
       sourceIds: [sCompOutline],
     },
@@ -236,7 +240,10 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       weight: 10,
       categoryId: catAssign,
       score: null,
-      state: "upcoming",
+      submissionTracked: true,
+      submittedAt: new Date(now.getTime() - 86_400_000).toISOString(),
+      url: "https://brightspace.carleton.ca/d2l/home",
+      state: "submitted",
       sourceIds: [sCompOutline],
     },
     {
@@ -298,6 +305,8 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       due: dueAt(0, 17, 30),
       weight: 10,
       score: null,
+      submissionTracked: true,
+      url: "https://brightspace.carleton.ca/d2l/home",
       state: "upcoming",
       sourceIds: [sSyscAnn],
     },

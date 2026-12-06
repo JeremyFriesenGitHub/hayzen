@@ -5,6 +5,11 @@ export interface BrightspaceDriverConfig {
   readonly origin: string;
   /** Optional text pattern of the SSO button on /d2l/login so Hayzen can auto-initiate SAML. */
   readonly ssoButtonPattern?: string;
+  /**
+   * Brightspace role ids whose classlist entries name the course instructor (they differ per school).
+   * Sync asks only for these roles, so classmates are never read; leave unset to skip the lookup.
+   */
+  readonly instructorRoleIds?: ReadonlyArray<number>;
 }
 
 export interface BannerSsbDriverConfig {
@@ -120,6 +125,7 @@ const BUILTIN_UNIVERSITIES: Record<string, UniversityProfile> = Object.assign(
       driver: "brightspace_d2l",
       origin: "https://brightspace.carleton.ca",
       ssoButtonPattern: "MyCarletonOne",
+      instructorRoleIds: [109],
     },
     sis: {
       driver: "ellucian_banner_ssb",
