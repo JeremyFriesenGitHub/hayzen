@@ -15,6 +15,8 @@ import type {
 } from "@hayzen/contracts";
 import {
   applyDropRulesToCourse,
+  brightspaceDropboxUrl,
+  brightspaceQuizUrl,
   cleanAssessmentTitle,
   cleanCourseTitle,
   createQuoteAnchor,
@@ -29,7 +31,9 @@ import {
   parseDueAt,
   parseSyllabusDropRules,
   selectCurrentTermCourses,
+  type CompletionLookup,
   type CurrentTermSelectionOptions,
+  type LmsCompletion,
   type EnrollmentCandidate,
   type SemesterOrgUnit,
 } from "@hayzen/core";
@@ -444,6 +448,8 @@ export function parseCourseBrightspacePayload(input: {
   readonly gradesRaw?: unknown;
   readonly gradebook?: GradebookMeta;
   readonly syllabusText?: string;
+  /** Per-student completion from Brightspace "Work To Do"; items it covers become tracked. */
+  readonly completions?: CompletionLookup;
 }): {
   readonly assessments: Assessment[];
   readonly sources: Source[];
@@ -456,6 +462,26 @@ export function parseCourseBrightspacePayload(input: {
   const observedNow = Number.isFinite(observedMs) ? new Date(observedMs) : new Date();
   const assessments: Assessment[] = [];
   const sources: Source[] = [];
+  const byGradeItemId = new Map<string, Assessment>();
+  const gradeItemIdOf = (v: unknown): string | null =>
+    (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && /^\d+$/.test(v)) ? String(v) : null;
+  const startsLater = (v: unknown): boolean => {
+    const ms = typeof v === "string" ? Date.parse(v) : NaN;
+    return Number.isFinite(ms) && ms > observedNow.getTime();
+  };
+  /** LMS-tracked status: excused when exempt, submitted once completed, otherwise the date-based guess. */
+  const trackedFields = (completion: LmsCompletion | undefined) =>
+    completion
+      ? {
+          submissionTracked: true as const,
+          ...(completion.completedAt ? { submittedAt: completion.completedAt } : {}),
+        }
+      : {};
+  const resolveState = (draft: Assessment, completion: LmsCompletion | undefined): Assessment["state"] => {
+    if (completion?.exempt) return "excused";
+    if (completion?.completedAt) return "submitted";
+    return isAssessmentMissed(draft, observedNow, input.timezone) ? "missed" : "upcoming";
+  };
 
   // Announcements -> official sources
   for (const r of unwrapList(input.announcementsRaw)) {
@@ -502,6 +528,9 @@ export function parseCourseBrightspacePayload(input: {
           : undefined;
     const body = extractRichText(r.CustomInstructions);
     const srcId = `src_bs_${orgId}_asmt_${idStr}` as SourceId;
+    const folderOpen = r.IsHidden !== true && !isClosed && !startsLater(availability?.StartDate);
+    const itemUrl = brightspaceDropboxUrl(origin, orgId, idStr, folderOpen);
+    const completion = input.completions?.find(orgId, "dropbox", r.Name, typeof r.DueDate === "string" ? r.DueDate : undefined);
     const fullText = `${r.Name}\n${due?.date ? `Due: ${due.date}\n` : ""}${body}`.trim();
     sources.push({
       id: srcId,
@@ -511,7 +540,7 @@ export function parseCourseBrightspacePayload(input: {
       quote: fullText.slice(0, 400),
       fullText,
       location: `Brightspace · ${input.course.code} · Assignments`,
-      url: courseHome,
+      url: itemUrl,
       observedAt: input.observedAt,
       authority: "official",
       contentHash: sha256(fullText),
@@ -525,18 +554,23 @@ export function parseCourseBrightspacePayload(input: {
       ...(due ? { due } : {}),
       ...(closesAt ? { closesAt } : {}),
       ...(submittable !== undefined ? { submittable } : {}),
+      ...trackedFields(completion),
+      url: itemUrl,
       weight: null,
       score: null,
       state: "upcoming",
       sourceIds: [srcId],
       brightspaceKey: `${orgId}:assignment:${idStr}`,
     };
-    const state = isAssessmentMissed(draft, observedNow, input.timezone) ? "missed" : "upcoming";
-    assessments.push({
+    const state = resolveState(draft, completion);
+    const asmt: Assessment = {
       ...draft,
       state,
       ...(state === "missed" && draft.submittable === undefined ? { submittable: false } : {}),
-    });
+    };
+    assessments.push(asmt);
+    const gid = gradeItemIdOf(r.GradeItemId);
+    if (gid) byGradeItemId.set(gid, asmt);
   }
 
   // Quizzes
@@ -556,6 +590,8 @@ export function parseCourseBrightspacePayload(input: {
       closesAt !== undefined ? !isDueAtInPast(closesAt, observedNow, input.timezone) : undefined;
     const body = extractRichText(r.Description);
     const srcId = `src_bs_${orgId}_quiz_${idStr}` as SourceId;
+    const itemUrl = brightspaceQuizUrl(origin, orgId, idStr);
+    const completion = input.completions?.find(orgId, "quiz", r.Name, typeof r.DueDate === "string" ? r.DueDate : undefined);
     const fullText = `${r.Name}\n${due?.date ? `Due: ${due.date}\n` : ""}${body}`.trim();
     sources.push({
       id: srcId,
@@ -565,7 +601,7 @@ export function parseCourseBrightspacePayload(input: {
       quote: fullText.slice(0, 400),
       fullText,
       location: `Brightspace · ${input.course.code} · Quizzes`,
-      url: courseHome,
+      url: itemUrl,
       observedAt: input.observedAt,
       authority: "official",
       contentHash: sha256(fullText),
@@ -579,18 +615,23 @@ export function parseCourseBrightspacePayload(input: {
       ...(due ? { due } : {}),
       ...(closesAt ? { closesAt } : {}),
       ...(submittable !== undefined ? { submittable } : {}),
+      ...trackedFields(completion),
+      url: itemUrl,
       weight: null,
       score: null,
       state: "upcoming",
       sourceIds: [srcId],
       brightspaceKey: `${orgId}:quiz:${idStr}`,
     };
-    const state = isAssessmentMissed(draft, observedNow, input.timezone) ? "missed" : "upcoming";
-    assessments.push({
+    const state = resolveState(draft, completion);
+    const asmt: Assessment = {
       ...draft,
       state,
       ...(state === "missed" && draft.submittable === undefined ? { submittable: false } : {}),
-    });
+    };
+    assessments.push(asmt);
+    const gid = gradeItemIdOf(r.GradeItemId);
+    if (gid) byGradeItemId.set(gid, asmt);
   }
 
   // Grades -> merge into matching assessments by normalized title or add as graded assessment
@@ -624,6 +665,7 @@ export function parseCourseBrightspacePayload(input: {
         : null;
     const displayedGrade =
       typeof r.DisplayedGrade === "string" ? htmlToPlainText(r.DisplayedGrade).slice(0, 120) : "";
+    const feedback = extractRichText(r.Comments).slice(0, 4000);
     const title = cleanAssessmentTitle(r.GradeObjectName);
     const catLink =
       builtGrading.categoryByGradeId.get(idStr) ??
@@ -632,7 +674,7 @@ export function parseCourseBrightspacePayload(input: {
     const srcId = `src_bs_${orgId}_grade_${idStr}` as SourceId;
     const fullText = `Grade: ${displayedGrade || "Not released"}${
       n !== null && d !== null ? ` (${n} / ${d})` : ""
-    }${weight !== null ? `\nTrusted weight: ${weight}%` : ""}`;
+    }${weight !== null ? `\nTrusted weight: ${weight}%` : ""}${feedback ? `\nFeedback: ${feedback}` : ""}`;
     sources.push({
       id: srcId,
       courseId: input.course.id,
@@ -647,10 +689,12 @@ export function parseCourseBrightspacePayload(input: {
       contentHash: sha256(fullText),
     });
 
-    const match = assessments.find(
-      (a) => a.title.toLowerCase() === title.toLowerCase(),
-    );
+    // Link by grade item id first (dropbox/quiz `GradeItemId`), then by title: names often differ.
+    const match =
+      byGradeItemId.get(idStr) ??
+      assessments.find((a) => a.title.toLowerCase() === title.toLowerCase());
     if (match) {
+      if (feedback) (match as { feedback?: string }).feedback = feedback;
       if (score !== null) {
         (match as { score: number | null }).score = score;
         (match as { state: Assessment["state"] }).state = "graded";
@@ -676,6 +720,7 @@ export function parseCourseBrightspacePayload(input: {
         ...(catLink?.categoryWeight !== undefined ? { categoryWeight: catLink.categoryWeight } : {}),
         score,
         ...(displayedGrade ? { displayedGrade } : {}),
+        ...(feedback ? { feedback } : {}),
         state: score !== null ? "graded" : "upcoming",
         sourceIds: [srcId],
         brightspaceKey: `${orgId}:grade:${idStr}`,

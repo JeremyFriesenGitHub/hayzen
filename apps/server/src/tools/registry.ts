@@ -81,6 +81,8 @@ const BASE_TOOLS = [
             weight: u.assessment.weight,
             urgency: u.urgency,
             status: u.status,
+            // True when Brightspace reports hand-ins: "not submitted" is then a fact, not a guess.
+            ...(u.assessment.submissionTracked ? { submissionTracked: true } : {}),
             sourceIds: u.assessment.sourceIds,
           })),
           missedAssessments: today.missedAssessments.map((m) => ({
@@ -164,6 +166,8 @@ const BASE_TOOLS = [
             weight: a.weight,
             score: a.score,
             state: a.state,
+            ...(a.submittedAt ? { submittedAt: a.submittedAt } : {}),
+            ...(a.feedback ? { feedback: a.feedback } : {}),
             sourceIds: a.sourceIds,
           })),
           exams,

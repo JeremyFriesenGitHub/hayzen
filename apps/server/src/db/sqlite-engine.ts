@@ -42,7 +42,7 @@ import {
   type TranscriptCourse,
   type UniversityId,
 } from "@hayzen/contracts";
-import { createDemoSemester } from "@hayzen/core";
+import { createDemoSemester, mergeSyncedAssessment } from "@hayzen/core";
 import type { ProposeChangeInput } from "../interfaces.js";
 import { configureSqliteDatabase, migrateSqliteDatabase } from "./schema.js";
 import * as matOps from "./materials-ops.js";
@@ -850,10 +850,13 @@ export class SqliteEngine {
       );
       for (const c of payload.courses) {
         const prev = existingCourses.get(c.id);
+        // The student's own edits (name, colour, instructor) outlive a resync; the LMS fills blanks.
         const merged: Course = {
           ...c,
+          ...(prev ? { name: prev.name, color: prev.color } : {}),
           ...(!c.grading && prev?.grading ? { grading: prev.grading } : {}),
-          ...(!c.instructor && prev?.instructor ? { instructor: prev.instructor } : {}),
+          ...(prev?.instructor ? { instructor: prev.instructor } : {}),
+          ...(prev?.email ? { email: prev.email } : {}),
         };
         insCourse.run(merged.id, JSON.stringify(merged));
       }
@@ -861,7 +864,13 @@ export class SqliteEngine {
       const insAsmt = this.activeDb.prepare(
         "INSERT INTO assessments (id, course_id, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
       );
-      for (const a of payload.assessments) insAsmt.run(a.id, a.courseId, JSON.stringify(a));
+      const prevAssessments = new Map(
+        this.readAllJson<Assessment>("assessments").map((a) => [a.id, a]),
+      );
+      for (const fresh of payload.assessments) {
+        const a = mergeSyncedAssessment(prevAssessments.get(fresh.id), fresh);
+        insAsmt.run(a.id, a.courseId, JSON.stringify(a));
+      }
 
       const insSrc = this.activeDb.prepare(
         "INSERT INTO sources (id, course_id, content_hash, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content_hash = excluded.content_hash, json = excluded.json",

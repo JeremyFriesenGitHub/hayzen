@@ -11,6 +11,7 @@ import {
   type UniversityId,
 } from "@hayzen/contracts";
 import {
+  createCompletionLookup,
   extractCompanionShellInfo,
   extractRegisteredCourseCodes,
   selectCurrentTermCourseGroups,
@@ -20,7 +21,13 @@ import {
   KeyedLock,
   mapWithConcurrency,
   markConnectionSyncing,
+  parseBrightspaceInstructors,
+  parseBrightspaceMyItems,
+  parseBrightspaceUpdates,
+  sameOriginNextPath,
   transitionConnection,
+  type CompletionLookup,
+  type LmsCompletion,
 } from "@hayzen/core";
 import type { BrightspaceBridge, ProposeChangeInput, SemesterStore } from "../interfaces.js";
 import { parseBrightspaceContentToc } from "../materials/service.js";
@@ -39,7 +46,7 @@ class SsoReauthRequiredError extends Error {
 }
 
 const ALLOWED_D2L_PATH = /^\/d2l\/api\/(?:versions\/|(?:lp|le)\/\d+\.\d+\/)/;
-const REQUEST_LIMIT = 90;
+const REQUEST_LIMIT = 160;
 
 export interface BrightspaceService {
   readonly status: () => Promise<Connection>;
@@ -439,6 +446,35 @@ export function createBrightspaceService(deps: {
           const proposedChanges: ProposeChangeInput[] = [];
           const observedAt = new Date().toISOString();
 
+          // One "Work To Do" read covers every shell: it says which dropboxes and quizzes the
+          // student already completed, so Hayzen never asks them to mark work submitted by hand.
+          const uni = getUniversity(universityId);
+          const shellOrgIds = courseGroups.flatMap((g) => [g.primary.orgId, ...g.companions.map((c) => c.orgId)]);
+          let completions: CompletionLookup | undefined;
+          try {
+            const isoSecond = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, ".000Z");
+            const windowStart = isoSecond(syncNowDate.getTime() - 240 * 86_400_000);
+            const windowEnd = isoSecond(syncNowDate.getTime() + 240 * 86_400_000);
+            const found: LmsCompletion[] = [];
+            for (let at = 0; at < shellOrgIds.length; at += 20) {
+              const csv = shellOrgIds.slice(at, at + 20).join(",");
+              let path: string | null =
+                `/d2l/api/le/${le}/content/myItems/?orgUnitIdsCSV=${encodeURIComponent(csv)}` +
+                `&startDateTime=${encodeURIComponent(windowStart)}&endDateTime=${encodeURIComponent(windowEnd)}`;
+              for (let page = 0; path && page < 6; page++) {
+                const raw = await getD2l(path, true);
+                if (!raw) break;
+                const parsed = parseBrightspaceMyItems(raw);
+                found.push(...parsed.items);
+                path = parsed.next ? sameOriginNextPath(parsed.next, uni.brightspaceOrigin) : null;
+              }
+            }
+            completions = createCompletionLookup(found);
+          } catch (err) {
+            // Completion is a bonus: without it items fall back to date-based status and manual marking.
+            if (err instanceof SsoReauthRequiredError || signal?.aborted) throw err;
+          }
+
           const fetchShellPayload = async (targetCourse: Course, shellOrgId: string) => {
             const coursePaths = [
               `/d2l/api/le/${le}/${shellOrgId}/news/`,
@@ -448,8 +484,9 @@ export function createBrightspaceService(deps: {
               `/d2l/api/le/${le}/${shellOrgId}/grades/setup/`,
               `/d2l/api/le/${le}/${shellOrgId}/grades/categories/`,
               `/d2l/api/le/${le}/${shellOrgId}/content/toc`,
+              `/d2l/api/le/${le}/${shellOrgId}/updates/myUpdates`,
             ] as const;
-            const [announcementsRaw, assignmentsRaw, quizzesRaw, gradesRaw, gradeSetup, gradeCats, contentTocRaw] =
+            const [announcementsRaw, assignmentsRaw, quizzesRaw, gradesRaw, gradeSetup, gradeCats, contentTocRaw, updatesRaw] =
               await mapWithConcurrency(coursePaths, 2, (path) => getD2l(path, true));
             if (contentTocRaw) {
               const tocMaterials = parseBrightspaceContentToc(contentTocRaw, targetCourse.id, shellOrgId, observedAt);
@@ -459,7 +496,8 @@ export function createBrightspaceService(deps: {
             // Pass a cloned course scoped to shellOrgId so companion lab/tutorial shells
             // never collide with parent source IDs or mutate the parent course's grading rules.
             const shellCourse: Course = { ...targetCourse, brightspaceOrgId: shellOrgId };
-            return parseCourseBrightspacePayload({
+            const updates = parseBrightspaceUpdates(updatesRaw);
+            const parsedShell = parseCourseBrightspacePayload({
               course: shellCourse,
               universityId,
               timezone: settings.timezone,
@@ -469,7 +507,27 @@ export function createBrightspaceService(deps: {
               quizzesRaw,
               gradesRaw,
               gradebook,
+              ...(completions ? { completions } : {}),
             });
+            return { ...parsedShell, updates };
+          };
+
+          /** Instructor name/email, asking Brightspace only for instructor roles (never the full classlist). */
+          const fetchInstructor = async (orgId: string) => {
+            const roleIds = uni.lms?.instructorRoleIds ?? [];
+            if (roleIds.length === 0) return {};
+            try {
+              const rows: unknown[] = [];
+              for (const roleId of roleIds.slice(0, 3)) {
+                const raw = await getD2l(`/d2l/api/le/${le}/${orgId}/classlist/paged/?roleId=${roleId}`, true);
+                const list = (raw as { Objects?: unknown } | null)?.Objects;
+                if (Array.isArray(list)) rows.push(...list);
+              }
+              return parseBrightspaceInstructors(rows, roleIds);
+            } catch (err) {
+              if (err instanceof SsoReauthRequiredError || signal?.aborted) throw err;
+              return {};
+            }
           };
 
           for (let i = 0; i < courses.length; i++) {
@@ -485,9 +543,15 @@ export function createBrightspaceService(deps: {
             });
 
             const parsed = await fetchShellPayload(course, orgId);
-            if (parsed.grading) {
-              courses[i] = { ...course, grading: parsed.grading };
-            }
+            const staff = await fetchInstructor(orgId);
+            let unreadFeedback = parsed.updates?.unreadFeedback ?? 0;
+            let unreadDiscussions = parsed.updates?.unreadDiscussions ?? 0;
+            courses[i] = {
+              ...course,
+              ...(parsed.grading ? { grading: parsed.grading } : {}),
+              ...(staff.instructor ? { instructor: staff.instructor } : {}),
+              ...(staff.email ? { email: staff.email } : {}),
+            };
             allSources.push(...parsed.sources);
             const courseAssessments: Assessment[] = [...parsed.assessments];
             const primaryTitles = new Set(courseAssessments.map((a) => a.title.trim().toLowerCase()));
@@ -505,6 +569,8 @@ export function createBrightspaceService(deps: {
                 total: courses.length,
               });
               const compParsed = await fetchShellPayload(course, comp.orgId);
+              unreadFeedback += compParsed.updates?.unreadFeedback ?? 0;
+              unreadDiscussions += compParsed.updates?.unreadDiscussions ?? 0;
               allSources.push(...compParsed.sources);
               const compWeightSum = compParsed.assessments.reduce((sum, a) => sum + (a.weight ?? 0), 0);
               // Only preserve companion weights if combining with parent does not inflate total weight past 105%
@@ -520,6 +586,13 @@ export function createBrightspaceService(deps: {
                   notes: a.notes ? `${a.notes} · ${noteSuffix}` : noteSuffix,
                 });
               }
+            }
+
+            if (parsed.updates || group.companions.length > 0) {
+              courses[i] = {
+                ...courses[i]!,
+                lmsUpdates: { unreadFeedback, unreadDiscussions, observedAt },
+              };
             }
 
             // Reconcile against existing assessments: propose Inbox changes instead of silently overwriting dates/weights

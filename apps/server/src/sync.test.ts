@@ -487,6 +487,137 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
     }
   });
 
+  it("learns submission status, feedback, instructor and unread counts from Brightspace and keeps the student's edits on resync", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const startIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const endIso = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const pastDue = new Date(Date.now() - 5 * 86_400_000).toISOString();
+    const futureDue = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    const nowYear = new Date().getFullYear();
+    const paths: string[] = [];
+    let labCompleted = true;
+    const ok = (data: unknown) => ({ status: 200, isJson: true, redirectedToSso: false, data });
+
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      beginSync: async () => undefined,
+      endSync: async () => undefined,
+      clearSession: async () => undefined,
+      fetchJson: async (_uni, path) => {
+        paths.push(path);
+        if (path === "/d2l/api/versions/") {
+          return ok([
+            { ProductCode: "lp", LatestVersion: "1.64" },
+            { ProductCode: "le", LatestVersion: "1.100" },
+          ]);
+        }
+        if (path.includes("/enrollments/myenrollments/")) {
+          return ok({
+            Items: [
+              {
+                OrgUnit: { Id: 500, Name: `SYNTH 1001 A Synthetic Course Fall ${nowYear}`, Code: `SYNTH1001A_${nowYear}`, Type: { Id: 3 } },
+                Access: { CanAccess: true, IsActive: true, StartDate: startIso, EndDate: endIso },
+              },
+            ],
+            PagingInfo: { Bookmark: null, HasMoreItems: false },
+          });
+        }
+        if (path.includes("/content/myItems/")) {
+          expect(path).toContain("orgUnitIdsCSV=500");
+          return ok({
+            Objects: [
+              { OrgUnitId: "500", ItemId: 1, ActivityType: 3, ItemName: "Lab 1 Report", DueDate: pastDue, DateCompleted: labCompleted ? pastDue : null, IsExempt: false },
+              { OrgUnitId: "500", ItemId: 2, ActivityType: 4, ItemName: "Quiz 1", DueDate: futureDue, DateCompleted: null, IsExempt: false },
+            ],
+            Next: null,
+          });
+        }
+        if (path.endsWith("/500/dropbox/folders/")) {
+          return ok([
+            { Id: 11, Name: "Lab 1 Report", DueDate: pastDue, GradeItemId: 901 },
+            { Id: 12, Name: "Essay", DueDate: futureDue },
+          ]);
+        }
+        if (path.endsWith("/500/quizzes/")) {
+          return ok({ Objects: [{ QuizId: 31, Name: "Quiz 1", DueDate: futureDue, IsActive: true }] });
+        }
+        if (path.endsWith("/500/grades/values/myGradeValues/")) {
+          return ok([
+            {
+              GradeObjectIdentifier: "901",
+              GradeObjectName: "Lab 1 (report)",
+              GradeObjectType: 1,
+              PointsNumerator: 8,
+              PointsDenominator: 10,
+              DisplayedGrade: "80 %",
+              Comments: { Text: "Clear diagrams. Label your axes next time.", Html: "" },
+            },
+          ]);
+        }
+        if (path.endsWith("/500/updates/myUpdates")) {
+          return ok({ UnreadAssignmentFeedback: 2, UnreadDiscussions: 5, UnattemptedQuizzes: 1 });
+        }
+        if (path.includes("/500/classlist/")) {
+          expect(path).toContain("/classlist/paged/?roleId=109");
+          return ok({
+            Objects: [
+              { RoleId: 109, DisplayName: "Ada Example", Email: "ada@example.edu" },
+              { RoleId: 110, DisplayName: "A Classmate", Email: "classmate@example.edu" },
+            ],
+          });
+        }
+        return ok([]);
+      },
+    };
+
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      await brightspace.syncNow("carleton");
+      let sem = await store.getSemester();
+      const byTitle = (t: string) => sem.assessments.find((a) => a.title === t)!;
+
+      expect(paths.some((p) => p.includes("/classlist/") && !p.includes("roleId="))).toBe(false);
+      expect(sem.courses[0]).toMatchObject({
+        instructor: "Ada Example",
+        email: "ada@example.edu",
+        lmsUpdates: { unreadFeedback: 2, unreadDiscussions: 5 },
+      });
+      expect(JSON.stringify(sem)).not.toContain("classmate@example.edu");
+
+      // Graded through its GradeItemId even though the gradebook names it differently.
+      expect(byTitle("Lab 1 Report")).toMatchObject({
+        state: "graded",
+        score: 80,
+        submissionTracked: true,
+        submittedAt: new Date(pastDue).toISOString(),
+        feedback: "Clear diagrams. Label your axes next time.",
+      });
+      expect(sem.assessments.filter((a) => a.title.startsWith("Lab 1"))).toHaveLength(1);
+      expect(byTitle("Quiz 1")).toMatchObject({ state: "upcoming", submissionTracked: true });
+      expect(byTitle("Quiz 1").url).toBe("https://brightspace.carleton.ca/d2l/lms/quizzing/user/quiz_summary.d2l?qi=31&ou=500");
+      expect(byTitle("Essay").submissionTracked).toBeUndefined();
+      expect(byTitle("Essay").url).toBe("https://brightspace.carleton.ca/d2l/lms/dropbox/user/folder_submit_files.d2l?db=12&ou=500");
+
+      // The student marks the untracked essay handed in, renames the course and adds a note…
+      await store.updateAssessment({ id: byTitle("Essay").id, state: "submitted", notes: "Printed copy to TA" });
+      await store.updateAssessment({ id: byTitle("Quiz 1").id, state: "submitted" });
+      await store.updateCourse({ id: sem.courses[0]!.id, name: "My synthetic course" });
+
+      // …and the next sync keeps all of it, except where Brightspace knows better.
+      labCompleted = false;
+      await brightspace.syncNow("carleton");
+      sem = await store.getSemester();
+      expect(byTitle("Essay")).toMatchObject({ state: "submitted", notes: "Printed copy to TA" });
+      expect(byTitle("Quiz 1").state).toBe("upcoming");
+      expect(byTitle("Lab 1 Report").state).toBe("graded");
+      expect(sem.courses[0]!.name).toBe("My synthetic course");
+    } finally {
+      await store.close();
+    }
+  });
+
   it("reconciles stale connected rows to needs_reauth when cookies are absent and short-circuits shared-SSO portals on Unauthorized", async () => {
     const dir = makeTempDir();
     const store = createSqliteSemesterStore({ dataDir: dir });
