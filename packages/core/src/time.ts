@@ -161,7 +161,12 @@ export function dueSortKeyMs(due: DueAt | undefined): number {
 }
 
 /** Human-readable due label (e.g., "Today · 11:59 PM", "Fri Oct 17 · 11:59 PM", "Oct 17"). */
-export function formatDueLabel(due: DueAt | undefined, now: Date, tz = DEFAULT_TIMEZONE): string {
+export function formatDueLabel(
+  due: DueAt | undefined,
+  now: Date,
+  tz = DEFAULT_TIMEZONE,
+  opts: { readonly hour12?: boolean } = {},
+): string {
   if (!due) return "No due date";
   const effectiveTz = safeTimezone(due.tz || tz);
   const nowLocal = getLocalParts(now, effectiveTz);
@@ -191,9 +196,10 @@ export function formatDueLabel(due: DueAt | undefined, now: Date, tz = DEFAULT_T
   if (!Number.isFinite(instantMs)) return dayPart;
   const timeStr = new Intl.DateTimeFormat("en-CA", {
     timeZone: effectiveTz,
-    hour: "numeric",
+    hour: opts.hour12 === false ? "2-digit" : "numeric",
     minute: "2-digit",
-    hour12: true,
+    hour12: opts.hour12 !== false,
+    ...(opts.hour12 === false ? { hourCycle: "h23" as const } : {}),
   }).format(new Date(instantMs));
   return `${dayPart} · ${timeStr}`;
 }
@@ -205,6 +211,13 @@ export function formatClock12h(clock: ClockTime): string {
   const suffix = h24 >= 12 ? "PM" : "AM";
   const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
   return `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
+}
+
+/** "14:05" on a 24-hour clock, "2:05 PM" on a 12-hour one. */
+export function formatClock(clock: ClockTime, hour12 = true): string {
+  if (hour12) return formatClock12h(clock);
+  const mins = clockToMinutes(clock);
+  return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
 }
 
 /** True if two time intervals [startA, endA) and [startB, endB) overlap. */

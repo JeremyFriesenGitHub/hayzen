@@ -15,3 +15,4 @@ export * from "./fsrs.js";
 export * from "./study-roi.js";
 export * from "./materials.js";
 export * from "./ink.js";
+export * from "./ics.js";
