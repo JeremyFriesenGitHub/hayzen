@@ -190,6 +190,14 @@ export const CourseSchema = z.object({
   email: z.string().max(160).optional(),
   brightspaceOrgId: z.string().max(64).optional(),
   grading: CourseGradingRulesSchema.optional(),
+  /** Unread counts the LMS reports for this course at the last sync (feedback, discussion posts). */
+  lmsUpdates: z
+    .object({
+      unreadFeedback: z.number().int().min(0).max(10_000),
+      unreadDiscussions: z.number().int().min(0).max(100_000),
+      observedAt: z.string().datetime({ offset: true }),
+    })
+    .optional(),
 });
 export type Course = z.infer<typeof CourseSchema>;
 
@@ -217,6 +225,17 @@ export const AssessmentSchema = z.object({
   closesAt: DueAtSchema.optional(),
   /** Explicitly false when the LMS reports the dropbox/quiz is closed and no longer accepts submissions. */
   submittable: z.boolean().optional(),
+  /**
+   * True when the LMS reports this student's completion for the item (Brightspace "Work To Do"),
+   * so Hayzen knows on its own whether it was handed in. Manual "mark submitted" is hidden then.
+   */
+  submissionTracked: z.boolean().optional(),
+  /** When the LMS recorded the student's submission or completed attempt. */
+  submittedAt: z.string().datetime({ offset: true }).optional(),
+  /** Instructor feedback released with the grade (plain text). */
+  feedback: z.string().max(4000).optional(),
+  /** Direct link to the item on the LMS (submit page, quiz summary). */
+  url: z.string().url().max(600).optional(),
   weight: z.number().min(0).max(100).nullable(),
   categoryId: CategoryIdSchema.optional(),
   categoryWeight: z.number().min(0).max(100).optional(),
