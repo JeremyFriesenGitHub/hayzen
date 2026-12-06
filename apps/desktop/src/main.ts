@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { extname, join, normalize, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, shell } from "electron";
 import { PROTOCOL_VERSION, type HayzenDesktopBootstrap, type UniversityId } from "@hayzen/contracts";
 import { createServer, type HayzenServerInstance } from "@hayzen/server";
@@ -121,21 +122,39 @@ function resolveIconPath(): string | undefined {
 }
 
 function registerAppProtocol(): void {
-  const webDist = resolveWebDistDir();
+  const webDist = resolve(resolveWebDistDir());
   protocol.handle("app", (request) => {
-    const url = new URL(request.url);
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return new Response("Bad Request", { status: 400 });
+    }
     if (url.hostname !== "hayzen") {
       return new Response("Not Found", { status: 404 });
     }
-    const reqPath = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
-    const safePath = normalize(join(webDist, reqPath));
-    const resolvedPath = safePath.startsWith(webDist) && existsSync(safePath)
-      ? safePath
-      : join(webDist, "index.html"); // SPA fallback for client routes
+    let reqPath: string;
+    try {
+      reqPath = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+    } catch {
+      return new Response("Bad Request", { status: 400 });
+    }
+    const safePath = resolve(webDist, normalize(reqPath).replace(/^[/\\]+/, ""));
+    const rel = relative(webDist, safePath);
+    const isInside = !rel.startsWith("..") && !isAbsolute(rel);
+    let isRegularFile = false;
+    if (isInside) {
+      try {
+        isRegularFile = statSync(safePath).isFile();
+      } catch {
+        isRegularFile = false;
+      }
+    }
+    const resolvedPath = isRegularFile ? safePath : join(webDist, "index.html"); // SPA fallback for client routes
 
     const ext = extname(resolvedPath).toLowerCase();
     const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
-    return net.fetch(`file://${resolvedPath.replace(/\\/g, "/")}`).then((res) => {
+    return net.fetch(pathToFileURL(resolvedPath).href).then((res) => {
       const headers: Record<string, string> = { "content-type": mime };
       if (ext === ".html") {
         headers["content-security-policy"] =
@@ -204,14 +223,23 @@ async function createMainWindow(): Promise<BrowserWindow> {
     mainWindow = null;
   });
 
+  const isTrustedRendererUrl = (candidate: string): boolean => {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.origin === "app://hayzen") return true;
+      if (isDev && devUrl) {
+        return parsed.origin === new URL(devUrl).origin;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
   // Allow microphone dictation strictly for our own renderer origin; deny everything else.
   win.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
     const reqUrl = details.requestingUrl || "";
-    const isTrustedOrigin =
-      reqUrl.startsWith("app://hayzen/") ||
-      reqUrl === "app://hayzen" ||
-      (isDev && Boolean(devUrl) && reqUrl.startsWith(devUrl!));
-    if (!isTrustedOrigin) {
+    if (!isTrustedRendererUrl(reqUrl)) {
       callback(false);
       return;
     }
@@ -225,8 +253,16 @@ async function createMainWindow(): Promise<BrowserWindow> {
   });
 
   // Never allow untrusted navigation or popups inside the app renderer
+  win.webContents.on("will-navigate", (evt, navUrl) => {
+    if (!isTrustedRendererUrl(navUrl)) {
+      evt.preventDefault();
+      if (/^https?:\/\//i.test(navUrl)) {
+        void shell.openExternal(navUrl);
+      }
+    }
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("https://") || url.startsWith("http://")) {
+    if (/^https?:\/\//i.test(url)) {
       void shell.openExternal(url);
     }
     return { action: "deny" };
@@ -312,6 +348,19 @@ if (!gotLock) {
     const secrets = createElectronSafeStorage(dataDir);
     const bridge = createElectronBrightspaceBridge(() => mainWindow);
 
+    const allowedOrigins = ["app://hayzen"];
+    if (isDev) {
+      allowedOrigins.push("http://localhost:5173", "http://127.0.0.1:5173");
+      if (devUrl) {
+        try {
+          const devOrigin = new URL(devUrl).origin;
+          if (!allowedOrigins.includes(devOrigin)) allowedOrigins.push(devOrigin);
+        } catch {
+          // ignore invalid devUrl
+        }
+      }
+    }
+
     const lanEnabled = process.env.HAYZEN_ALLOW_LAN === "1" || existsSync(join(dataDir, "lan-pairing.enabled"));
     serverInstance = await createServer({
       ...(lanEnabled ? { host: "0.0.0.0" } : {}),
@@ -319,12 +368,12 @@ if (!gotLock) {
       workerScriptPath,
       secrets,
       bridge,
-      openExternal: (url) => shell.openExternal(url),
-      allowedOrigins: [
-        "app://hayzen",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-      ],
+      openExternal: async (url) => {
+        if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+          await shell.openExternal(url);
+        }
+      },
+      allowedOrigins,
     });
 
     ipcMain.handle("hayzen:bootstrap", (): HayzenDesktopBootstrap => ({

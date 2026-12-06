@@ -260,8 +260,8 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     }, delayMs);
   };
 
-  const createHiddenWindow = (bsSession: Session): BrowserWindow =>
-    new BrowserWindow({
+  const createHiddenWindow = (bsSession: Session): BrowserWindow => {
+    const win = new BrowserWindow({
       width: 1024,
       height: 700,
       show: false,
@@ -273,12 +273,19 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         backgroundThrottling: false,
       },
     });
+    // Untrusted portal HTML loaded in hidden sync windows must never pop up visible windows.
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    return win;
+  };
 
   const executeSameOriginFetch = async (
     win: BrowserWindow,
     apiPath: string,
   ): Promise<BrightspaceFetchResult> => {
     if (win.isDestroyed()) {
+      return { status: 0, data: null, isJson: false, redirectedToSso: false };
+    }
+    if (!apiPath.startsWith("/") || apiPath.startsWith("//") || apiPath.startsWith("/\\")) {
       return { status: 0, data: null, isJson: false, redirectedToSso: false };
     }
     const script = `(async () => {
@@ -1045,6 +1052,10 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     if (win.isDestroyed()) {
       return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
     }
+    if (!opts.path.startsWith("/") || opts.path.startsWith("//") || opts.path.startsWith("/\\")) {
+      return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
+    }
+    const expectedOrigin = new URL(opts.expectedOrigin).origin;
     const method = opts.method ?? "GET";
     const bodyExpr = opts.body !== undefined ? JSON.stringify(opts.body) : "undefined";
     const headersObj =
@@ -1064,13 +1075,16 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         const r = await fetch(${JSON.stringify(opts.path)}, init);
         const html = await r.text();
         const finalUrl = r.url || location.href;
+        let sameOrigin = false;
+        try { sameOrigin = new URL(finalUrl).origin === ${JSON.stringify(expectedOrigin)}; } catch {}
         const head = html.slice(0, 1800);
         const redirectedToSso =
+          !sameOrigin ||
           /adfs\\/ls|microsoftonline|duosecurity|twbkwbis\\.p_idm_logout|wsignout1\\.0/i.test(finalUrl) ||
           /adfs\\/ls|microsoftonline|duosecurity|wsignout1\\.0|Session timeout occurred/i.test(head) ||
           /<meta[^>]*http-equiv\\s*=\\s*["']?refresh["']?[^>]*twbkwbis\\.p_idm_logout/i.test(head) ||
           /location(?:\\.href|\\.replace)?\\s*(?:=|\\()[^;\\n]*twbkwbis\\.p_idm_logout/i.test(head);
-        return { status: r.status, html, finalUrl, redirectedToSso };
+        return { status: r.status, html: sameOrigin ? html : "", finalUrl, redirectedToSso };
       } catch (e) {
         return { status: 0, html: "", finalUrl: "", redirectedToSso: false };
       }
@@ -1256,23 +1270,93 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     return first.res;
   };
 
+  const MAX_BINARY_BYTES = 20 * 1024 * 1024; // 20 MiB hard ceiling to protect Electron main RAM
+
   const fetchBinary = async (universityId: UniversityId, apiPath: string, signal?: AbortSignal) => {
     const uni = getUniversity(universityId);
     const bsSession = getPersistentSession(universityId);
-    const targetUrl = apiPath.startsWith("http") ? apiPath : `${uni.brightspaceOrigin}${apiPath}`;
-    try {
-      const res = await bsSession.fetch(targetUrl, {
-        method: "GET",
-        credentials: "include",
-        ...(signal ? { signal } : {}),
-      });
-      const contentType = res.headers.get("content-type") ?? "application/octet-stream";
-      const finalUrl = res.url || targetUrl;
-      const redirectedToSso = res.status === 401 || !finalUrl.startsWith(uni.brightspaceOrigin) || /\/d2l\/login/i.test(finalUrl);
-      if (redirectedToSso || res.status !== 200) {
-        return { status: res.status, bytes: Buffer.alloc(0), contentType, redirectedToSso };
+    const expectedOrigin = new URL(uni.brightspaceOrigin).origin;
+
+    const resolveSafeUrl = (candidate: string, base: string): string | null => {
+      if (!candidate || /^(?:\/\/|\/\\|\\)/.test(candidate)) return null;
+      try {
+        const resolved = new URL(candidate, base);
+        if (resolved.protocol !== "https:" || resolved.origin !== expectedOrigin) return null;
+        if (isSsoLogoutUrl(resolved.href) || /\/d2l\/login/i.test(resolved.pathname)) return null;
+        return resolved.href;
+      } catch {
+        return null;
       }
+    };
+
+    let currentUrl = resolveSafeUrl(apiPath, `${expectedOrigin}/`);
+    if (!currentUrl) {
+      return { status: 0, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: false };
+    }
+
+    try {
+      let res: Response | null = null;
+      for (let hop = 0; hop < 4; hop++) {
+        res = await bsSession.fetch(currentUrl, {
+          method: "GET",
+          credentials: "include",
+          redirect: "manual",
+          ...(signal ? { signal } : {}),
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get("location");
+          if (!location) {
+            return { status: res.status, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: true };
+          }
+          const nextUrl = resolveSafeUrl(location, currentUrl);
+          if (!nextUrl) {
+            // Cross-origin or login/logout redirect: never forward session cookies off-origin.
+            return { status: 401, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: true };
+          }
+          currentUrl = nextUrl;
+          continue;
+        }
+        break;
+      }
+
+      if (!res) {
+        return { status: 0, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: false };
+      }
+      const contentType = res.headers.get("content-type") ?? "application/octet-stream";
+      if (res.status === 401 || (res.status >= 300 && res.status < 400)) {
+        return { status: res.status, bytes: Buffer.alloc(0), contentType, redirectedToSso: true };
+      }
+      if (res.status !== 200) {
+        return { status: res.status, bytes: Buffer.alloc(0), contentType, redirectedToSso: false };
+      }
+      const declaredLen = Number(res.headers.get("content-length") ?? "");
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_BINARY_BYTES) {
+        return { status: 413, bytes: Buffer.alloc(0), contentType, redirectedToSso: false };
+      }
+
+      if (res.body) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > MAX_BINARY_BYTES) {
+              await reader.cancel().catch(() => undefined);
+              return { status: 413, bytes: Buffer.alloc(0), contentType, redirectedToSso: false };
+            }
+            chunks.push(value);
+          }
+        }
+        return { status: res.status, bytes: Buffer.concat(chunks, total), contentType, redirectedToSso: false };
+      }
+
       const ab = await res.arrayBuffer();
+      if (ab.byteLength > MAX_BINARY_BYTES) {
+        return { status: 413, bytes: Buffer.alloc(0), contentType, redirectedToSso: false };
+      }
       return { status: res.status, bytes: Buffer.from(ab), contentType, redirectedToSso: false };
     } catch {
       return { status: 0, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: false };
