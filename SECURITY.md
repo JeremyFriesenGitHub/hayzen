@@ -18,6 +18,7 @@ Hayzen is a local-first Electron desktop application running as the student's OS
 | Paired tablet / iPad companion (`/ipad` PWA or native client) | Loopback-only by default; binds LAN (`0.0.0.0`) only when explicitly opted in (`HAYZEN_ALLOW_LAN=1` or `lan-pairing.enabled`). Paired via desktop-minted 5-minute single-use QR grant (`POST /pair/grant` → `POST /pair/redeem`), authenticated with a device token stored only as SHA-256 hash (`paired-devices.json`, `0o600`, `timingSafeEqual`) | Scoped study-surface allowlist only: `server.hello`, read-only semester (`semester.get`, `semester.subscribe`), `materials.*`, `annotations.*`, `flashcards.*`, byte-range `GET /files/:sha256`, and Follow-Me `/cursors`. Blocked (`Unauthorized`) from AI keys/providers (`ai.*`), university cookies/sync (`university.*`, `brightspace.*`), grade/academic mutations (`change.*`), `settings.*`, `mcp.*`, and `data.*` (wipe/export). Revoking (`DELETE /devices/:id`) immediately closes open sockets (`4401`). |
 | AI model / provider output | Tool calls & streamed text | Can call declared tools in `HAYZEN_TOOLS`. Cannot mutate academic records directly; edits must go through `propose_change` into the student's Inbox. Citations `[S:id]` are server-verified against tool results from that turn. |
 | University portal HTML (Brightspace, Banner, uAchieve) | Fetched inside isolated partition `BrowserWindow` (session presence checked via main-process `hasSessionCookies` without opening a window) | Untrusted remote content. Parsed as data only; never injected as raw HTML into the Hayzen renderer or given Node/Electron IPC access (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`). Raw cookies are never returned to the renderer or LLM. |
+| GitHub Releases update feed (installed builds only) | `electron-updater` over HTTPS to `github.com/omaribrahim6/hayzen` releases, checked 15s after launch, hourly, and after wake | Offers a newer version only; never a downgrade. Nothing downloads or installs until the student clicks. The download must match the SHA-512 in the release's `latest*.yml` / `nightly*.yml`; Windows additionally verifies the publisher when the build is signed, and macOS installs in place only when the app is signed (unsigned macOS builds just link to the release page). Updater errors reach the renderer with URLs and credentials stripped. |
 | Demo data (`demo.db`) | Separate SQLite file | Strictly isolated from real student records (`hayzen.db`). Clearing demo data deletes `demo.db` without touching `hayzen.db`. |
 
 ## What constitutes a real vulnerability
@@ -29,7 +30,8 @@ Hayzen is a local-first Electron desktop application running as the student's OS
 5. **Renderer XSS or preload/IPC escape.** Untrusted Brightspace/Banner/AI content executing script in `app://hayzen` or reaching Node/Electron APIs outside `preload.ts`.
 6. **AI direct-mutation bypass.** An AI tool or prompt injection mutating courses, assessments, grades, or settings without explicit student approval in the Inbox.
 7. **Cross-origin cookie leakage or SSRF.** University portal fetches sending session cookies to arbitrary third-party hosts, or following unintended logout/external redirects.
-8. **OS-keychain bypass on desktop.** Storing API keys or OAuth tokens in plaintext when `safeStorage.isEncryptionAvailable()` is true.
+8. **Update-channel tampering.** An installed build downloading or running an update from anywhere other than the configured GitHub repository's releases, installing without the student's click, accepting a file whose hash doesn't match its manifest, or installing an older version over a newer one.
+9. **OS-keychain bypass on desktop.** Storing API keys or OAuth tokens in plaintext when `safeStorage.isEncryptionAvailable()` is true.
 
 ## Intended behavior (not vulnerabilities)
 
@@ -40,6 +42,7 @@ Hayzen is a local-first Electron desktop application running as the student's OS
 ## Where enforcement lives
 
 - **App protocol, CSP, window sandbox, external URL allowlist, & explicit LAN pairing opt-in (`HAYZEN_ALLOW_LAN=1` / `lan-pairing.enabled`):** [`apps/desktop/src/main.ts`](apps/desktop/src/main.ts)
+- **Auto-update policy (feed, no auto-download, no downgrade, error redaction) & release pipeline:** [`apps/desktop/src/updates/`](apps/desktop/src/updates/) & [`.github/workflows/release.yml`](.github/workflows/release.yml)
 - **OS secret encryption:** [`apps/desktop/src/safe-storage.ts`](apps/desktop/src/safe-storage.ts)
 - **Isolated university browser partition, permission deny-list, & zero-window `hasSessionCookies` check:** [`apps/desktop/src/browser-session.ts`](apps/desktop/src/browser-session.ts)
 - **Loopback WS token, paired-device RPC allowlist, & strict Origin validation:** [`apps/server/src/rpc/ws-server.ts`](apps/server/src/rpc/ws-server.ts)

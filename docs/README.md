@@ -13,7 +13,7 @@
 
 ## Operations & Maintenance (`docs/operations/`)
 - [00 · Development Runbook](operations/00_development.md) — Prerequisites, local dev commands, Windows `ELECTRON_RUN_AS_NODE` gotcha, and data directory locations.
-- [01 · Release & Maintenance](operations/01_release.md) — Atomic commit discipline, pre-release checklist, security triage, and third-party license hygiene.
+- [01 · Release & Maintenance](operations/01_release.md) — Cutting Stable and Nightly releases, installers and auto-updates, signing secrets, pre-release checklist, security triage.
 
 ## Governance
 - [CONTRIBUTING.md](../CONTRIBUTING.md) · [CONTRIBUTING-UNIVERSITIES.md](../CONTRIBUTING-UNIVERSITIES.md) · [SECURITY.md](../SECURITY.md) · [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) · [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)

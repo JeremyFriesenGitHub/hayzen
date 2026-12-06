@@ -15,7 +15,11 @@ Hayzen is a **100% free, open-source, local-first AI desktop workspace** for uni
 - **Ultra-low RAM & fast startup:** Built-in `node:sqlite` on a worker thread, zero Playwright bloat, lazy AI SDK loading, and `0 MB` idle university browser overhead.
 - **Local MCP server (opt-in):** Expose your read-only academic tools to Claude Desktop, Cursor, or any local MCP client.
 
-## Quick Start
+## Install
+
+Download the installer for Windows, macOS or Linux from [hayzen.ca](https://hayzen.ca) or the [latest release](https://github.com/omaribrahim6/hayzen/releases/latest). Hayzen updates itself from GitHub Releases: when a new version is out, an **Update available** pill appears at the bottom of the sidebar.
+
+## Build from source
 
 ```bash
 pnpm install

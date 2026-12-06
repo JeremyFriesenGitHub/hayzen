@@ -2,6 +2,16 @@
 
 Hayzen is a 100% free, open-source, local-first AI desktop workspace for university students. All of your courses, grades, course materials, flashcards, timetable, exam schedule, transcript, and chats stay on your own computer.
 
+## Install & Update
+
+Download Hayzen from [hayzen.ca](https://hayzen.ca) or the [latest GitHub release](https://github.com/omaribrahim6/hayzen/releases/latest):
+
+- **Windows:** run `Hayzen-<version>-win-x64.exe`. It installs for your account only (no admin prompt) and adds Hayzen to the Start menu. If SmartScreen warns about an unrecognized app, choose **More info → Run anyway**.
+- **macOS:** open the `.dmg` for your Mac (**Apple silicon** or **Intel**) and drag Hayzen into Applications. If macOS says it can't verify the developer, right-click Hayzen → **Open** the first time.
+- **Linux:** install the `.deb` with `sudo apt install ./<file>.deb`, or make the `.AppImage` executable (`chmod +x`) and run it. Both update themselves.
+
+Hayzen checks for updates in the background. When one is out, an **Update available** pill appears at the bottom of the sidebar: click it to download, then **Restart to update**. Nothing downloads or installs without your click, and your data stays where it is. **Settings → Updates** shows your version, lets you check by hand, and switches between **Stable** releases and **Nightly** builds of the newest changes.
+
 ## 1. Connect Your University (1-Click Sign in & Sync)
 
 The first time you open Hayzen, a one-page setup asks for two things: your university, and (optionally) an AI. It finds Claude Code, Codex and Antigravity already installed on your computer, so using one is a single click. You can skip setup with **Explore sample data first** and come back any time from **Settings → University → Open setup**. Quitting halfway is fine: setup picks up where you left off.

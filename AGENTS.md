@@ -34,7 +34,8 @@ Before calling a cross-cutting change done, walk this list:
 ## Verifying changes
 
 - Run `pnpm typecheck` and `pnpm test` across affected packages (or the full workspace before pushing).
-- When editing `apps/server`, `apps/desktop`, or `packages/*`, run `pnpm --filter @hayzen/desktop build` so `apps/desktop/dist-electron/{main,preload,sqlite-worker,ai-service}.cjs` stays in sync.
+- When editing `apps/server`, `apps/desktop`, or `packages/*`, run `pnpm --filter @hayzen/desktop build` so `apps/desktop/dist-electron/{main,preload,sqlite-worker,ai-service,updater}.cjs` stays in sync.
+- When touching packaging or startup, `pnpm dist` builds an installer for your OS into `apps/desktop/release/`; smoke-test it with `HAYZEN_USER_DATA_DIR=<temp dir> HAYZEN_BENCHMARK_EXIT=1` so it never opens real student data.
 - Check startup/memory budgets with `node scripts/profile-memory.mjs` when touching startup paths or SQLite pragmas.
 
 ## Documentation philosophy
@@ -49,6 +50,6 @@ Before calling a cross-cutting change done, walk this list:
 - `packages/contracts` — `@hayzen/contracts`: Zod v4 schemas, branded IDs, single RPC method catalog, zero-Zod `@hayzen/contracts/protocol`.
 - `packages/core` — `@hayzen/core`: Pure deterministic engines (grades, CGPA simulator, free-slot finder, pluggable university manifests, Banner/Carleton/uAchieve HTML parsers, Brightspace title cleaning, Today ranking, DST-safe `DueAt` math, citation anchoring).
 - `apps/server` — `@hayzen/server`: Local-first SQLite worker store, migrations, `Change`/`Receipt` transactional undo, Brightspace + Banner + uAchieve single-SSO orchestrator, AI providers (ChatGPT OAuth, local CLIs, Ollama, API keys) & verified citation loop, shared 13-tool registry, local MCP server, loopback WebSocket RPC.
-- `apps/desktop` — `@hayzen/desktop`: Electron shell (`app://hayzen` protocol + CSP, hardened persistent single-SSO `BrowserSession`, `ElectronSafeStorage`, low-RAM host).
+- `apps/desktop` — `@hayzen/desktop`: Electron shell (`app://hayzen` protocol + CSP, hardened persistent single-SSO `BrowserSession`, `ElectronSafeStorage`, low-RAM host). Installers come from `scripts/package.mjs` (electron-builder over a staged, node_modules-free app); `src/updates/` runs t3code-style auto-updates from GitHub Releases, with `electron-updater` in its own lazy `updater.cjs` chunk. Releases are cut by `.github/workflows/release.yml` (see `docs/operations/01_release.md`).
 - `apps/web` — `@hayzen/web`: React 19 + Tailwind CSS v4 + `@base-ui/react` + TanStack Router AI-first desktop workspace UI.
 - `apps/site` — `@hayzen/site`: the hayzen.ca landing page (static Vite + React + Tailwind v4, shadcn layout under `src/components/ui`). Download buttons read the latest GitHub release at runtime and fall back to build-from-source until installers are published; feedback opens a pre-filled GitHub issue. No backend. Production is a static nginx container behind the VPS's shared nginx-proxy; deploy with `apps/site/deploy/deploy.sh`.
