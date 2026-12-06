@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   createServer as createHttpServer,
@@ -8,6 +9,7 @@ import {
 } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  AiProviderIdSchema,
   ConnectionProviderSchema,
   HayzenRpcError,
   PROTOCOL_VERSION,
@@ -256,7 +258,12 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           return { devices: pairing.listDevices() };
         case "DELETE /devices/:id": {
           requireDesktop();
-          const deviceId = decodeURIComponent(path.slice("/devices/".length));
+          let deviceId: string;
+          try {
+            deviceId = decodeURIComponent(path.slice("/devices/".length));
+          } catch {
+            throw new HayzenRpcError("Invalid", "Malformed device id.");
+          }
           const revoked = pairing.revokeDevice(deviceId);
           if (!revoked) throw new HayzenRpcError("NotFound", `Device ${deviceId} not found.`);
           for (const ws of deviceSockets.get(deviceId) ?? []) ws.close(4401, "Device revoked");
@@ -303,15 +310,34 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
   let boundPort = 0;
 
   const httpServer: Server = createHttpServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Malformed request URL" }));
+      return;
+    }
     if (handlePairingRoutes(req, res, url)) return;
     if ((url.pathname === "/ipad" || url.pathname === "/ipad/") && req.method === "GET") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "referrer-policy": "no-referrer",
+        "content-security-policy":
+          "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'self';",
+      });
       res.end(IPAD_PWA_HTML);
       return;
     }
     if (url.pathname === "/ipad/manifest.json" && req.method === "GET") {
-      res.writeHead(200, { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "no-store" });
+      res.writeHead(200, {
+        "content-type": "application/manifest+json; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
       res.end(IPAD_MANIFEST_JSON);
       return;
     }
@@ -321,6 +347,12 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       return;
     }
     if (url.pathname === "/mcp") {
+      const origin = req.headers.origin;
+      if (origin && !isTrustedBrowserOrigin(origin, req)) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Forbidden origin" }));
+        return;
+      }
       void handleMcpHttpRequest(req, res, {
         store: deps.store,
         getToken: getOrCreateMcpToken,
@@ -333,6 +365,12 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       return;
     }
     if (url.pathname.startsWith("/files/") && (req.method === "GET" || req.method === "HEAD")) {
+      const origin = req.headers.origin;
+      if (origin && !isTrustedBrowserOrigin(origin, req)) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Forbidden origin" }));
+        return;
+      }
       if (!authenticate(presentedTokenOf(req, url))) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "Unauthorized" }));
@@ -345,10 +383,14 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         res.end();
         return;
       }
-      const origin = req.headers.origin;
       const corsOrigin = origin && isTrustedBrowserOrigin(origin, req) ? origin : undefined;
       void deps.store.getMaterialBySha256(sha256).then((mat) => {
-        serveBlobHttpRange(req, res, blobPath, mat?.mimeType ?? "application/octet-stream", corsOrigin);
+        if (!mat) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        serveBlobHttpRange(req, res, blobPath, mat.mimeType, corsOrigin);
       }).catch(() => {
         if (!res.headersSent) { res.writeHead(500); res.end(); }
       });
@@ -367,7 +409,14 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
   };
 
   httpServer.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     if (url.pathname !== "/rpc") {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
@@ -477,6 +526,11 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       if (principal.kind === "device" && (methodName === "annotations.upsert" || methodName === "annotations.delete")) {
         // Attribute every annotation op to the verified device, never a client-claimed id.
         input.deviceId = principal.device.deviceId;
+        if (methodName === "annotations.upsert") {
+          // Paired devices can only author student annotations, never spoof the AI layer.
+          input.layer = "student";
+          if (input.kind === "ai_note") input.kind = "note";
+        }
       }
       // Reuse `brightspace.connect` for per-platform sign-in without changing RPC_METHODS contracts:
       // if the caller supplies `platform: "brightspace" | "banner_sis" | "uachieve_audit"`, validate and forward it.
@@ -508,6 +562,13 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
       // ── Streaming Methods ──────────────────────────────────────────────────
       if (def.kind === "stream") {
+        // Cancel any prior stream sharing this frame.id to prevent leaked subscriptions.
+        const priorCancel = activeStreams.get(frame.id);
+        if (priorCancel) {
+          activeStreams.delete(frame.id);
+          priorCancel();
+        }
+
         if (methodName === "semester.subscribe") {
           const unsub = deps.store.subscribe((event) => {
             sendFrame(ws, { type: "event", id: frame.id, event });
@@ -535,16 +596,24 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         if (methodName === "annotations.subscribe") {
           const matFilter = input.materialId as string | undefined;
           const sinceSeq = typeof input.sinceSeq === "number" ? input.sinceSeq : undefined;
+          let cancelled = false;
           const unsub = deps.store.subscribeAnnotations((op) => {
+            if (cancelled) return;
             if (matFilter && op.materialId !== matFilter) return;
             sendFrame(ws, { type: "event", id: frame.id, event: op });
           });
-          activeStreams.set(frame.id, unsub);
+          activeStreams.set(frame.id, () => {
+            cancelled = true;
+            unsub();
+            sendFrame(ws, { type: "stream-end", id: frame.id });
+          });
           sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { subscribed: true } });
           if (sinceSeq !== undefined) {
             const catchup = await deps.store.listAnnotationOps(sinceSeq, matFilter as never);
-            for (const op of catchup) {
-              sendFrame(ws, { type: "event", id: frame.id, event: op });
+            if (!cancelled) {
+              for (const op of catchup) {
+                sendFrame(ws, { type: "event", id: frame.id, event: op });
+              }
             }
           }
           return;
@@ -585,6 +654,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           deps,
           boundPort,
           getOrCreateMcpToken,
+          pairing,
+          deviceSockets,
         });
         sendFrame(ws, { type: "response", id: frame.id, ok: true, result });
       } catch (err) {
@@ -638,6 +709,8 @@ async function dispatchUnary(
     readonly deps: RpcServerDeps;
     readonly boundPort: number;
     readonly getOrCreateMcpToken: () => Promise<string>;
+    readonly pairing: PairingService;
+    readonly deviceSockets: Map<string, Set<WebSocket>>;
   },
 ): Promise<unknown> {
   const { store, secrets, brightspace, bridge, ai, version } = ctx.deps;
@@ -751,9 +824,25 @@ async function dispatchUnary(
         semester: await store.getSemester(),
         settings: await store.getSettings(),
       };
-    case "data.wipeAll":
+    case "data.wipeAll": {
       await store.wipeAll();
+      // Revoke all paired devices and close their sockets.
+      for (const dev of ctx.pairing.listDevices()) {
+        ctx.pairing.revokeDevice(dev.deviceId);
+        for (const sock of ctx.deviceSockets.get(dev.deviceId) ?? []) {
+          sock.close(4401, "Data wiped");
+        }
+        ctx.deviceSockets.delete(dev.deviceId);
+      }
+      // Clear stored secrets (API keys, ChatGPT OAuth, MCP token) without eagerly loading the AI SDK chunk.
+      await Promise.all([
+        secrets.delete(MCP_TOKEN_KEY).catch(() => undefined),
+        secrets.delete("ai:chatgpt_oauth").catch(() => undefined),
+        secrets.delete("ai:chatgpt_registration").catch(() => undefined),
+        ...AiProviderIdSchema.options.map((pid) => secrets.delete(`ai:key:${pid}`).catch(() => undefined)),
+      ]);
       return { wiped: true };
+    }
 
     case "mcp.status": {
       const settings = await store.getSettings();
@@ -814,8 +903,24 @@ async function dispatchUnary(
       return store.readMaterialPages(input.materialId as never, input.startPage as number | undefined, input.endPage as number | undefined);
     case "materials.search":
       return store.searchMaterials(input as never);
-    case "materials.delete":
-      return { deleted: await store.deleteMaterial(input.id as never) };
+    case "materials.delete": {
+      const existing = await store.getMaterial(input.id as never);
+      const deleted = await store.deleteMaterial(input.id as never);
+      if (deleted && existing?.sha256 && ctx.deps.dataDir) {
+        const stillReferenced = await store.getMaterialBySha256(existing.sha256);
+        if (!stillReferenced) {
+          const blobPath = resolveBlobPath(ctx.deps.dataDir, existing.sha256);
+          if (blobPath) {
+            try {
+              rmSync(blobPath, { force: true });
+            } catch {
+              // Non-fatal
+            }
+          }
+        }
+      }
+      return { deleted };
+    }
 
     case "annotations.list":
       return store.listAnnotations(input as never);

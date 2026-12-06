@@ -8,6 +8,56 @@ interface WorkerRequest {
   readonly args: unknown[];
 }
 
+const ALLOWED_ENGINE_OPS = new Set([
+  "getOrigin",
+  "getSemester",
+  "updateCourse",
+  "createAssessment",
+  "updateAssessment",
+  "createTask",
+  "toggleTask",
+  "deleteTask",
+  "getSource",
+  "upsertSources",
+  "proposeChange",
+  "approveChange",
+  "dismissChange",
+  "undoChange",
+  "getConnection",
+  "saveConnection",
+  "applyBrightspaceSync",
+  "applySisSync",
+  "applyAuditSync",
+  "loadDemo",
+  "clearDemo",
+  "getSettings",
+  "updateSettings",
+  "wipeAll",
+  "getProviderMeta",
+  "saveProviderMeta",
+  "listProviderMeta",
+  "listThreads",
+  "getThread",
+  "createThread",
+  "deleteThread",
+  "appendMessage",
+  "listMaterials",
+  "getMaterial",
+  "getMaterialBySha256",
+  "upsertMaterial",
+  "deleteMaterial",
+  "readMaterialPages",
+  "searchMaterials",
+  "listAnnotations",
+  "upsertAnnotation",
+  "deleteAnnotation",
+  "listAnnotationOps",
+  "listFlashcards",
+  "createFlashcards",
+  "reviewFlashcard",
+  "deleteFlashcard",
+]);
+
 const dataDir = (workerData as { dataDir: string }).dataDir;
 const engine = new SqliteEngine(dataDir);
 
@@ -16,7 +66,11 @@ parentPort?.on("message", (msg: WorkerRequest) => {
     if (msg.op === "close") {
       engine.close();
       parentPort?.postMessage({ id: msg.id, ok: true, result: null });
-      process.exit(0);
+      parentPort?.close();
+      return;
+    }
+    if (!ALLOWED_ENGINE_OPS.has(msg.op)) {
+      throw new HayzenRpcError("Internal", `Unknown SQLite worker op: ${msg.op}`);
     }
     const fn = (engine as unknown as Record<string, (...a: unknown[]) => unknown>)[msg.op];
     if (typeof fn !== "function") {

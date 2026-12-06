@@ -5,6 +5,7 @@ import {
   type Connection,
   type ConnectionProvider,
   type Course,
+  type CourseMaterial,
   type Source,
   type SyncProgressEvent,
   type UniversityId,
@@ -52,6 +53,8 @@ export interface BrightspaceService {
   readonly disconnect: () => Promise<Connection>;
   readonly subscribeProgress: (listener: (event: SyncProgressEvent) => void) => () => void;
   readonly emitProgress: (event: SyncProgressEvent) => void;
+  /** Serializes multi-platform sync/connect operations and suppresses cookie reconciliation while active. */
+  readonly runExclusiveOperation?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 export function createBrightspaceService(deps: {
@@ -118,7 +121,19 @@ export function createBrightspaceService(deps: {
 
     emitProgress: emit,
 
+    async runExclusiveOperation<T>(fn: () => Promise<T>): Promise<T> {
+      return lock.run("university-sync", async () => {
+        activeOperations += 1;
+        try {
+          return await fn();
+        } finally {
+          activeOperations = Math.max(0, activeOperations - 1);
+        }
+      });
+    },
+
     async connect(requestedUniversity, requestedPlatform) {
+      return lock.run("university-sync", async () => {
       if (!deps.bridge) {
         throw new HayzenRpcError(
           "Unavailable",
@@ -303,6 +318,7 @@ export function createBrightspaceService(deps: {
           }
         }
       }
+      });
     },
 
     async syncNow(requestedUniversity, signal) {
@@ -398,22 +414,28 @@ export function createBrightspaceService(deps: {
           }
 
           const existingSemester = await deps.store.getSemester();
+          const isRealDb = existingSemester.origin === "real";
           const syncNowDate = new Date();
-          const registeredCourseCodes = extractRegisteredCourseCodes({
-            meetings: existingSemester.meetings,
-            exams: existingSemester.exams,
-            now: syncNowDate,
-            tz: settings.timezone,
-          });
+          const registeredCourseCodes = isRealDb
+            ? extractRegisteredCourseCodes({
+                meetings: existingSemester.meetings,
+                exams: existingSemester.exams,
+                now: syncNowDate,
+                tz: settings.timezone,
+              })
+            : new Set<string>();
           const courseGroups = selectCurrentTermCourseGroups(allEnrollments, {
             now: syncNowDate,
             timezone: settings.timezone,
             registeredCourseCodes,
           });
           const courses: Course[] = courseGroups.map((g, idx) => enrollmentToCourse(g.primary, idx, universityId));
-          const existingById = new Map(existingSemester.assessments.map((a) => [a.id, a]));
+          const existingById = isRealDb
+            ? new Map(existingSemester.assessments.map((a) => [a.id, a]))
+            : new Map<string, Assessment>();
           const allAssessments: Assessment[] = [];
           const allSources: Source[] = [];
+          const allMaterials: CourseMaterial[] = [];
           const proposedChanges: ProposeChangeInput[] = [];
           const observedAt = new Date().toISOString();
 
@@ -431,18 +453,14 @@ export function createBrightspaceService(deps: {
               await mapWithConcurrency(coursePaths, 2, (path) => getD2l(path, true));
             if (contentTocRaw) {
               const tocMaterials = parseBrightspaceContentToc(contentTocRaw, targetCourse.id, shellOrgId, observedAt);
-              for (const mat of tocMaterials) {
-                const prevMat = await deps.store.getMaterial(mat.id);
-                if (!prevMat) {
-                  await deps.store.upsertMaterial(mat);
-                } else if (prevMat.downloadState === "metadata") {
-                  await deps.store.upsertMaterial({ ...mat, createdAt: prevMat.createdAt });
-                }
-              }
+              allMaterials.push(...tocMaterials);
             }
             const gradebook = parseBrightspaceGradebook(gradeSetup, gradeCats);
+            // Pass a cloned course scoped to shellOrgId so companion lab/tutorial shells
+            // never collide with parent source IDs or mutate the parent course's grading rules.
+            const shellCourse: Course = { ...targetCourse, brightspaceOrgId: shellOrgId };
             return parseCourseBrightspacePayload({
-              course: targetCourse,
+              course: shellCourse,
               universityId,
               timezone: settings.timezone,
               observedAt,
@@ -467,6 +485,9 @@ export function createBrightspaceService(deps: {
             });
 
             const parsed = await fetchShellPayload(course, orgId);
+            if (parsed.grading) {
+              courses[i] = { ...course, grading: parsed.grading };
+            }
             allSources.push(...parsed.sources);
             const courseAssessments: Assessment[] = [...parsed.assessments];
             const primaryTitles = new Set(courseAssessments.map((a) => a.title.trim().toLowerCase()));
@@ -547,6 +568,7 @@ export function createBrightspaceService(deps: {
             courses,
             assessments: allAssessments,
             sources: allSources,
+            materials: allMaterials,
             proposedChanges,
             syncedAt: observedAt,
           });
@@ -611,26 +633,28 @@ export function createBrightspaceService(deps: {
     },
 
     async disconnect() {
-      const prev = await deps.store.getConnection();
-      const sem = await deps.store.getSemester();
-      if (deps.bridge) {
-        await deps.bridge.clearSession(prev.universityId);
-      }
-      for (const conn of sem.connections) {
-        if (conn.provider !== "brightspace") {
-          await deps.store.saveConnection({
-            provider: conn.provider,
-            universityId: prev.universityId,
-            state: "disconnected",
-            courseCount: 0,
-          });
+      return lock.run("university-sync", async () => {
+        const prev = await deps.store.getConnection();
+        const sem = await deps.store.getSemester();
+        if (deps.bridge) {
+          await deps.bridge.clearSession(prev.universityId);
         }
-      }
-      return deps.store.saveConnection({
-        provider: "brightspace",
-        universityId: prev.universityId,
-        state: "disconnected",
-        courseCount: 0,
+        for (const conn of sem.connections) {
+          if (conn.provider !== "brightspace") {
+            await deps.store.saveConnection({
+              provider: conn.provider,
+              universityId: prev.universityId,
+              state: "disconnected",
+              courseCount: 0,
+            });
+          }
+        }
+        return deps.store.saveConnection({
+          provider: "brightspace",
+          universityId: prev.universityId,
+          state: "disconnected",
+          courseCount: 0,
+        });
       });
     },
   };

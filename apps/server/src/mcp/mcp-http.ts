@@ -58,7 +58,11 @@ export async function handleMcpHttpRequest(
 
   let body: { id?: unknown; method?: string; params?: Record<string, unknown> };
   try {
-    body = (await readJsonBody(req)) as typeof body;
+    const parsed = await readJsonBody(req);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Invalid JSON-RPC payload");
+    }
+    body = parsed as typeof body;
   } catch {
     res.writeHead(400, { "content-type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }));
@@ -110,14 +114,25 @@ export async function handleMcpHttpRequest(
         error: { code: -32602, message: "Invalid tool arguments", data: parsed.error.issues },
       });
     }
-    const result = await tool.execute(parsed.data as never, deps.store);
-    return reply({
-      jsonrpc: "2.0",
-      id,
-      result: {
-        content: [{ type: "text", text: JSON.stringify(result.data, null, 2) }],
-      },
-    });
+    try {
+      const result = await tool.execute(parsed.data as never, deps.store);
+      return reply({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(result.data, null, 2) }],
+        },
+      });
+    } catch (err) {
+      return reply({
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32603,
+          message: err instanceof Error ? err.message : "Tool execution failed",
+        },
+      });
+    }
   }
 
   return reply({

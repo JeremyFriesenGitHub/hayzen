@@ -4,21 +4,27 @@ import { createServer } from "./server.js";
 
 const dataDir = process.env.HAYZEN_DATA_DIR ?? join(homedir(), ".hayzen-dev");
 const port = process.env.HAYZEN_PORT ? Number(process.env.HAYZEN_PORT) : 3793;
-const token = process.env.HAYZEN_TOKEN ?? "hayzen-dev-token";
+const token = process.env.HAYZEN_TOKEN || undefined;
 
 const server = await createServer({
   dataDir,
   port,
-  token,
+  ...(token ? { token } : {}),
 });
 
 console.log(`Hayzen server listening on ${server.wsUrl}`);
 console.log(`Dev token: ${server.token}`);
 console.log(`Data dir: ${dataDir}`);
 
+let shuttingDown = false;
 const shutdown = async () => {
-  await server.close();
-  process.exit(0);
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try {
+    await server.close();
+  } finally {
+    process.exit(0);
+  }
 };
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());

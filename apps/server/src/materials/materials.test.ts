@@ -647,7 +647,7 @@ describe("GET /files/:sha256 byte-range streaming", () => {
       const full = await fetch(url, { headers: auth });
       expect(full.status).toBe(200);
       expect(full.headers.get("accept-ranges")).toBe("bytes");
-      expect(full.headers.get("content-type")).toBe("text/plain");
+      expect(full.headers.get("content-type")).toBe("text/plain; charset=utf-8");
       expect(await full.text()).toBe(body);
 
       const partial = await fetch(url, { headers: { ...auth, range: "bytes=10-15" } });

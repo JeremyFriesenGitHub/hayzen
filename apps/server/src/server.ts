@@ -45,13 +45,18 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     // Truly lazy proxy: ai-service.cjs + Vercel AI SDK stay completely unloaded until first AI call!
     let loaded: Promise<AiService> | null = null;
     const load = () => {
-      loaded ??= import("./ai/index.js").then(({ createAiService }) =>
-        createAiService({
-          store,
-          secrets,
-          ...(options.openExternal ? { openExternal: options.openExternal } : {}),
-        }),
-      );
+      loaded ??= import("./ai/index.js")
+        .then(({ createAiService }) =>
+          createAiService({
+            store,
+            secrets,
+            ...(options.openExternal ? { openExternal: options.openExternal } : {}),
+          }),
+        )
+        .catch((err) => {
+          loaded = null;
+          throw err;
+        });
       return loaded;
     };
     let resolved: AiService | null = null;
@@ -72,6 +77,7 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
         yield* svc.streamChat(input, signal);
       },
       cancelChat: (threadId) => resolved?.cancelChat(threadId) ?? false,
+      close: () => resolved?.close?.(),
     };
   }
 
@@ -93,6 +99,7 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     ...rpc,
     store,
     async close() {
+      ai.close?.();
       await rpc.close();
       await store.close();
     },

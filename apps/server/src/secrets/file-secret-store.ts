@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SecretStore } from "../interfaces.js";
 
@@ -10,30 +11,43 @@ export function createDevFileSecretStore(dataDir: string): SecretStore {
   const filePath = join(dataDir, "dev-secrets.UNENCRYPTED.json");
 
   const readAll = (): Record<string, string> => {
-    if (!existsSync(filePath)) return {};
+    const out: Record<string, string> = Object.create(null) as Record<string, string>;
+    if (!existsSync(filePath)) return out;
     try {
-      return JSON.parse(readFileSync(filePath, "utf8")) as Record<string, string>;
+      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v === "string") out[k] = v;
+        }
+      }
+      return out;
     } catch {
-      return {};
+      return out;
     }
   };
 
   const writeAll = (data: Record<string, string>): void => {
-    mkdirSync(dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    renameSync(tmp, filePath);
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     try {
-      chmodSync(filePath, 0o600);
-    } catch {
-      // Windows ignores POSIX chmod
+      writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+      try {
+        chmodSync(tmp, 0o600);
+      } catch {
+        // Windows ignores POSIX chmod
+      }
+      renameSync(tmp, filePath);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
     }
   };
 
   return {
     isEncrypted: false,
     async get(key) {
-      return readAll()[key] ?? null;
+      const data = readAll();
+      return Object.hasOwn(data, key) ? data[key]! : null;
     },
     async set(key, value) {
       const data = readAll();
@@ -42,7 +56,7 @@ export function createDevFileSecretStore(dataDir: string): SecretStore {
     },
     async delete(key) {
       const data = readAll();
-      if (key in data) {
+      if (Object.hasOwn(data, key)) {
         delete data[key];
         writeAll(data);
       }

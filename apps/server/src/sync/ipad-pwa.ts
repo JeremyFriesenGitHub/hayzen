@@ -480,15 +480,20 @@ export const IPAD_PWA_HTML = `<!doctype html>
     flashcards = await rpc("flashcards.list", { dueOnly: false });
   }
 
+  let annReqSeq = 0;
   async function refreshAnnotations() {
     if (!activeMat) return;
+    const matId = activeMat.id;
+    const seq = ++annReqSeq;
     let server = [];
     try {
-      server = await rpc("annotations.list", { materialId: activeMat.id });
+      server = await rpc("annotations.list", { materialId: matId });
     } catch (e) {
+      if (seq !== annReqSeq || !activeMat || activeMat.id !== matId) return;
       server = annotations.filter((a) => !a.pending);
     }
-    annotations = server.concat(pendingFor(activeMat.id));
+    if (seq !== annReqSeq || !activeMat || activeMat.id !== matId) return;
+    annotations = server.concat(pendingFor(matId));
     renderInk();
     renderMargin();
   }
@@ -828,7 +833,9 @@ export const IPAD_PWA_HTML = `<!doctype html>
   setInterval(() => { if (isOnline() && !document.hidden) broadcastCursor(); }, CURSOR_HEARTBEAT_MS);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) broadcastCursor(); });
 
+  let openMatSeq = 0;
   async function openMaterial(m, page) {
+    const seq = ++openMatSeq;
     const switchedMat = !activeMat || activeMat.id !== m.id;
     activeMat = m;
     currentPage = Math.max(1, m.pageCount ? Math.min(page, m.pageCount) : page);
@@ -843,18 +850,23 @@ export const IPAD_PWA_HTML = `<!doctype html>
       box.innerHTML = "";
       const iframe = document.createElement("iframe");
       iframe.className = "pdf-frame";
-      iframe.src = "/files/" + m.sha256 + "?token=" + encodeURIComponent(token) + "#page=" + currentPage;
+      iframe.referrerPolicy = "no-referrer";
+      iframe.src = "/files/" + encodeURIComponent(m.sha256) + "?token=" + encodeURIComponent(token) + "#page=" + currentPage;
       box.appendChild(iframe);
     } else {
       try {
         const pages = await rpc("materials.readPages", { materialId: m.id, startPage: currentPage, endPage: currentPage });
+        if (seq !== openMatSeq) return;
         box.textContent = (pages[0] && pages[0].textContent) || "(No extracted text for this page yet)";
       } catch (e) {
+        if (seq !== openMatSeq) return;
         box.textContent = "(Offline — page text loads when Desktop is reachable. Your ink still saves.)";
       }
     }
 
+    if (seq !== openMatSeq) return;
     await refreshAnnotations();
+    if (seq !== openMatSeq) return;
     resizeCanvas();
   }
 
@@ -1272,17 +1284,23 @@ export const IPAD_PWA_HTML = `<!doctype html>
       b.onclick = () => { flipped = true; renderCards(); };
       btns.appendChild(b);
     } else {
+      let reviewing = false;
       for (const [r, lbl] of [[1, "Again"], [2, "Hard"], [3, "Good"], [4, "Easy"]]) {
         const b = document.createElement("button");
         b.className = r === 3 ? "pill active" : "pill";
         b.textContent = lbl;
         b.onclick = async () => {
+          if (reviewing) return;
+          reviewing = true;
+          btns.querySelectorAll("button").forEach((el) => { el.disabled = true; });
           try {
             await rpc("flashcards.review", { id: card.id, rating: r });
             flipped = false; cardIdx++;
             flashcards = await rpc("flashcards.list", { dueOnly: false });
             renderCards();
           } catch (e) {
+            reviewing = false;
+            btns.querySelectorAll("button").forEach((el) => { el.disabled = false; });
             toast("Reconnect to Desktop to save reviews.");
           }
         };
@@ -1394,12 +1412,20 @@ export const IPAD_PWA_HTML = `<!doctype html>
     $("workView").style.display = "none";
     $("toolbar").style.display = "none";
     $("lassoPanel").hidden = true;
+    $("btnDrawer").style.display = "none";
+    $("btnModeDocs").style.display = "none";
+    $("btnModeCards").style.display = "none";
+    $("btnMargin").style.display = "none";
     if (msg) $("pairErr").textContent = msg;
   }
   function showWork() {
     $("pairView").style.display = "none";
     $("workView").style.display = "flex";
     $("toolbar").style.display = "flex";
+    $("btnDrawer").style.display = "";
+    $("btnModeDocs").style.display = "";
+    $("btnModeCards").style.display = "";
+    $("btnMargin").style.display = "";
     renderSync();
   }
 

@@ -1,16 +1,42 @@
-import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import { pipeline } from "node:stream";
 import { crc32, inflateRawSync, inflateSync } from "node:zlib";
 import { extractTextFromPdfStream, segmentTextDocument, type ExtractedPageDraft } from "@hayzen/core";
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const PDF_MAX_STREAM_BYTES = 4 * 1024 * 1024;
+const PDF_MAX_TOTAL_INFLATE_BYTES = 24 * 1024 * 1024;
+const PDF_MAX_SCANNED_STREAMS = 600;
+
+/** Only safe non-scripting MIME types may be rendered inline on the server's own origin. */
+const SAFE_INLINE_MIMES = new Set([
+  "application/pdf",
+  "text/plain",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+function normalizeContentTypeForServing(rawMime: string): { contentType: string; inline: boolean } {
+  const base = rawMime.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (SAFE_INLINE_MIMES.has(base)) {
+    return { contentType: base === "text/plain" ? "text/plain; charset=utf-8" : base, inline: true };
+  }
+  return { contentType: "application/octet-stream", inline: false };
+}
 
 export function resolveBlobPath(dataDir: string, sha256: string): string | null {
   if (!SHA256_RE.test(sha256)) return null;
   const full = join(dataDir, "blobs", sha256.slice(0, 2), sha256);
-  return existsSync(full) ? full : null;
+  try {
+    return lstatSync(full).isFile() ? full : null;
+  } catch {
+    return null;
+  }
 }
 
 export function writeBlob(dataDir: string, bytes: Buffer): { sha256: string; byteSize: number; path: string } {
@@ -19,7 +45,14 @@ export function writeBlob(dataDir: string, bytes: Buffer): { sha256: string; byt
   mkdirSync(dir, { recursive: true });
   const filePath = join(dir, sha256);
   if (!existsSync(filePath)) {
-    writeFileSync(filePath, bytes);
+    const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      writeFileSync(tmp, bytes, { mode: 0o600 });
+      renameSync(tmp, filePath);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
+    }
   }
   return { sha256, byteSize: bytes.byteLength, path: filePath };
 }
@@ -38,10 +71,13 @@ function extractPdfPages(bytes: Buffer): { pageCount: number; pages: ExtractedPa
   const streamTexts: string[] = [];
   let cursor = 0;
   const maxStreams = 240;
+  let scannedStreams = 0;
+  let inflateBudget = PDF_MAX_TOTAL_INFLATE_BYTES;
 
-  while (streamTexts.length < maxStreams) {
+  while (streamTexts.length < maxStreams && scannedStreams < PDF_MAX_SCANNED_STREAMS) {
     const startIdx = latin1.indexOf("stream", cursor);
     if (startIdx === -1) break;
+    scannedStreams += 1;
     let bodyStart = startIdx + 6;
     if (latin1[bodyStart] === "\r" && latin1[bodyStart + 1] === "\n") bodyStart += 2;
     else if (latin1[bodyStart] === "\n" || latin1[bodyStart] === "\r") bodyStart += 1;
@@ -58,16 +94,22 @@ function extractPdfPages(bytes: Buffer): { pageCount: number; pages: ExtractedPa
     const rawSlice = bytes.subarray(bodyStart, endIdx);
     let decodedText = "";
     if (isFlate) {
+      if (inflateBudget <= 0) break;
+      const cap = Math.min(PDF_MAX_STREAM_BYTES, inflateBudget);
+      let inflated: Buffer;
       try {
-        decodedText = inflateSync(rawSlice).toString("latin1");
+        inflated = inflateSync(rawSlice, { maxOutputLength: cap });
       } catch {
         try {
-          decodedText = inflateRawSync(rawSlice).toString("latin1");
+          inflated = inflateRawSync(rawSlice, { maxOutputLength: cap });
         } catch {
           continue;
         }
       }
+      inflateBudget -= inflated.byteLength;
+      decodedText = inflated.toString("latin1");
     } else {
+      if (rawSlice.byteLength > PDF_MAX_STREAM_BYTES) continue;
       decodedText = rawSlice.toString("latin1");
     }
 
@@ -213,8 +255,9 @@ function openZip(bytes: Buffer): ZipReader | null {
       } else {
         return null;
       }
-      if (out.length !== e.uncompressedSize || crc32(out) >>> 0 !== e.crc >>> 0) return null;
+      // Deduct budget before verifying CRC/length so forged entries cannot spin unlimited inflation work.
       budget -= out.length;
+      if (out.length !== e.uncompressedSize || crc32(out) >>> 0 !== e.crc >>> 0) return null;
       return out.toString("utf8");
     },
   };
@@ -445,10 +488,23 @@ export function serveBlobHttpRange(
   mimeType: string,
   originHeader?: string,
 ): void {
-  const stat = statSync(blobPath);
-  const total = stat.size;
+  let total: number;
+  try {
+    total = statSync(blobPath).size;
+  } catch {
+    if (!res.headersSent) {
+      res.writeHead(404);
+      res.end();
+    }
+    return;
+  }
+
+  const { contentType, inline } = normalizeContentTypeForServing(mimeType || "application/octet-stream");
   const baseHeaders: Record<string, string | number> = {
-    "content-type": mimeType || "application/octet-stream",
+    "content-type": contentType,
+    "x-content-type-options": "nosniff",
+    "content-security-policy": inline ? "default-src 'none'; object-src 'self'" : "default-src 'none'; sandbox",
+    ...(inline ? {} : { "content-disposition": "attachment" }),
     "accept-ranges": "bytes",
     "cache-control": "private, max-age=31536000, immutable",
     ...(originHeader ? { "access-control-allow-origin": originHeader, vary: "Origin" } : {}),
@@ -460,12 +516,37 @@ export function serveBlobHttpRange(
     return;
   }
 
+  const pipeSafe = (stream: ReturnType<typeof createReadStream>) => {
+    pipeline(stream, res, () => {
+      // Ignore client disconnects (EPIPE / ERR_STREAM_PREMATURE_CLOSE) without crashing process
+    });
+  };
+
   const range = req.headers.range;
   if (range && range.startsWith("bytes=")) {
-    const [rawStart, rawEnd] = range.slice(6).split("-");
-    const start = rawStart ? Number(rawStart) : 0;
-    const end = rawEnd ? Math.min(total - 1, Number(rawEnd)) : total - 1;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!match || (!match[1] && !match[2]) || total === 0) {
+      res.writeHead(416, { ...baseHeaders, "content-range": `bytes */${total}` });
+      res.end();
+      return;
+    }
+    let start: number;
+    let end: number;
+    if (!match[1]) {
+      // Suffix byte-range: bytes=-N (last N bytes)
+      const suffix = Number(match[2]);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+        res.writeHead(416, { ...baseHeaders, "content-range": `bytes */${total}` });
+        res.end();
+        return;
+      }
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = Number(match[1]);
+      end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+    }
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= total || end < start) {
       res.writeHead(416, { ...baseHeaders, "content-range": `bytes */${total}` });
       res.end();
       return;
@@ -475,10 +556,10 @@ export function serveBlobHttpRange(
       "content-range": `bytes ${start}-${end}/${total}`,
       "content-length": end - start + 1,
     });
-    createReadStream(blobPath, { start, end }).pipe(res);
+    pipeSafe(createReadStream(blobPath, { start, end }));
     return;
   }
 
   res.writeHead(200, { ...baseHeaders, "content-length": total });
-  createReadStream(blobPath).pipe(res);
+  pipeSafe(createReadStream(blobPath));
 }

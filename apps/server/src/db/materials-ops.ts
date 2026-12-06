@@ -88,6 +88,7 @@ export function seedDemoStudyData(db: DatabaseSync, semester: SemesterView): voi
   const insMat = db.prepare(
     "INSERT OR REPLACE INTO materials (id, course_id, sha256, updated_at, json) VALUES (?, ?, ?, ?, ?)",
   );
+  const delFts = db.prepare("DELETE FROM material_chunks_fts WHERE material_id = ?");
   const insPage = db.prepare(
     "INSERT OR REPLACE INTO material_pages (material_id, page_number, heading, text_content) VALUES (?, ?, ?, ?)",
   );
@@ -95,28 +96,33 @@ export function seedDemoStudyData(db: DatabaseSync, semester: SemesterView): voi
     "INSERT INTO material_chunks_fts (material_id, course_id, page_number, heading, content) VALUES (?, ?, ?, ?, ?)",
   );
 
-  for (const d of docs) {
-    const pages = segmentTextDocument(d.text);
-    const mat: CourseMaterial = {
-      id: d.id,
-      courseId: d.courseId,
-      sourceKind: "lecture_note",
-      modulePath: d.modulePath,
-      title: d.title,
-      fileName: d.fileName,
-      mimeType: "text/markdown",
-      byteSize: Buffer.byteLength(d.text, "utf8"),
-      pageCount: pages.length,
-      downloadState: "indexed",
-      createdAt: now,
-      updatedAt: now,
-    };
-    insMat.run(mat.id, mat.courseId ?? null, null, mat.updatedAt, JSON.stringify(mat));
-    for (const p of pages) {
-      insPage.run(mat.id, p.pageNumber, p.heading ?? null, p.textContent);
-      insFts.run(mat.id, mat.courseId ?? "", String(p.pageNumber), p.heading ?? "", p.textContent);
+  // SAVEPOINT nests safely: seedSemester() calls this inside its own transaction,
+  // while the constructor calls it standalone.
+  db.exec("SAVEPOINT seed_demo_study;");
+  try {
+    for (const d of docs) {
+      const pages = segmentTextDocument(d.text);
+      const mat: CourseMaterial = {
+        id: d.id,
+        courseId: d.courseId,
+        sourceKind: "lecture_note",
+        modulePath: d.modulePath,
+        title: d.title,
+        fileName: d.fileName,
+        mimeType: "text/markdown",
+        byteSize: Buffer.byteLength(d.text, "utf8"),
+        pageCount: pages.length,
+        downloadState: "indexed",
+        createdAt: now,
+        updatedAt: now,
+      };
+      insMat.run(mat.id, mat.courseId ?? null, null, mat.updatedAt, JSON.stringify(mat));
+      delFts.run(mat.id);
+      for (const p of pages) {
+        insPage.run(mat.id, p.pageNumber, p.heading ?? null, p.textContent);
+        insFts.run(mat.id, mat.courseId ?? "", String(p.pageNumber), p.heading ?? "", p.textContent);
+      }
     }
-  }
 
   const demoAnnotations: MaterialAnnotation[] = [
     {
@@ -215,8 +221,18 @@ export function seedDemoStudyData(db: DatabaseSync, semester: SemesterView): voi
   const insCard = db.prepare(
     "INSERT OR REPLACE INTO flashcards (id, course_id, material_id, due_at, json) VALUES (?, ?, ?, ?, ?)",
   );
-  for (const c of demoCards) {
-    insCard.run(c.id, c.courseId ?? null, c.materialId ?? null, c.dueAt, JSON.stringify(c));
+    for (const c of demoCards) {
+      insCard.run(c.id, c.courseId ?? null, c.materialId ?? null, c.dueAt, JSON.stringify(c));
+    }
+    db.exec("RELEASE seed_demo_study;");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK TO seed_demo_study;");
+      db.exec("RELEASE seed_demo_study;");
+    } catch {
+      // Already rolled back
+    }
+    throw err;
   }
 }
 
@@ -232,10 +248,18 @@ export function getMaterialDb(db: DatabaseSync, id: MaterialId): CourseMaterial 
   return row ? (JSON.parse(row.json) as CourseMaterial) : null;
 }
 
-export function getMaterialBySha256Db(db: DatabaseSync, sha256: string): CourseMaterial | null {
-  const row = db.prepare("SELECT json FROM materials WHERE sha256 = ? LIMIT 1").get(sha256) as
-    | { json: string }
-    | undefined;
+export function getMaterialBySha256Db(
+  db: DatabaseSync,
+  sha256: string,
+  courseId?: CourseId,
+): CourseMaterial | null {
+  const row = courseId
+    ? (db
+        .prepare("SELECT json FROM materials WHERE sha256 = ? AND course_id = ? LIMIT 1")
+        .get(sha256, courseId) as { json: string } | undefined)
+    : (db.prepare("SELECT json FROM materials WHERE sha256 = ? LIMIT 1").get(sha256) as
+        | { json: string }
+        | undefined);
   return row ? (JSON.parse(row.json) as CourseMaterial) : null;
 }
 
@@ -247,6 +271,9 @@ export function upsertMaterialDb(
 ): { material: CourseMaterial; revision: number } {
   db.exec("BEGIN IMMEDIATE;");
   try {
+    const prevRow = db.prepare("SELECT course_id FROM materials WHERE id = ?").get(material.id) as
+      | { course_id: string | null }
+      | undefined;
     db.prepare(
       `INSERT INTO materials (id, course_id, sha256, updated_at, json)
        VALUES (?, ?, ?, ?, ?)
@@ -270,6 +297,18 @@ export function upsertMaterialDb(
         insPage.run(material.id, p.pageNumber, p.heading ?? null, p.textContent);
         insFts.run(material.id, material.courseId ?? "", String(p.pageNumber), p.heading ?? "", p.textContent);
       }
+    } else if (prevRow && (prevRow.course_id ?? "") !== (material.courseId ?? "")) {
+      // Keep FTS course_id in sync when a material moves between courses without re-extracting pages.
+      const existingPages = db
+        .prepare("SELECT page_number, heading, text_content FROM material_pages WHERE material_id = ?")
+        .all(material.id) as Array<{ page_number: number; heading: string | null; text_content: string }>;
+      db.prepare("DELETE FROM material_chunks_fts WHERE material_id = ?").run(material.id);
+      const insFts = db.prepare(
+        "INSERT INTO material_chunks_fts (material_id, course_id, page_number, heading, content) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const p of existingPages) {
+        insFts.run(material.id, material.courseId ?? "", String(p.page_number), p.heading ?? "", p.text_content);
+      }
     }
 
     const revision = bumpRevision();
@@ -284,20 +323,25 @@ export function upsertMaterialDb(
 export function deleteMaterialDb(
   db: DatabaseSync,
   bumpRevision: () => number,
+  getRevision: () => number,
   id: MaterialId,
 ): { deleted: boolean; revision: number } {
   db.exec("BEGIN IMMEDIATE;");
   try {
     db.prepare("DELETE FROM material_chunks_fts WHERE material_id = ?").run(id);
+    db.prepare("DELETE FROM annotation_ops WHERE material_id = ?").run(id);
     const res = db.prepare("DELETE FROM materials WHERE id = ?").run(id);
-    const revision = bumpRevision();
+    const deleted = Number(res.changes) > 0;
+    const revision = deleted ? bumpRevision() : getRevision();
     db.exec("COMMIT;");
-    return { deleted: Number(res.changes) > 0, revision };
+    return { deleted, revision };
   } catch (err) {
     db.exec("ROLLBACK;");
     throw err;
   }
 }
+
+const MAX_READ_PAGES_RANGE = 50;
 
 export function readMaterialPagesDb(
   db: DatabaseSync,
@@ -305,8 +349,10 @@ export function readMaterialPagesDb(
   startPage = 1,
   endPage?: number,
 ): MaterialPage[] {
-  const start = Math.max(1, startPage);
-  const end = endPage !== undefined ? Math.max(start, endPage) : start + 4;
+  const safeStart = Number.isFinite(startPage) ? Math.floor(startPage) : 1;
+  const start = Math.max(1, safeStart);
+  const rawEnd = endPage !== undefined && Number.isFinite(endPage) ? Math.floor(endPage) : start + 4;
+  const end = Math.min(start + MAX_READ_PAGES_RANGE - 1, Math.max(start, rawEnd));
   const rows = db
     .prepare(
       `SELECT material_id, page_number, heading, text_content
@@ -337,10 +383,11 @@ export function searchMaterialsDb(
     limit?: number | undefined;
   },
 ): MaterialSearchHit[] {
-  const limit = Math.max(1, Math.min(30, input.limit ?? 10));
+  const rawLimit = input.limit !== undefined && Number.isFinite(input.limit) ? Math.floor(input.limit) : 10;
+  const limit = Math.max(1, Math.min(30, rawLimit));
   const terms = input.query
     .trim()
-    .split(/[^a-zA-Z0-9_]+/)
+    .split(/[^\p{L}\p{N}_]+/u)
     .filter((t) => t.length >= 2)
     .slice(0, 8);
   if (terms.length === 0) return [];
@@ -461,6 +508,9 @@ export function upsertAnnotationDb(
     | { json: string }
     | undefined;
   const existing = existingRow ? (JSON.parse(existingRow.json) as MaterialAnnotation) : null;
+  if (existing && existing.materialId !== input.materialId) {
+    throw new HayzenRpcError("Conflict", `Annotation ${id} belongs to a different material.`);
+  }
 
   const annotation: MaterialAnnotation = {
     id,
@@ -488,6 +538,7 @@ export function upsertAnnotationDb(
       `INSERT INTO annotations (id, material_id, course_id, page_number, layer, tag, updated_at, json)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
+         course_id = excluded.course_id,
          page_number = excluded.page_number,
          layer = excluded.layer,
          tag = excluded.tag,
@@ -673,37 +724,53 @@ export function reviewFlashcardDb(
   id: FlashcardId,
   rating: FsrsRating,
 ): { card: Flashcard; revision: number } {
-  const row = db.prepare("SELECT json FROM flashcards WHERE id = ?").get(id) as
-    | { json: string }
-    | undefined;
-  if (!row) throw new HayzenRpcError("NotFound", `Flashcard ${id} not found.`);
-  const existing = JSON.parse(row.json) as Flashcard;
-  const next = scheduleFlashcardReview(existing, rating, new Date());
-  const updated: Flashcard = {
-    ...existing,
-    state: next.state,
-    stability: next.stability,
-    difficulty: next.difficulty,
-    reps: next.reps,
-    lapses: next.lapses,
-    dueAt: next.dueAt,
-    lastReviewedAt: next.lastReviewedAt,
-  };
-  db.prepare("UPDATE flashcards SET due_at = ?, json = ? WHERE id = ?").run(
-    updated.dueAt,
-    JSON.stringify(updated),
-    id,
-  );
-  const revision = bumpRevision();
-  return { card: updated, revision };
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    const row = db.prepare("SELECT json FROM flashcards WHERE id = ?").get(id) as
+      | { json: string }
+      | undefined;
+    if (!row) throw new HayzenRpcError("NotFound", `Flashcard ${id} not found.`);
+    const existing = JSON.parse(row.json) as Flashcard;
+    const next = scheduleFlashcardReview(existing, rating, new Date());
+    const updated: Flashcard = {
+      ...existing,
+      state: next.state,
+      stability: next.stability,
+      difficulty: next.difficulty,
+      reps: next.reps,
+      lapses: next.lapses,
+      dueAt: next.dueAt,
+      lastReviewedAt: next.lastReviewedAt,
+    };
+    db.prepare("UPDATE flashcards SET due_at = ?, json = ? WHERE id = ?").run(
+      updated.dueAt,
+      JSON.stringify(updated),
+      id,
+    );
+    const revision = bumpRevision();
+    db.exec("COMMIT;");
+    return { card: updated, revision };
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
 }
 
 export function deleteFlashcardDb(
   db: DatabaseSync,
   bumpRevision: () => number,
+  getRevision: () => number,
   id: FlashcardId,
 ): { deleted: boolean; revision: number } {
-  const res = db.prepare("DELETE FROM flashcards WHERE id = ?").run(id);
-  const revision = bumpRevision();
-  return { deleted: Number(res.changes) > 0, revision };
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    const res = db.prepare("DELETE FROM flashcards WHERE id = ?").run(id);
+    const deleted = Number(res.changes) > 0;
+    const revision = deleted ? bumpRevision() : getRevision();
+    db.exec("COMMIT;");
+    return { deleted, revision };
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
 }

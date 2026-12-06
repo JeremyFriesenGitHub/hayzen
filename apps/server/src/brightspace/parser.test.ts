@@ -307,13 +307,15 @@ describe("Brightspace D2L parser", () => {
 
     expect(payload.grading?.categories).toHaveLength(1);
     expect(payload.grading?.categories[0]).toMatchObject({ name: "Labs", weight: 20, dropLowest: 1 });
-    expect(course.grading?.categories[0]?.dropLowest).toBe(1);
+    // The parser must not mutate its input course; callers apply payload.grading.
+    expect(course.grading).toBeUndefined();
+    const gradedCourse = { ...course, grading: payload.grading };
 
     const lab1 = payload.assessments.find((a) => a.title === "Lab 1")!;
     expect(lab1.state).toBe("missed");
     expect(lab1.categoryId).toBe(payload.grading?.categories[0]?.id);
 
-    const grades = evaluateCourseGrades(course, payload.assessments, 85);
+    const grades = evaluateCourseGrades(gradedCourse, payload.assessments, 85);
     expect(grades.summary.complete).toBe(true);
     expect(grades.droppedAssessmentIds).toEqual([lab1.id]);
     expect(grades.summary.earned).toBeCloseTo(42, 5);
@@ -365,7 +367,7 @@ describe("Brightspace D2L parser", () => {
     });
 
     expect(payload.grading?.categories[0]?.dropLowest).toBe(1);
-    const grades = evaluateCourseGrades(course, payload.assessments, 80);
+    const grades = evaluateCourseGrades({ ...course, grading: payload.grading }, payload.assessments, 80);
     expect(grades.summary.complete).toBe(true);
     expect(grades.droppedAssessmentIds).toEqual(["asmt_bs_811_grade_1"]);
     // Labs: 100% * 20% = 20; Final: 80% * 80% = 64 -> 84%

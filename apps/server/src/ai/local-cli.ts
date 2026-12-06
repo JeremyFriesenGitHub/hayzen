@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import type { ChatMessage, SourceId } from "@hayzen/contracts";
 import {
   computeCgpaSummary,
@@ -22,7 +22,34 @@ export function isLocalCliProvider(id: string): id is LocalCliProviderId {
 
 interface ResolvedBinary {
   readonly command: string;
+  readonly prefixArgs: ReadonlyArray<string>;
   readonly shell: boolean;
+}
+
+const SAFE_CLI_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
+
+/**
+ * Unwraps npm's Windows `.cmd` wrapper shims to invoke the underlying Node entrypoint directly
+ * with `shell: false`, avoiding `cmd.exe` shell metacharacter injection and spaces-in-path bugs.
+ */
+function resolveWindowsCommand(cmdPath: string): ResolvedBinary {
+  const lower = cmdPath.toLowerCase();
+  if (!lower.endsWith(".cmd") && !lower.endsWith(".bat")) {
+    return { command: cmdPath, prefixArgs: [], shell: false };
+  }
+  try {
+    const content = readFileSync(cmdPath, "utf8").slice(0, 4096);
+    const match = content.match(/"%(?:dp0|~dp0)%\\([^"\r\n]+?\.(?:[cm]?js))"/i);
+    if (match?.[1]) {
+      const target = resolve(dirname(cmdPath), match[1]);
+      if (existsSync(target)) {
+        return { command: process.execPath, prefixArgs: [target], shell: false };
+      }
+    }
+  } catch {
+    // Fall through to shell execution with strict allowlisted args only
+  }
+  return { command: cmdPath, prefixArgs: [], shell: true };
 }
 
 function resolveCandidatePaths(id: LocalCliProviderId): ReadonlyArray<string> {
@@ -44,7 +71,7 @@ export function resolveLocalCliBinary(id: LocalCliProviderId): ResolvedBinary | 
   for (const candidate of candidates) {
     if (candidate.includes("/") || candidate.includes("\\")) {
       if (existsSync(candidate)) {
-        return { command: candidate, shell: candidate.endsWith(".cmd") };
+        return resolveWindowsCommand(candidate);
       }
       continue;
     }
@@ -55,7 +82,7 @@ export function resolveLocalCliBinary(id: LocalCliProviderId): ResolvedBinary | 
     });
     if (probe.status === 0 && probe.stdout.trim()) {
       const first = probe.stdout.trim().split(/\r?\n/)[0]?.trim();
-      if (first) return { command: first, shell: first.endsWith(".cmd") || first.endsWith(".bat") };
+      if (first) return resolveWindowsCommand(first);
     }
   }
   return null;
@@ -71,11 +98,12 @@ export function probeLocalCli(id: LocalCliProviderId): { ok: boolean; message: s
     };
   }
   const versionFlag = id === "agy_cli" ? "--help" : "--version";
-  const res = spawnSync(bin.command, [versionFlag], {
+  const res = spawnSync(bin.command, [...bin.prefixArgs, versionFlag], {
     encoding: "utf8",
     timeout: 5000,
     shell: bin.shell,
     windowsHide: true,
+    cwd: tmpdir(),
   });
   const firstLine = `${res.stdout ?? ""}\n${res.stderr ?? ""}`
     .split(/\r?\n/)
@@ -118,6 +146,12 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
     "COURSES & DETERMINISTIC GRADE STANDING (computed by code — never redo math differently):",
   ];
 
+  const allowedSources = new Set<SourceId>();
+  const existingSourceIds = new Set<SourceId>(semester.sources.map((s) => s.id));
+  const includeSource = (sid: SourceId) => {
+    if (existingSourceIds.has(sid)) allowedSources.add(sid);
+  };
+
   for (const c of semester.courses) {
     const asmt = semester.assessments.filter((a) => a.courseId === c.id);
     const grades = evaluateCourseGrades(c, asmt, 85);
@@ -139,6 +173,7 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
       const scoreStr = a.score !== null ? `score=${a.score}%` : effectiveState;
       const droppedTag = droppedSet.has(a.id) ? " [DROPPED]" : "";
       const wStr = a.weight !== null ? `${a.weight}%` : "unweighted";
+      for (const sid of a.sourceIds) includeSource(sid);
       const cites = a.sourceIds.length ? ` sources=[${a.sourceIds.map((s) => `S:${s}`).join(", ")}]` : "";
       lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr} | weight: ${wStr} | ${scoreStr}${droppedTag}${cites}`);
     }
@@ -160,6 +195,7 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
   if ((semester.exams?.length ?? 0) > 0) {
     lines.push("", "OFFICIAL EXAM SCHEDULE:");
     for (const ex of semester.exams ?? []) {
+      for (const sid of ex.sourceIds) includeSource(sid);
       const cites = ex.sourceIds.length ? ` ${ex.sourceIds.map((s) => `[S:${s}]`).join(" ")}` : "";
       lines.push(
         `- ${ex.date} ${ex.startTime}-${ex.endTime} | ${ex.courseCode}${ex.section ? `-${ex.section}` : ""} (${ex.examType}) | Bldg/Rm: ${ex.location ?? "TBA"}${ex.rows ? ` · Rows: ${ex.rows}` : ""} · ${ex.delivery}${cites}`,
@@ -207,6 +243,7 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
   if (today.pendingChanges.length > 0) {
     lines.push("", "PENDING CHANGES IN INBOX (awaiting student approval):");
     for (const chg of today.pendingChanges) {
+      for (const sid of chg.sourceIds) includeSource(sid);
       const cites = chg.sourceIds.map((s) => `[S:${s}]`).join(" ");
       lines.push(`- ${chg.entityTitle} (${chg.field}): ${chg.oldDisplay} -> ${chg.newDisplay} | ${chg.reason} ${cites}`);
     }
@@ -220,6 +257,7 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
   }
 
   const includedSources = semester.sources.slice(0, 25);
+  for (const s of includedSources) allowedSources.add(s.id);
   if (includedSources.length > 0) {
     lines.push("", "ARCHIVED SOURCES (cite inline as [S:<id>] using ONLY these exact IDs):");
     for (const s of includedSources) {
@@ -254,7 +292,7 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
 
   return {
     contextText: lines.join("\n"),
-    sourceIds: includedSources.map((s) => s.id),
+    sourceIds: [...allowedSources],
   };
 }
 
@@ -328,7 +366,12 @@ export async function* streamLocalCliChat(input: {
     "Reply directly as Hayzen using ONLY the context above (cite sources as [S:<sourceId>]). Do not run shell commands or inspect local files.",
   ].join("\n");
 
-  const useModel = input.model && input.model !== "default" ? input.model : undefined;
+  const rawModel = input.model?.trim();
+  const useModel = rawModel && rawModel !== "default" ? rawModel : undefined;
+  if (useModel && !SAFE_CLI_MODEL_RE.test(useModel)) {
+    throw new Error("Invalid model identifier for local CLI provider.");
+  }
+
   let args: string[];
   let sendViaStdin = true;
   if (input.id === "claude_cli") {
@@ -343,7 +386,17 @@ export async function* streamLocalCliChat(input: {
       ...(useModel ? ["--model", useModel] : []),
     ];
   } else if (input.id === "agy_cli") {
-    // agy requires --print <prompt> as the flag value rather than reading stdin.
+    if (bin.shell) {
+      throw new Error(
+        "Refusing to pass prompt arguments through a shell wrapper for agy_cli. Install the native agy executable.",
+      );
+    }
+    // agy requires --print <prompt> as the flag value rather than reading stdin; cap length for Windows CreateProcess.
+    const maxArgPrompt = process.platform === "win32" ? 24_000 : 120_000;
+    const boundedPrompt =
+      fullPrompt.length > maxArgPrompt
+        ? `${fullPrompt.slice(0, maxArgPrompt - 2000)}\n...\nStudent: ${input.prompt.slice(0, 1800)}`
+        : fullPrompt;
     sendViaStdin = false;
     args = [
       "--output-format",
@@ -351,11 +404,13 @@ export async function* streamLocalCliChat(input: {
       "--disable-slash-commands",
       ...(useModel ? ["--model", useModel] : []),
       "--print",
-      fullPrompt,
+      boundedPrompt,
     ];
   } else {
     args = [
       "exec",
+      "--sandbox",
+      "read-only",
       "--skip-git-repo-check",
       "--json",
       ...(useModel ? ["--model", useModel] : []),
@@ -363,15 +418,46 @@ export async function* streamLocalCliChat(input: {
     ];
   }
 
+  if (input.signal.aborted) {
+    return;
+  }
+
   const childEnv = { ...process.env };
   delete childEnv.CLAUDECODE;
   delete childEnv.ELECTRON_RUN_AS_NODE;
 
-  const child = spawn(bin.command, args, {
+  // With shell: true Node joins argv unquoted, so an empty value (claude's `--tools ""`) would vanish and a
+  // command path with spaces would split. Every remaining arg is a fixed flag or SAFE_CLI_MODEL_RE-validated.
+  const spawnCommand = bin.shell && /\s/.test(bin.command) ? `"${bin.command}"` : bin.command;
+  const spawnArgs = [...bin.prefixArgs, ...args].map((a) => (bin.shell && a === "" ? '""' : a));
+  const child = spawn(spawnCommand, spawnArgs, {
     stdio: ["pipe", "pipe", "pipe"],
     shell: bin.shell,
     windowsHide: true,
+    cwd: tmpdir(),
     env: childEnv,
+  });
+
+  const queue: string[] = [];
+  let done = false;
+  let exitErr: Error | null = null;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    if (wake) {
+      const fn = wake;
+      wake = null;
+      fn();
+    }
+  };
+
+  // Attach error handlers immediately so spawn failures or early-exit EPIPE never crash the process.
+  child.on("error", (err) => {
+    exitErr = err;
+    done = true;
+    notify();
+  });
+  child.stdin.on("error", () => {
+    // Ignore EPIPE if child exits before consuming stdin
   });
 
   const onAbort = () => {
@@ -381,10 +467,6 @@ export async function* streamLocalCliChat(input: {
       // ignore
     }
   };
-  if (input.signal.aborted) {
-    onAbort();
-    return;
-  }
   input.signal.addEventListener("abort", onAbort, { once: true });
 
   let stderrBuf = "";
@@ -403,21 +485,34 @@ export async function* streamLocalCliChat(input: {
   }
   child.stdin.end();
 
-  const queue: string[] = [];
-  let done = false;
-  let exitErr: Error | null = null;
-  let wake: (() => void) | null = null;
-  const notify = () => {
-    if (wake) {
-      const fn = wake;
-      wake = null;
-      fn();
-    }
-  };
-
   let lineBuf = "";
   let emittedAny = false;
   let fallbackResultText = "";
+
+  const processJsonLine = (rawLine: string) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return;
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (parsed.type === "result" && typeof parsed.result === "string") {
+        fallbackResultText = parsed.result;
+      }
+      if (parsed.type === "turn.failed" && parsed.error && typeof parsed.error === "object") {
+        const msg = (parsed.error as { message?: unknown }).message;
+        if (typeof msg === "string" && msg.trim()) jsonErrorMsg = msg.trim();
+      } else if (parsed.type === "error" && typeof parsed.message === "string" && parsed.message.trim()) {
+        jsonErrorMsg = parsed.message.trim();
+      }
+      const delta = extractDeltaFromJsonLine(input.id, parsed);
+      if (delta) {
+        emittedAny = true;
+        queue.push(delta);
+        notify();
+      }
+    } catch {
+      // Non-JSON status line; ignore unless plain output
+    }
+  };
 
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -435,43 +530,20 @@ export async function* streamLocalCliChat(input: {
     const lines = lineBuf.split(/\r?\n/);
     lineBuf = lines.pop() ?? "";
     for (const rawLine of lines) {
-      const trimmed = rawLine.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        if (parsed.type === "result" && typeof parsed.result === "string") {
-          fallbackResultText = parsed.result;
-        }
-        if (parsed.type === "turn.failed" && parsed.error && typeof parsed.error === "object") {
-          const msg = (parsed.error as { message?: unknown }).message;
-          if (typeof msg === "string" && msg.trim()) jsonErrorMsg = msg.trim();
-        } else if (parsed.type === "error" && typeof parsed.message === "string" && parsed.message.trim()) {
-          jsonErrorMsg = parsed.message.trim();
-        }
-        const delta = extractDeltaFromJsonLine(input.id, parsed);
-        if (delta) {
-          emittedAny = true;
-          queue.push(delta);
-          notify();
-        }
-      } catch {
-        // Non-JSON status line; ignore unless plain output
-      }
+      processJsonLine(rawLine);
     }
   });
 
-  child.on("error", (err) => {
-    exitErr = err;
-    done = true;
-    notify();
-  });
-
   child.on("close", (code) => {
+    if (input.id !== "agy_cli" && lineBuf.trim()) {
+      processJsonLine(lineBuf);
+      lineBuf = "";
+    }
     if (!emittedAny && fallbackResultText) {
       queue.push(fallbackResultText);
       emittedAny = true;
     }
-    if ((code !== 0 || jsonErrorMsg) && !input.signal.aborted && !emittedAny) {
+    if ((code !== 0 || jsonErrorMsg) && !input.signal.aborted) {
       const detail = jsonErrorMsg || stderrBuf.trim().split(/\r?\n/).slice(-3).join(" ").slice(0, 300);
       exitErr = new Error(detail || `${input.id} exited with code ${String(code)}.`);
     }

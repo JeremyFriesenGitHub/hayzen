@@ -130,7 +130,7 @@ export const STUDY_TOOLS = [
     async execute({ materialId, startPage, endPage }, store) {
       const mat = await store.getMaterial(materialId);
       if (!mat) return { data: { error: "Material not found." }, sourceIds: [], summary: "Material not found" };
-      const cappedEnd = Math.min(startPage + 4, endPage ?? startPage + 2);
+      const cappedEnd = Math.max(startPage, Math.min(startPage + 4, endPage ?? startPage + 2));
       const pages = await store.readMaterialPages(materialId, startPage, cappedEnd);
       const anns = (await store.listAnnotations({ materialId })).filter(
         (a) => a.pageNumber >= startPage && a.pageNumber <= cappedEnd,

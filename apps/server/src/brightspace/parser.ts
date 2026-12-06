@@ -707,9 +707,6 @@ export function parseCourseBrightspacePayload(input: {
   }
 
   const finalGrading = resolvedCourse.grading;
-  if (finalGrading && !Object.isFrozen(input.course)) {
-    (input.course as { grading?: CourseGradingRules }).grading = finalGrading;
-  }
 
   return {
     assessments: finalAssessments,

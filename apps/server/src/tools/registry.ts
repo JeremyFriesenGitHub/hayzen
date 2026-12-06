@@ -11,6 +11,7 @@ import {
   evaluateCourseGrades,
   findFreeStudySlots,
   formatDueLabel,
+  getLocalParts,
   selectToday,
   simulateCgpa,
   universityLetterGrade,
@@ -342,7 +343,7 @@ const BASE_TOOLS = [
       newDue: DueAtSchema.optional(),
       newNumber: z.number().min(0).max(150).optional(),
       newNotes: z.string().max(4000).optional(),
-      newDisplay: z.string().min(1).max(300),
+      newDisplay: z.string().min(1).max(300).optional(),
       reason: z.string().min(1).max(1000),
       sourceIds: z.array(SourceIdSchema).default([]),
     }),
@@ -356,6 +357,25 @@ const BASE_TOOLS = [
           summary: "Assessment not found",
         };
       }
+      if (input.field === "due" && input.newDue === undefined) {
+        return { data: { error: "newDue is required when field is 'due'" }, sourceIds: [], summary: "Invalid proposal" };
+      }
+      if (input.field === "weight") {
+        if (input.newNumber === undefined || input.newNumber > 100) {
+          return {
+            data: { error: "newNumber between 0 and 100 is required when field is 'weight'" },
+            sourceIds: [],
+            summary: "Invalid proposal",
+          };
+        }
+      }
+      if (input.field === "score" && input.newNumber === undefined) {
+        return { data: { error: "newNumber is required when field is 'score'" }, sourceIds: [], summary: "Invalid proposal" };
+      }
+      if (input.field === "notes" && input.newNotes === undefined) {
+        return { data: { error: "newNotes is required when field is 'notes'" }, sourceIds: [], summary: "Invalid proposal" };
+      }
+
       const oldValue = assessment[input.field];
       const newValue =
         input.field === "due"
@@ -369,8 +389,20 @@ const BASE_TOOLS = [
           : typeof oldValue === "number"
             ? `${oldValue}%`
             : typeof oldValue === "string"
-              ? oldValue
+              ? oldValue.slice(0, 300)
               : (oldValue.date ?? oldValue.instant ?? "Not set");
+
+      // Compute newDisplay deterministically from the actual newValue so the Inbox diff can never be spoofed.
+      const computedNewDisplay =
+        input.field === "due"
+          ? (input.newDue!.date ?? input.newDue!.instant ?? "Not set")
+          : input.field === "notes"
+            ? (input.newNotes!.trim() || "Cleared").slice(0, 300)
+            : `${input.newNumber!}%`;
+
+      // Only persist sourceIds that actually exist in the current store; never mint citation IDs from a write tool.
+      const knownSourceIds = new Set<SourceId>(semester.sources.map((s) => s.id));
+      const verifiedSourceIds = input.sourceIds.filter((id) => knownSourceIds.has(id));
 
       const change = await store.proposeChange({
         courseId: assessment.courseId,
@@ -381,15 +413,15 @@ const BASE_TOOLS = [
         oldValue,
         newValue,
         oldDisplay,
-        newDisplay: input.newDisplay,
+        newDisplay: computedNewDisplay,
         reason: input.reason,
         proposedBy: "ai_assistant",
-        sourceIds: input.sourceIds,
+        sourceIds: verifiedSourceIds,
       });
 
       return {
-        data: { changeId: change.id, status: change.status, summary: `${assessment.title}: ${oldDisplay} -> ${input.newDisplay}` },
-        sourceIds: input.sourceIds,
+        data: { changeId: change.id, status: change.status, summary: `${assessment.title}: ${oldDisplay} -> ${computedNewDisplay}` },
+        sourceIds: [],
         summary: `Proposed ${input.field} change for ${assessment.title} (pending Inbox approval)`,
         proposedChangeId: change.id,
       };
@@ -440,11 +472,11 @@ const BASE_TOOLS = [
     readOnly: true,
     inputSchema: z.object({}),
     async execute(_input, store) {
-      const semester = await store.getSemester();
+      const [semester, settings] = await Promise.all([store.getSemester(), store.getSettings()]);
       const exams = [...(semester.exams ?? [])].sort((a, b) =>
         `${a.date}T${a.startTime}`.localeCompare(`${b.date}T${b.startTime}`),
       );
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = getLocalParts(new Date(), settings.timezone).date;
       const daysBetween = (a: string, b: string) =>
         Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
       const tightPairs: Array<{ first: string; second: string; daysApart: number }> = [];

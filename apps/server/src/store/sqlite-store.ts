@@ -32,8 +32,14 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
 
   let worker: Worker | null = null;
   let directEngine: SqliteEngine | null = null;
+  let closed = false;
   let nextReqId = 1;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
+
+  const rejectAllPending = (err: unknown) => {
+    for (const [, entry] of pending) entry.reject(err);
+    pending.clear();
+  };
 
   if (options.workerScriptPath) {
     worker = new Worker(options.workerScriptPath, {
@@ -56,22 +62,47 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
       }
     });
     worker.on("error", (err) => {
-      for (const [, entry] of pending) entry.reject(err);
-      pending.clear();
+      worker = null;
+      rejectAllPending(err);
+    });
+    worker.on("messageerror", (err) => {
+      rejectAllPending(err);
+    });
+    worker.on("exit", (code) => {
+      worker = null;
+      if (pending.size > 0) {
+        rejectAllPending(
+          new HayzenRpcError("Unavailable", `SQLite worker exited unexpectedly (code ${code}).`),
+        );
+      }
     });
   } else {
     directEngine = new SqliteEngine(options.dataDir);
   }
 
   const call = <T>(op: string, ...args: unknown[]): Promise<T> => {
-    if (worker) {
+    if (closed && op !== "close") {
+      return Promise.reject(new HayzenRpcError("Unavailable", "SQLite store is closed."));
+    }
+    if (options.workerScriptPath) {
+      if (!worker) {
+        return Promise.reject(new HayzenRpcError("Unavailable", "SQLite worker is not running."));
+      }
       return new Promise<T>((resolve, reject) => {
         const id = nextReqId++;
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-        worker!.postMessage({ id, op, args });
+        try {
+          worker!.postMessage({ id, op, args });
+        } catch (err) {
+          pending.delete(id);
+          reject(err);
+        }
       });
     }
     return lock.run("sqlite", async () => {
+      if (!directEngine) {
+        throw new HayzenRpcError("Unavailable", "SQLite store is closed.");
+      }
       const fn = (directEngine as unknown as Record<string, (...a: unknown[]) => unknown>)[op];
       if (typeof fn !== "function") {
         throw new HayzenRpcError("Internal", `Unknown SQLite op: ${op}`);
@@ -81,8 +112,18 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
   };
 
   const notifyAnnotation = (op: AnnotationOp) => { for (const l of annotationListeners) { try { l(op); } catch {} } };
-  const notify = async (revision: number) => {
-    const origin = await call<SemesterOrigin>("getOrigin");
+  const notify = async (revision: number, knownOrigin?: SemesterOrigin) => {
+    if (closed || listeners.size === 0) return;
+    let origin: SemesterOrigin;
+    if (knownOrigin) {
+      origin = knownOrigin;
+    } else {
+      try {
+        origin = await call<SemesterOrigin>("getOrigin");
+      } catch {
+        return;
+      }
+    }
     for (const listener of listeners) {
       try {
         listener({ revision, origin });
@@ -224,9 +265,9 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
 
     listMaterials: (courseId) => call("listMaterials", courseId),
     getMaterial: (id) => call("getMaterial", id),
-    getMaterialBySha256: (sha256) => call("getMaterialBySha256", sha256),
+    getMaterialBySha256: (sha256, courseId) => call("getMaterialBySha256", sha256, courseId),
     async upsertMaterial(material, pages) { const r = await call<{ material: typeof material; revision: number }>("upsertMaterial", material, pages); void notify(r.revision); return r.material; },
-    async deleteMaterial(id) { const r = await call<{ deleted: boolean; revision: number }>("deleteMaterial", id); void notify(r.revision); return r.deleted; },
+    async deleteMaterial(id) { const r = await call<{ deleted: boolean; revision: number }>("deleteMaterial", id); if (r.deleted) void notify(r.revision); return r.deleted; },
     readMaterialPages: (materialId, startPage, endPage) => call("readMaterialPages", materialId, startPage, endPage),
     searchMaterials: (input) => call("searchMaterials", input),
     listAnnotations: (filter) => call("listAnnotations", filter),
@@ -237,15 +278,21 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     listFlashcards: (filter) => call("listFlashcards", filter),
     async createFlashcards(cards) { const r = await call<{ cards: Awaited<ReturnType<SemesterStore["createFlashcards"]>>; revision: number }>("createFlashcards", cards); void notify(r.revision); return r.cards; },
     async reviewFlashcard(id, rating) { const r = await call<{ card: Awaited<ReturnType<SemesterStore["reviewFlashcard"]>>; revision: number }>("reviewFlashcard", id, rating); void notify(r.revision); return r.card; },
-    async deleteFlashcard(id) { const r = await call<{ deleted: boolean; revision: number }>("deleteFlashcard", id); void notify(r.revision); return r.deleted; },
+    async deleteFlashcard(id) { const r = await call<{ deleted: boolean; revision: number }>("deleteFlashcard", id); if (r.deleted) void notify(r.revision); return r.deleted; },
     async close() {
+      if (closed) return;
+      closed = true;
       if (worker) {
+        const w = worker;
         await call("close").catch(() => undefined);
-        await worker.terminate();
         worker = null;
+        rejectAllPending(new HayzenRpcError("Unavailable", "SQLite store closed."));
+        await w.terminate().catch(() => undefined);
       } else if (directEngine) {
-        directEngine.close();
-        directEngine = null;
+        await lock.run("sqlite", async () => {
+          directEngine?.close();
+          directEngine = null;
+        });
       }
     },
   };

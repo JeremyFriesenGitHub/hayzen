@@ -201,6 +201,7 @@ export interface SemesterStore {
     courses: ReadonlyArray<Course>;
     assessments: ReadonlyArray<Assessment>;
     sources: ReadonlyArray<Source>;
+    materials?: ReadonlyArray<CourseMaterial> | undefined;
     proposedChanges: ReadonlyArray<ProposeChangeInput>;
     syncedAt: string;
   }) => Promise<{ coursesSynced: number; changesProposed: number }>;
@@ -210,6 +211,8 @@ export interface SemesterStore {
     exams: ReadonlyArray<ExamEvent>;
     transcript: ReadonlyArray<TranscriptCourse>;
     holds: ReadonlyArray<StudentHold>;
+    /** When false, preserves existing holds (e.g. holds fetch failed or expired mid-sync). Defaults to true. */
+    holdsSynced?: boolean | undefined;
     profile?: StudentProfile | undefined;
     sources: ReadonlyArray<Source>;
     termLabel?: string | undefined;
@@ -270,7 +273,7 @@ export interface SemesterStore {
   // Course Materials, Live Annotations & Flashcards
   readonly listMaterials: (courseId?: CourseId) => Promise<ReadonlyArray<CourseMaterial>>;
   readonly getMaterial: (id: MaterialId) => Promise<CourseMaterial | null>;
-  readonly getMaterialBySha256: (sha256: string) => Promise<CourseMaterial | null>;
+  readonly getMaterialBySha256: (sha256: string, courseId?: CourseId) => Promise<CourseMaterial | null>;
   readonly upsertMaterial: (
     material: CourseMaterial,
     pages?: ReadonlyArray<{ pageNumber: number; heading?: string | undefined; textContent: string }>,
@@ -362,4 +365,5 @@ export interface AiService {
     signal: AbortSignal,
   ) => AsyncIterable<ChatEvent>;
   readonly cancelChat: (threadId: ThreadId) => boolean;
+  readonly close?: () => void;
 }

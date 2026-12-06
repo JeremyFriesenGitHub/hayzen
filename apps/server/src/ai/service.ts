@@ -111,7 +111,10 @@ const newMessageId = (): MessageId => `msg_${randomUUID()}` as MessageId;
 function safeErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   // Never echo anything that looks like a credential back to the client.
-  return raw.replace(/(sk-|Bearer\s+)[A-Za-z0-9_\-.]+/g, "$1***").slice(0, 500);
+  return raw
+    .replace(/((?:sk-|AIza|gsk_|hf_|xai-|fw_|hzn_mcp_|hzd_|Bearer\s+))[A-Za-z0-9_\-.]+/gi, "$1***")
+    .replace(/([?&](?:key|api_key|token|access_token|refresh_token)=)[^&\s]+/gi, "$1***")
+    .slice(0, 500);
 }
 
 export function createAiService(deps: AiServiceDeps): AiService {
@@ -206,18 +209,26 @@ export function createAiService(deps: AiServiceDeps): AiService {
 
     async saveProvider(input: SaveProviderInput) {
       const entry = PROVIDER_CATALOG[input.id];
-      if (input.apiKey !== undefined) {
-        if (input.id === "chatgpt_oauth") {
-          throw new HayzenRpcError("Invalid", "ChatGPT uses sign-in, not an API key.");
-        }
-        const key = input.apiKey.trim();
-        if (key) await secrets.set(providerKeySecret(input.id), key);
-        else await secrets.delete(providerKeySecret(input.id));
+      if (input.apiKey !== undefined && input.id === "chatgpt_oauth") {
+        throw new HayzenRpcError("Invalid", "ChatGPT uses sign-in, not an API key.");
       }
       const current = await readMeta(input.id);
       const baseUrl = input.baseUrl !== undefined ? input.baseUrl.trim() || undefined : current.baseUrl;
-      if (baseUrl !== undefined && !/^https?:\/\//i.test(baseUrl)) {
-        throw new HayzenRpcError("Invalid", "Base URL must start with http:// or https://");
+      if (baseUrl !== undefined) {
+        let parsed: URL;
+        try {
+          parsed = new URL(baseUrl);
+        } catch {
+          throw new HayzenRpcError("Invalid", "Base URL must be a valid http:// or https:// URL");
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new HayzenRpcError("Invalid", "Base URL must start with http:// or https://");
+        }
+      }
+      if (input.apiKey !== undefined) {
+        const key = input.apiKey.trim();
+        if (key) await secrets.set(providerKeySecret(input.id), key);
+        else await secrets.delete(providerKeySecret(input.id));
       }
       const enabled = input.enabled ?? (input.apiKey ? true : current.enabled);
       await writeMeta(input.id, {
@@ -292,6 +303,12 @@ export function createAiService(deps: AiServiceDeps): AiService {
       if (!controller) return false;
       controller.abort();
       return true;
+    },
+
+    close() {
+      for (const controller of activeChats.values()) controller.abort();
+      activeChats.clear();
+      chatGpt.cancelSignIn();
     },
   };
 
@@ -491,7 +508,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
       if (controller.signal.aborted) {
         yield { type: "error", threadId, code: "Cancelled", message: "Stopped." };
       } else if (err instanceof HayzenRpcError) {
-        yield { type: "error", threadId, code: err.code, message: err.message };
+        yield { type: "error", threadId, code: err.code, message: safeErrorMessage(err) };
       } else {
         yield { type: "error", threadId, code: "ProviderError", message: safeErrorMessage(err) };
       }

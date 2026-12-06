@@ -52,7 +52,7 @@ function mergeTaggedObjects(branches: ReadonlyArray<Json>): JsonObject | undefin
   for (const obj of objects) {
     for (const [name, prop] of Object.entries(obj.properties)) {
       if (name === tag) continue;
-      const seen = properties[name];
+      const seen = Object.hasOwn(properties, name) ? properties[name] : undefined;
       if (seen === undefined) properties[name] = prop;
       else if (JSON.stringify(seen) !== JSON.stringify(prop)) {
         const opts = isObj(seen) && isBareAnyOf(seen) ? seen.anyOf : [seen];
@@ -80,7 +80,7 @@ function compact(schema: Json, optional: boolean): Json {
   for (const [key, value] of Object.entries(schema)) {
     if (key === "$schema") continue;
     if (key === "additionalProperties" && value === true) continue;
-    if (SAFE_INTEGER_BOUNDS[key] === value) continue;
+    if (Object.hasOwn(SAFE_INTEGER_BOUNDS, key) && SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
     result[key] =
       key === "properties" && isObj(value)

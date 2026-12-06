@@ -18,6 +18,7 @@ import {
   getUniversity,
   inspectBannerPageStructure,
   isBannerSessionExpired,
+  isSsoLogoutUrl,
   markConnectionSyncing,
   parseBannerDetailSchedule,
   parseBannerFinalGrades,
@@ -47,6 +48,43 @@ export interface UniversitySyncResult {
 const normCode = (s: string): string => s.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
 
 /**
+ * Resolves a portal path/action/href strictly within `expectedOrigin` (`https:` only),
+ * rejecting protocol-relative (`//`), backslash-relative (`/\`), cross-origin hosts, and logout bounces.
+ */
+function resolveSameOriginPortalPath(
+  expectedOrigin: string,
+  baseDir: string,
+  candidate: string,
+): string | null {
+  const trimmed = candidate.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (/^(?:\/\/|\/\\|\\)/.test(trimmed)) return null;
+  let expected: URL;
+  try {
+    expected = new URL(expectedOrigin);
+  } catch {
+    return null;
+  }
+  if (expected.protocol !== "https:") return null;
+  const normalizedBase = baseDir.endsWith("/") ? baseDir : `${baseDir}/`;
+  let resolved: URL;
+  try {
+    if (trimmed.startsWith("/")) {
+      resolved = new URL(trimmed, expected.origin);
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+      resolved = new URL(trimmed);
+    } else {
+      resolved = new URL(trimmed, `${expected.origin}${normalizedBase}`);
+    }
+  } catch {
+    return null;
+  }
+  if (resolved.protocol !== "https:" || resolved.origin !== expected.origin) return null;
+  if (isSsoLogoutUrl(resolved.href)) return null;
+  return `${resolved.pathname}${resolved.search}`;
+}
+
+/**
  * Single-SSO multi-platform orchestrator:
  * 1. Brightspace D2L (courses, live grades, assignments, quizzes, announcements)
  * 2. Ellucian Banner SSB (weekly class meetings with buildings/rooms/CRNs, official exam schedule
@@ -70,6 +108,7 @@ export async function syncUniversityAll(deps: {
   readonly onProgress?: ((event: SyncProgressEvent) => void) | undefined;
   readonly signal?: AbortSignal | undefined;
 }): Promise<UniversitySyncResult> {
+  const runBody = async (): Promise<UniversitySyncResult> => {
   const settings = await deps.store.getSettings();
   const universityId = deps.universityId ?? settings.universityId;
   const uni = getUniversity(universityId);
@@ -158,17 +197,11 @@ export async function syncUniversityAll(deps: {
       const prevSis = prevByProvider.get("banner_sis");
       const base = sis.basePath.replace(/\/$/, "");
       const resolvePortalPath = (rawProcOrPath: string): string => {
-        const trimmed = rawProcOrPath.trim();
-        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-          try {
-            const parsed = new URL(trimmed);
-            if (parsed.origin === sis.origin) return `${parsed.pathname}${parsed.search}`;
-          } catch {
-            // fall through to relative handling
-          }
+        const resolved = resolveSameOriginPortalPath(sis.origin, `${base}/`, rawProcOrPath);
+        if (!resolved) {
+          throw new HayzenRpcError("Invalid", `Blocked unsafe or cross-origin portal target.`);
         }
-        if (trimmed.startsWith("/")) return trimmed;
-        return `${base}/${trimmed.replace(/^\//, "")}`;
+        return resolved;
       };
       const portal = (
         proc: string,
@@ -395,6 +428,8 @@ export async function syncUniversityAll(deps: {
 
           // Official Final Grades (up to 6 recent completed terms for CGPA & transcript)
           let profileMerged: StudentProfile = { registrationWindows: [] };
+          let hasProfileData = false;
+          let bannerExpiredMidSync = false;
           const transcript: TranscriptCourse[] = [];
           const gradesTermProc = sis.gradesTermProc ?? "bwskogrd.P_ViewTermGrde";
           const gradesViewProc = sis.gradesViewProc ?? "bwskogrd.P_ViewGrde";
@@ -406,20 +441,28 @@ export async function syncUniversityAll(deps: {
             total: 5,
           });
           const gradesTermRes = await portal(gradesTermProc);
-          if (!gradesTermRes.redirectedToSso && !isBannerSessionExpired(gradesTermRes.html)) {
+          if (gradesTermRes.redirectedToSso || isBannerSessionExpired(gradesTermRes.html)) {
+            bannerExpiredMidSync = true;
+          } else {
             const gradeTerms = parseBannerTermOptions(gradesTermRes.html).slice(0, 6);
             for (const gt of gradeTerms) {
+              if (deps.signal?.aborted) break;
               const grRes = await portal(gradesViewProc, {
                 method: "POST",
                 body: new URLSearchParams({ term_in: gt.code }).toString(),
               });
-              if (grRes.redirectedToSso || isBannerSessionExpired(grRes.html)) break;
+              if (grRes.redirectedToSso || isBannerSessionExpired(grRes.html)) {
+                bannerExpiredMidSync = true;
+                break;
+              }
               const parsed = parseBannerFinalGrades(grRes.html, gt.code, gt.label);
+              if (Object.keys(parsed.profile).length > 0) hasProfileData = true;
               profileMerged = { ...profileMerged, ...parsed.profile };
               transcript.push(...parsed.courses);
             }
             if (transcript.length > 0) {
               const cgpa = computeCgpaSummary(transcript, universityId);
+              hasProfileData = true;
               profileMerged = {
                 ...profileMerged,
                 ...(cgpa.cumulativeGpa !== null ? { cumulativeGpa: cgpa.cumulativeGpa } : {}),
@@ -439,6 +482,10 @@ export async function syncUniversityAll(deps: {
             }
           }
 
+          if (deps.signal?.aborted) {
+            throw new HayzenRpcError("Unavailable", `${uni.portalName} sync cancelled.`);
+          }
+
           // Registration status + holds
           emit({
             platform: "banner_sis",
@@ -447,42 +494,69 @@ export async function syncUniversityAll(deps: {
             done: 4,
             total: 5,
           });
-          if (activeTerm) {
+          if (activeTerm && !bannerExpiredMidSync) {
             const regRes = await portal(sis.regStatusProc ?? "bwskrsta.P_RegsStatusDisp", {
               method: "POST",
               body: new URLSearchParams({ term_in: activeTerm.code }).toString(),
             });
-            if (!regRes.redirectedToSso && !isBannerSessionExpired(regRes.html)) {
-              profileMerged = { ...profileMerged, ...parseBannerRegStatus(regRes.html) };
+            if (regRes.redirectedToSso || isBannerSessionExpired(regRes.html)) {
+              bannerExpiredMidSync = true;
+            } else {
+              const regProfile = parseBannerRegStatus(regRes.html);
+              if (Object.keys(regProfile).length > 0) hasProfileData = true;
+              profileMerged = { ...profileMerged, ...regProfile };
             }
           }
           let holds: StudentHold[] = [];
-          const holdRes = await portal(sis.holdsProc ?? "bwskoacc.P_ViewHold");
-          if (!holdRes.redirectedToSso && !isBannerSessionExpired(holdRes.html)) {
-            holds = parseBannerHolds(holdRes.html);
+          let holdsSynced = false;
+          if (!bannerExpiredMidSync) {
+            const holdRes = await portal(sis.holdsProc ?? "bwskoacc.P_ViewHold");
+            if (holdRes.redirectedToSso || isBannerSessionExpired(holdRes.html)) {
+              bannerExpiredMidSync = true;
+            } else if (holdRes.status === 200) {
+              holds = parseBannerHolds(holdRes.html);
+              holdsSynced = true;
+            }
           }
 
-          const sisSaved = await deps.store.applySisSync({
-            universityId,
-            meetings,
-            exams,
-            transcript,
-            holds,
-            profile: profileMerged,
-            sources,
-            termLabel,
-            syncedAt,
-          });
-          meetingsSynced = sisSaved.meetingsSynced;
-          examsSynced = sisSaved.examsSynced;
-          transcriptCoursesSynced = sisSaved.transcriptCoursesSynced;
-          emit({
-            platform: "banner_sis",
-            phase: "done",
-            message: `Synced ${meetingsSynced} class meetings${termLabel ? ` (${termLabel})` : ""} and ${examsSynced} exams from ${uni.portalName}.`,
-            done: 5,
-            total: 5,
-          });
+          if (deps.signal?.aborted) {
+            throw new HayzenRpcError("Unavailable", `${uni.portalName} sync cancelled.`);
+          }
+
+          if (bannerExpiredMidSync && meetings.length === 0 && exams.length === 0 && transcript.length === 0 && !holdsSynced) {
+            const msg = `${uni.portalName} session expired during sync. Sign in again to refresh SSO.`;
+            await deps.store.saveConnection(
+              transitionConnection(prevSis, "banner_sis", universityId, {
+                kind: "needs_reauth",
+                attemptAt: syncedAt,
+                error: msg,
+              })!,
+            );
+            emit({ platform: "banner_sis", phase: "needs_reauth", message: msg, done: 4, total: 5 });
+          } else {
+            const sisSaved = await deps.store.applySisSync({
+              universityId,
+              meetings,
+              exams,
+              transcript,
+              holds,
+              holdsSynced,
+              ...(hasProfileData ? { profile: profileMerged } : {}),
+              sources,
+              termLabel,
+              syncedAt,
+            });
+            meetingsSynced = sisSaved.meetingsSynced;
+            examsSynced = sisSaved.examsSynced;
+            transcriptCoursesSynced = sisSaved.transcriptCoursesSynced;
+            emit({
+              platform: "banner_sis",
+              phase: "done",
+              message: `Synced ${meetingsSynced} class meetings${termLabel ? ` (${termLabel})` : ""} and ${examsSynced} exams from ${uni.portalName}.`,
+              done: 5,
+              total: 5,
+            });
+          }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : `${uni.portalName} sync failed.`;
@@ -556,9 +630,10 @@ export async function syncUniversityAll(deps: {
               done: 1,
               total: 2,
             });
-            const resolvedPath = readHref.startsWith("/")
-              ? readHref
-              : `/selfservice/audit/${readHref.replace(/^\.\//, "")}`;
+            const resolvedPath = resolveSameOriginPortalPath(audit.origin, "/selfservice/audit/", readHref);
+            if (!resolvedPath) {
+              throw new HayzenRpcError("Invalid", "Blocked unsafe or cross-origin degree audit link.");
+            }
             const readRes = await deps.bridge.fetchPortalPage(
               universityId,
               {
@@ -677,4 +752,8 @@ export async function syncUniversityAll(deps: {
     transcriptCoursesSynced,
     changesProposed,
   };
+  };
+  return deps.brightspace.runExclusiveOperation
+    ? deps.brightspace.runExclusiveOperation(runBody)
+    : runBody();
 }

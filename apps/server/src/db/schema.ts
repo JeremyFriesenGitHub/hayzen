@@ -32,9 +32,29 @@ export function migrateSqliteDatabase(db: DatabaseSync): void {
   const row = db.prepare("PRAGMA user_version").get() as { user_version: number } | undefined;
   const version = row?.user_version ?? 0;
 
+  if (version > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `Database schema version ${version} is newer than supported version ${CURRENT_SCHEMA_VERSION}.`,
+    );
+  }
+
+  const runMigration = (sql: string) => {
+    db.exec("BEGIN IMMEDIATE;");
+    try {
+      db.exec(sql);
+      db.exec("COMMIT;");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // Already rolled back
+      }
+      throw err;
+    }
+  };
+
   if (version < 1) {
-    db.exec(`
-      BEGIN IMMEDIATE;
+    runMigration(`
 
       CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
@@ -123,13 +143,11 @@ export function migrateSqliteDatabase(db: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages (thread_id, created_at);
 
       PRAGMA user_version = 1;
-      COMMIT;
     `);
   }
 
   if (version < 2) {
-    db.exec(`
-      BEGIN IMMEDIATE;
+    runMigration(`
 
       CREATE TABLE IF NOT EXISTS exams (
         id TEXT PRIMARY KEY,
@@ -151,13 +169,11 @@ export function migrateSqliteDatabase(db: DatabaseSync): void {
       );
 
       PRAGMA user_version = 2;
-      COMMIT;
     `);
   }
 
   if (version < 3) {
-    db.exec(`
-      BEGIN IMMEDIATE;
+    runMigration(`
 
       CREATE TABLE IF NOT EXISTS materials (
         id TEXT PRIMARY KEY,
@@ -220,7 +236,6 @@ export function migrateSqliteDatabase(db: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_flashcards_course ON flashcards (course_id, due_at ASC);
 
       PRAGMA user_version = 3;
-      COMMIT;
     `);
   }
 }

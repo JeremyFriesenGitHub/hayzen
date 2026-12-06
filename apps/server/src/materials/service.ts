@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { extname } from "node:path";
 import {
   HayzenRpcError,
@@ -10,7 +10,10 @@ import {
 import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
 import { extractDocumentPages, writeBlob } from "./blob-store.js";
 
-const MAX_IMPORT_BYTES = 20 * 1024 * 1024; // 20 MiB per dropped file
+const MAX_IMPORT_BYTES = 20 * 1024 * 1024; // 20 MiB per dropped or downloaded file
+const MAX_BASE64_CHARS = Math.ceil((MAX_IMPORT_BYTES * 4) / 3) + 1024;
+const VALID_MIME_RE = /^[a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,127}$/;
+const NUMERIC_ID_RE = /^\d+$/;
 
 const MIME_BY_EXT: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -32,9 +35,22 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 export function guessMimeType(fileName: string, explicit?: string): string {
-  if (explicit && explicit !== "application/octet-stream") return explicit;
+  const cleanExplicit = explicit?.split(";")[0]?.trim().toLowerCase();
+  if (cleanExplicit && cleanExplicit !== "application/octet-stream" && VALID_MIME_RE.test(cleanExplicit)) {
+    return cleanExplicit;
+  }
   const ext = extname(fileName).toLowerCase();
-  return MIME_BY_EXT[ext] ?? explicit ?? "application/octet-stream";
+  return MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+function safeDecodeFileName(raw: string): string {
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    decoded = raw;
+  }
+  return decoded.replace(/[\\/\u0000-\u001f\u007f]+/g, "_").replace(/\.\./g, "_").trim().slice(0, 260);
 }
 
 export async function importLocalMaterial(
@@ -51,6 +67,12 @@ export async function importLocalMaterial(
   },
 ): Promise<CourseMaterial> {
   const isBase64 = input.isBase64 !== false;
+  if (isBase64 && input.content.length > MAX_BASE64_CHARS) {
+    throw new HayzenRpcError("Invalid", `File exceeds the ${MAX_IMPORT_BYTES / (1024 * 1024)} MB import limit.`);
+  }
+  if (!isBase64 && Buffer.byteLength(input.content, "utf8") > MAX_IMPORT_BYTES) {
+    throw new HayzenRpcError("Invalid", `File exceeds the ${MAX_IMPORT_BYTES / (1024 * 1024)} MB import limit.`);
+  }
   const bytes = isBase64 ? Buffer.from(input.content, "base64") : Buffer.from(input.content, "utf8");
   if (bytes.byteLength === 0) {
     throw new HayzenRpcError("Invalid", "Cannot import an empty file.");
@@ -59,26 +81,29 @@ export async function importLocalMaterial(
     throw new HayzenRpcError("Invalid", `File exceeds the ${MAX_IMPORT_BYTES / (1024 * 1024)} MB import limit.`);
   }
 
-  const mimeType = guessMimeType(input.fileName, input.mimeType);
-  const { sha256, byteSize } = writeBlob(dataDir, bytes);
+  const safeFileName = safeDecodeFileName(input.fileName) || "document";
+  const mimeType = guessMimeType(safeFileName, input.mimeType);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   const now = new Date().toISOString();
 
   // Deduplicate identical file already imported into the same course
-  const existingByHash = await store.getMaterialBySha256(sha256);
+  const existingByHash = await store.getMaterialBySha256(sha256, input.courseId);
   if (existingByHash && existingByHash.courseId === input.courseId && existingByHash.downloadState === "indexed") {
     return existingByHash;
   }
 
-  const { pageCount, pages } = extractDocumentPages(bytes, mimeType, input.fileName);
-  const cleanTitle = (input.title?.trim() || input.fileName.replace(/\.[^.]+$/, "")).slice(0, 300);
+  // Extract before writing blob so extraction failure doesn't orphan files on disk.
+  const { pageCount, pages } = extractDocumentPages(bytes, mimeType, safeFileName);
+  const { byteSize } = writeBlob(dataDir, bytes);
+  const cleanTitle = (input.title?.trim() || safeFileName.replace(/\.[^.]+$/, "")).slice(0, 300);
 
   const material: CourseMaterial = {
     id: `mat_${randomUUID().slice(0, 12)}` as MaterialId,
     ...(input.courseId ? { courseId: input.courseId } : {}),
     sourceKind: "local_import",
     modulePath: input.modulePath?.trim() ?? "Imported",
-    title: cleanTitle || input.fileName,
-    fileName: input.fileName.slice(0, 300),
+    title: cleanTitle || safeFileName,
+    fileName: safeFileName.slice(0, 300),
     mimeType,
     sha256,
     byteSize,
@@ -137,10 +162,10 @@ export function parseBrightspaceContentToc(
           if (!isFile) continue;
           const url = typeof t.Url === "string" ? t.Url : "";
           const rawFileName = url.split("/").pop()?.split("?")[0] ?? `${t.Title ?? "file"}.pdf`;
-          const fileName = decodeURIComponent(rawFileName).slice(0, 260) || "document.pdf";
+          const fileName = safeDecodeFileName(rawFileName) || "document.pdf";
           const mimeType = guessMimeType(fileName);
-          // Skip giant video/zip binaries from automatic indexing list unless standard study docs
-          if (/\.(mp4|mov|mkv|avi|zip|tar|gz|exe|dmg)$/i.test(fileName)) continue;
+          // Skip giant video/archive/executable binaries from automatic indexing list
+          if (/\.(mp4|mov|mkv|avi|webm|wav|mp3|zip|tar|gz|7z|rar|exe|dmg|iso)$/i.test(fileName)) continue;
 
           const id = `mat_bs_${orgUnitId}_${t.TopicId}` as MaterialId;
           if (seen.has(id)) continue;
@@ -195,11 +220,24 @@ export async function downloadBrightspaceMaterial(
     );
   }
 
+  if (!NUMERIC_ID_RE.test(mat.remoteOrgUnitId) || !NUMERIC_ID_RE.test(mat.remoteTopicId)) {
+    throw new HayzenRpcError("Invalid", "Material has invalid Brightspace identifiers.");
+  }
+
   const now = new Date().toISOString();
   const apiPath = `/d2l/api/le/1.75/${mat.remoteOrgUnitId}/content/topics/${mat.remoteTopicId}/file?stream=1`;
   const res = await bridge.fetchBinary(universityId, apiPath);
   if (res.redirectedToSso || res.status === 401) {
     throw new HayzenRpcError("Unauthorized", "Brightspace session expired — sign in again to download this file.");
+  }
+  if (res.bytes.byteLength > MAX_IMPORT_BYTES) {
+    const failed: CourseMaterial = {
+      ...mat,
+      downloadState: "error",
+      error: `File exceeds the ${MAX_IMPORT_BYTES / (1024 * 1024)} MB download limit.`,
+      updatedAt: now,
+    };
+    return store.upsertMaterial(failed);
   }
   if (res.status !== 200 || res.bytes.byteLength === 0) {
     const failed: CourseMaterial = {
@@ -212,8 +250,8 @@ export async function downloadBrightspaceMaterial(
   }
 
   const mimeType = guessMimeType(mat.fileName, res.contentType);
-  const { sha256, byteSize } = writeBlob(dataDir, res.bytes);
   const { pageCount, pages } = extractDocumentPages(res.bytes, mimeType, mat.fileName);
+  const { sha256, byteSize } = writeBlob(dataDir, res.bytes);
   const indexed: CourseMaterial = {
     ...mat,
     mimeType,

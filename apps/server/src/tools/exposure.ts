@@ -65,7 +65,7 @@ function scoreTool(tool: Pick<HayzenToolDef, "name" | "description">, terms: Rea
     if (term === name) total += 100;
     else if (name.includes(term)) total += 5;
     else if (desc.includes(term)) total += 2;
-    const boosted = QUERY_SYNONYMS[term];
+    const boosted = Object.hasOwn(QUERY_SYNONYMS, term) ? QUERY_SYNONYMS[term] : undefined;
     if (boosted && boosted.includes(name)) total += 6;
   }
   return total;
