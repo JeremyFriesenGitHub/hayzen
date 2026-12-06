@@ -8,6 +8,7 @@ const desktopDir = resolve(here, "..");
 const outDir = resolve(desktopDir, "dist-electron");
 const serverWorkerEntry = resolve(desktopDir, "../server/src/db/sqlite-worker.ts");
 const serverAiEntry = resolve(desktopDir, "../server/src/ai/index.ts");
+const updaterEntry = resolve(desktopDir, "src/updates/engine.ts");
 
 rmSync(outDir, { recursive: true, force: true });
 
@@ -24,6 +25,16 @@ const lazyAiExternalPlugin = {
   },
 };
 
+/** Same idea for electron-updater: it loads 15s after launch, never during cold start. */
+const lazyUpdaterExternalPlugin = {
+  name: "hayzen-lazy-updater-chunk",
+  setup(b) {
+    b.onResolve({ filter: /^\.\/engine\.js$/ }, (args) =>
+      args.importer.includes("updates") ? { path: "./updater.cjs", external: true } : undefined,
+    );
+  },
+};
+
 await Promise.all([
   build({
     bundle: true,
@@ -33,7 +44,7 @@ await Promise.all([
     sourcemap: true,
     minify: true,
     external,
-    plugins: [lazyAiExternalPlugin],
+    plugins: [lazyAiExternalPlugin, lazyUpdaterExternalPlugin],
     entryPoints: [resolve(desktopDir, "src/main.ts")],
     outfile: resolve(outDir, "main.cjs"),
   }),
@@ -70,6 +81,17 @@ await Promise.all([
     entryPoints: [serverAiEntry],
     outfile: resolve(outDir, "ai-service.cjs"),
   }),
+  build({
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node22",
+    sourcemap: true,
+    minify: true,
+    external,
+    entryPoints: [updaterEntry],
+    outfile: resolve(outDir, "updater.cjs"),
+  }),
 ]);
 
-console.log("Built apps/desktop/dist-electron/{main,preload,sqlite-worker,ai-service}.cjs");
+console.log("Built apps/desktop/dist-electron/{main,preload,sqlite-worker,ai-service,updater}.cjs");

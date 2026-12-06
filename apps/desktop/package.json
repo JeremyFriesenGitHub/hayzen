@@ -8,16 +8,19 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
+    "dist": "node scripts/package.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
     "@hayzen/contracts": "workspace:*",
     "@hayzen/core": "workspace:*",
-    "@hayzen/server": "workspace:*"
+    "@hayzen/server": "workspace:*",
+    "electron-updater": "6.8.9"
   },
   "devDependencies": {
     "electron": "^36.2.0",
+    "electron-builder": "26.16.1",
     "esbuild": "^0.25.4"
   }
 }

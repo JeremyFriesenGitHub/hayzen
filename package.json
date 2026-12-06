@@ -21,6 +21,7 @@
     "dev:site": "pnpm --filter @hayzen/site dev",
     "build:site": "pnpm --filter @hayzen/site build",
     "build": "pnpm --filter @hayzen/contracts build && pnpm --filter @hayzen/core build && pnpm --filter @hayzen/server build && pnpm --filter @hayzen/web build && pnpm --filter @hayzen/desktop build",
+    "dist": "pnpm build && pnpm --filter @hayzen/desktop dist",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "profile:memory": "node scripts/profile-memory.mjs"

@@ -7,9 +7,20 @@ import { PROTOCOL_VERSION, type HayzenDesktopBootstrap, type UniversityId } from
 import { createServer, type HayzenServerInstance } from "@hayzen/server";
 import { createElectronBrightspaceBridge } from "./browser-session.js";
 import { createElectronSafeStorage } from "./safe-storage.js";
+import { startUpdateController } from "./updates/controller.js";
 
 const currentDir = __dirname;
 const bootStartMs = performance.now();
+
+// Installed builds are named "Hayzen", which would move userData away from the documented
+// `<appData>/@hayzen/desktop` folder that dev builds use. Pin it so an install keeps the same
+// hayzen-data/ (and so the single-instance lock stops dev and installed builds sharing one SQLite file).
+// HAYZEN_USER_DATA_DIR points smoke tests of a packaged build at a throwaway folder instead.
+const userDataOverride = process.env.HAYZEN_USER_DATA_DIR;
+app.setPath(
+  "userData",
+  userDataOverride && isAbsolute(userDataOverride) ? userDataOverride : join(app.getPath("appData"), "@hayzen", "desktop"),
+);
 
 // Register stable app://hayzen origin before app.whenReady() so WS Origin checks are strict
 protocol.registerSchemesAsPrivileged([
@@ -362,18 +373,37 @@ if (!gotLock) {
     }
 
     const lanEnabled = process.env.HAYZEN_ALLOW_LAN === "1" || existsSync(join(dataDir, "lan-pairing.enabled"));
-    serverInstance = await createServer({
-      ...(lanEnabled ? { host: "0.0.0.0" } : {}),
+    const startServer = () =>
+      createServer({
+        ...(lanEnabled ? { host: "0.0.0.0" } : {}),
+        dataDir,
+        workerScriptPath,
+        secrets,
+        bridge,
+        openExternal: async (url) => {
+          if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+            await shell.openExternal(url);
+          }
+        },
+        allowedOrigins,
+      });
+    serverInstance = await startServer();
+
+    startUpdateController({
       dataDir,
-      workerScriptPath,
-      secrets,
-      bridge,
-      openExternal: async (url) => {
-        if (typeof url === "string" && /^https?:\/\//i.test(url)) {
-          await shell.openExternal(url);
-        }
+      // Close SQLite and the RPC server before the installer replaces the app files.
+      beforeInstall: async () => {
+        const srv = serverInstance;
+        serverInstance = null;
+        await srv?.close();
       },
-      allowedOrigins,
+      // The renderer re-runs bootstrap on reconnect, so a fresh server is picked up transparently.
+      afterInstallFailed: async () => {
+        serverInstance ??= await startServer();
+      },
+      openExternal: async (url) => {
+        if (/^https:\/\//i.test(url)) await shell.openExternal(url);
+      },
     });
 
     ipcMain.handle("hayzen:bootstrap", (): HayzenDesktopBootstrap => ({
