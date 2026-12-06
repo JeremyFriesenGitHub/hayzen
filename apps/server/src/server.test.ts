@@ -45,6 +45,39 @@ const stubAi: AiService = {
 };
 
 describe("SqliteSemesterStore", () => {
+  it("edits tasks, deletes only hand-added assessments, renames threads, and keeps appearance settings", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    try {
+      const sem = await store.getSemester();
+      const course = sem.courses[0]!;
+
+      const task = await store.createTask({ title: "Read ch. 4", courseId: course.id, due: { date: "2026-10-01", tz: "America/Toronto", dateOnly: true } });
+      const edited = await store.updateTask({ id: task.id, title: "Read ch. 4 and 5", courseId: null, due: null });
+      expect(edited.title).toBe("Read ch. 4 and 5");
+      expect(edited.courseId).toBeUndefined();
+      expect(edited.due).toBeUndefined();
+      expect((await store.getSemester()).tasks.find((t) => t.id === task.id)?.title).toBe("Read ch. 4 and 5");
+
+      const manual = await store.createAssessment({ courseId: course.id, title: "Bonus quiz", kind: "Quiz", weight: 2 });
+      expect(await store.deleteAssessment(manual.id)).toBe(true);
+      expect((await store.getSemester()).assessments.some((a) => a.id === manual.id)).toBe(false);
+      const synced = sem.assessments.find((a) => a.sourceIds.length > 0 || a.brightspaceKey);
+      if (synced) await expect(store.deleteAssessment(synced.id)).rejects.toThrow(/next sync/);
+
+      const thread = await store.createThread("Exam prep");
+      const renamed = await store.renameThread(thread.id, "  Midterm plan  ");
+      expect(renamed.title).toBe("Midterm plan");
+      await expect(store.renameThread(thread.id, "   ")).rejects.toThrow();
+
+      const settings = await store.updateSettings({ themeId: "grove", contrast: "more", textSize: "large", clock: "24h", reminders: true });
+      expect(settings).toMatchObject({ themeId: "grove", contrast: "more", textSize: "large", clock: "24h", reminders: true });
+      expect((await store.getSettings()).themeId).toBe("grove");
+    } finally {
+      await store.close();
+    }
+  });
+
   it("isolates demo.db from hayzen.db and supports transactional approve + undo receipts", async () => {
     const dir = makeTempDir();
     const store = createSqliteSemesterStore({ dataDir: dir });

@@ -172,6 +172,7 @@ export interface SemesterStore {
     state?: AssessmentState | undefined;
     notes?: string | undefined;
   }) => Promise<Assessment>;
+  readonly deleteAssessment: (id: AssessmentId) => Promise<boolean>;
 
   // Tasks
   readonly createTask: (input: {
@@ -181,6 +182,12 @@ export interface SemesterStore {
     due?: DueAt | undefined;
   }) => Promise<Task>;
   readonly toggleTask: (id: TaskId, done?: boolean) => Promise<Task>;
+  readonly updateTask: (input: {
+    id: TaskId;
+    title?: string | undefined;
+    courseId?: CourseId | null | undefined;
+    due?: DueAt | null | undefined;
+  }) => Promise<Task>;
   readonly deleteTask: (id: TaskId) => Promise<boolean>;
 
   // Sources
@@ -267,6 +274,7 @@ export interface SemesterStore {
   readonly listThreads: () => Promise<ReadonlyArray<ChatThread>>;
   readonly getThread: (threadId: ThreadId) => Promise<ChatThreadDetail | null>;
   readonly createThread: (title: string) => Promise<ChatThread>;
+  readonly renameThread: (threadId: ThreadId, title: string) => Promise<ChatThread>;
   readonly deleteThread: (threadId: ThreadId) => Promise<boolean>;
   readonly appendMessage: (message: ChatMessage) => Promise<ChatMessage>;
 

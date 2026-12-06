@@ -400,6 +400,23 @@ export class SqliteEngine {
     return { assessment: next, revision: this.bumpRevision() };
   }
 
+  /** Removes an assessment the student added by hand. Synced ones would just come back. */
+  deleteAssessment(id: AssessmentId): { deleted: boolean; revision: number } {
+    const row = this.activeDb.prepare("SELECT json FROM assessments WHERE id = ?").get(id) as
+      | { json: string }
+      | undefined;
+    if (!row) return { deleted: false, revision: this.getRevision() };
+    const existing = JSON.parse(row.json) as Assessment;
+    if (existing.brightspaceKey || existing.sourceIds.length > 0) {
+      throw new HayzenRpcError(
+        "Invalid",
+        "This assessment comes from your university and would return on the next sync. Mark it excused instead.",
+      );
+    }
+    this.activeDb.prepare("DELETE FROM assessments WHERE id = ?").run(id);
+    return { deleted: true, revision: this.bumpRevision() };
+  }
+
   createTask(input: {
     title: string;
     courseId?: CourseId | undefined;
@@ -440,6 +457,30 @@ export class SqliteEngine {
       .prepare("UPDATE tasks SET done = ?, json = ? WHERE id = ?")
       .run(nextDone ? 1 : 0, JSON.stringify(updated), updated.id);
     return { task: updated, revision: this.bumpRevision() };
+  }
+
+  updateTask(input: {
+    id: TaskId;
+    title?: string | undefined;
+    courseId?: CourseId | null | undefined;
+    due?: DueAt | null | undefined;
+  }): { task: Task; revision: number } {
+    const row = this.activeDb.prepare("SELECT json FROM tasks WHERE id = ?").get(input.id) as
+      | { json: string }
+      | undefined;
+    if (!row) throw new HayzenRpcError("NotFound", `Task ${input.id} not found.`);
+    const next: Task = { ...(JSON.parse(row.json) as Task) };
+    if (input.title !== undefined) next.title = input.title;
+    if (input.courseId === null) delete (next as { courseId?: CourseId }).courseId;
+    else if (input.courseId !== undefined) {
+      const courseExists = this.activeDb.prepare("SELECT 1 FROM courses WHERE id = ?").get(input.courseId);
+      if (!courseExists) throw new HayzenRpcError("NotFound", `Course ${input.courseId} not found.`);
+      next.courseId = input.courseId;
+    }
+    if (input.due === null) delete (next as { due?: DueAt }).due;
+    else if (input.due !== undefined) next.due = input.due;
+    this.activeDb.prepare("UPDATE tasks SET json = ? WHERE id = ?").run(JSON.stringify(next), next.id);
+    return { task: next, revision: this.bumpRevision() };
   }
 
   deleteTask(id: TaskId): { deleted: boolean; revision: number } {
@@ -1195,6 +1236,16 @@ export class SqliteEngine {
       .prepare("INSERT INTO chat_threads (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
       .run(id, cleanTitle, now, now);
     return { id, title: cleanTitle, createdAt: now, updatedAt: now, messageCount: 0 };
+  }
+
+  renameThread(threadId: ThreadId, title: string): ChatThread {
+    const clean = title.trim().slice(0, 80);
+    if (!clean) throw new HayzenRpcError("Invalid", "A thread needs a title.");
+    const res = this.activeDb.prepare("UPDATE chat_threads SET title = ? WHERE id = ?").run(clean, threadId);
+    if (Number(res.changes) === 0) throw new HayzenRpcError("NotFound", `Thread ${threadId} not found.`);
+    const thread = this.listThreads().find((t) => t.id === threadId);
+    if (!thread) throw new HayzenRpcError("NotFound", `Thread ${threadId} not found.`);
+    return thread;
   }
 
   deleteThread(threadId: ThreadId): boolean {

@@ -737,11 +737,15 @@ async function dispatchUnary(
       return store.createAssessment(input as never);
     case "assessment.update":
       return store.updateAssessment(input as never);
+    case "assessment.delete":
+      return { deleted: await store.deleteAssessment(input.id as never) };
 
     case "task.create":
       return store.createTask(input as never);
     case "task.toggle":
       return store.toggleTask(input.id as never, input.done as boolean | undefined);
+    case "task.update":
+      return store.updateTask(input as never);
     case "task.delete":
       return { deleted: await store.deleteTask(input.id as never) };
 
@@ -810,6 +814,8 @@ async function dispatchUnary(
     }
     case "chat.cancel":
       return { cancelled: ai.cancelChat(input.threadId as never) };
+    case "chat.thread.rename":
+      return store.renameThread(input.threadId as never, input.title as string);
     case "chat.thread.delete":
       return { deleted: await store.deleteThread(input.threadId as never) };
 

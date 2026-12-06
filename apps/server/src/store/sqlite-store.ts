@@ -158,6 +158,11 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
       void notify(res.revision);
       return res.assessment;
     },
+    async deleteAssessment(id) {
+      const res = await call<{ deleted: boolean; revision: number }>("deleteAssessment", id);
+      if (res.deleted) void notify(res.revision);
+      return res.deleted;
+    },
 
     async createTask(input) {
       const res = await call<{ task: Awaited<ReturnType<SemesterStore["createTask"]>>; revision: number }>("createTask", input);
@@ -166,6 +171,11 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     },
     async toggleTask(id, done) {
       const res = await call<{ task: Awaited<ReturnType<SemesterStore["toggleTask"]>>; revision: number }>("toggleTask", id, done);
+      void notify(res.revision);
+      return res.task;
+    },
+    async updateTask(input) {
+      const res = await call<{ task: Awaited<ReturnType<SemesterStore["updateTask"]>>; revision: number }>("updateTask", input);
       void notify(res.revision);
       return res.task;
     },
@@ -260,6 +270,7 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     listThreads: () => call("listThreads"),
     getThread: (threadId) => call("getThread", threadId),
     createThread: (title) => call("createThread", title),
+    renameThread: (threadId, title) => call("renameThread", threadId, title),
     deleteThread: (threadId) => call("deleteThread", threadId),
     appendMessage: (message) => call("appendMessage", message),
 
