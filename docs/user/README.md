@@ -4,6 +4,10 @@ Hayzen is a 100% free, open-source, local-first AI desktop workspace for univers
 
 ## 1. Connect Your University (1-Click Sign in & Sync)
 
+The first time you open Hayzen, a one-page setup asks for two things: your university, and (optionally) an AI. It finds Claude Code, Codex and Antigravity already installed on your computer, so using one is a single click. You can skip setup with **Explore sample data first** and come back any time from **Settings → University → Open setup**. Quitting halfway is fine: setup picks up where you left off.
+
+To connect later, or to sign in again:
+
 1. Open **Settings → University** (or click the **University** status pill at the bottom of the sidebar) and choose your school.
 2. Click **Sign in & sync** to open your university's official login page (including Duo / MFA) and immediately run a sync once authenticated. Hayzen never sees or stores your university password.
 3. On single-SSO schools like **Carleton University**, that one login automatically syncs:

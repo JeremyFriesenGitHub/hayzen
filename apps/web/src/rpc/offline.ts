@@ -33,6 +33,7 @@ export class OfflinePreviewTransport implements RpcTransport {
     timezone: "America/Toronto",
     universityId: "carleton",
     mcpEnabled: false,
+    onboardingCompletedAt: null,
   };
   private readonly revisionListeners = new Set<(e: RpcOutput<"semester.subscribe">) => void>();
   private snapshots = new Map<string, unknown>();

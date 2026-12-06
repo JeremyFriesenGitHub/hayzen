@@ -1,4 +1,4 @@
-import { Outlet, useRouterState } from "@tanstack/react-router";
+import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { AlertTriangle, Loader2, PanelLeftOpen, PanelRight, PanelRightClose, RefreshCw, Search } from "lucide-react";
 import { AddDialogs } from "./components/AddDialogs";
 import { MOD_KEY } from "./components/bits";
@@ -11,9 +11,53 @@ import { SideView } from "./components/sideview/SideView";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Kbd, KbdGroup } from "./components/ui/kbd";
+import { useEffect, useRef, useState } from "react";
 import { PROVIDER_LABEL } from "./lib/connections";
 import { cx } from "./lib/format";
+import { resolveFirstRun, type FirstRunDecision } from "./lib/onboarding";
 import { useHayzen, useStudy, useUi } from "./state/store";
+
+const FIRST_RUN_DECISION_TIMEOUT_MS = 4_000;
+
+/**
+ * Decides once per launch whether home opens first-run setup (pattern from t3code's FirstRunGate, MIT).
+ * The first settled decision sticks, so syncing midway through setup doesn't yank the page away.
+ * It fails open: if settings never load, the app opens normally after a short wait.
+ */
+function useFirstRun(): FirstRunDecision {
+  const { mode, settings, semester, updateSettings } = useHayzen();
+  const { decision, persistCompletion } = resolveFirstRun({ mode, settings, semester });
+  const latched = useRef<FirstRunDecision | null>(null);
+  if (latched.current === null && decision !== "pending") latched.current = decision;
+  const [timedOut, setTimedOut] = useState(false);
+
+  useEffect(() => {
+    if (decision !== "pending") return;
+    const timer = window.setTimeout(() => setTimedOut(true), FIRST_RUN_DECISION_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [decision]);
+
+  // Students who used Hayzen before setup existed never get it later.
+  const persist = persistCompletion && latched.current === "app";
+  useEffect(() => {
+    if (persist) void updateSettings({ onboardingCompletedAt: new Date().toISOString() }).catch(() => undefined);
+  }, [persist, updateSettings]);
+
+  if (settings?.onboardingCompletedAt) return "app";
+  return latched.current ?? (timedOut ? "app" : "pending");
+}
+
+/** Setup gets the whole window: no sidebar or workspace bars, just a strip to drag the frameless window by. */
+function WelcomeShell() {
+  return (
+    <div className="flex h-full flex-col bg-bg">
+      <div className="drag-region h-(--titlebar-h) flex-none" />
+      <main id="main" className="min-h-0 flex-1 overflow-y-auto">
+        <Outlet />
+      </main>
+    </div>
+  );
+}
 
 /** Full-page state before the first semester snapshot arrives. Honest about why. */
 function Boot() {
@@ -190,7 +234,16 @@ export function AppShell() {
   const { semester } = useHayzen();
   const { sideView } = useStudy();
   const location = useRouterState({ select: (s) => s.location.pathname });
-  if (!semester) return <Boot />;
+  const navigate = useNavigate();
+  const firstRun = useFirstRun();
+  // Setup opens by itself only from home, so a deep link (Settings, a course) always opens as asked.
+  const welcomeOwnsHome = firstRun === "welcome" && location === "/";
+  useEffect(() => {
+    if (welcomeOwnsHome) void navigate({ to: "/welcome", replace: true });
+  }, [welcomeOwnsHome, navigate]);
+
+  if (!semester || firstRun === "pending" || welcomeOwnsHome) return <Boot />;
+  if (location === "/welcome") return <WelcomeShell />;
   const isAssistant = location === "/";
   const sideMaximized = sideView.open && sideView.maximized;
   return (

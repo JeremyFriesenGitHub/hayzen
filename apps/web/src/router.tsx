@@ -88,6 +88,13 @@ const settingsRoute = createRoute({
   component: lazyRouteComponent(() => import("./routes/settings")),
 });
 
+// First-run setup. AppShell renders it without the workspace chrome.
+const welcomeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/welcome",
+  component: lazyRouteComponent(() => import("./routes/welcome")),
+});
+
 const routeTree = rootRoute.addChildren([
   assistantRoute,
   askRedirectRoute,
@@ -98,6 +105,7 @@ const routeTree = rootRoute.addChildren([
   degreeRoute,
   inboxRoute,
   settingsRoute,
+  welcomeRoute,
 ]);
 
 // Hash history: works identically under `app://hayzen`, `vite dev` and a file preview.

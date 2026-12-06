@@ -6,7 +6,7 @@ import type {
   ProviderConfig,
   UniversityId,
 } from "@hayzen/contracts";
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   AlertCircle,
   Check,
@@ -240,6 +240,7 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
 function University({ onError }: { readonly onError: (m: string | null) => void }) {
   const { settings, updateSettings, semester, transport, syncAll, syncing, syncProgress, refresh, mode } = useHayzen();
   const { setConnectOpen } = useUi();
+  const navigate = useNavigate();
   const now = useNow();
   const universities = useUniversities();
   const current = settings?.universityId ?? semester?.universityId ?? "carleton";
@@ -308,6 +309,18 @@ function University({ onError }: { readonly onError: (m: string | null) => void 
         <div className="px-4 py-3">
           <CapabilityChips summary={summary} />
         </div>
+
+        {mode === "live" && (
+          <SettingsRow
+            title="Setup"
+            description="Walk through connecting your university and choosing an AI again."
+            control={
+              <Button size="sm" variant="outline" onClick={() => void navigate({ to: "/welcome" })}>
+                Open setup
+              </Button>
+            }
+          />
+        )}
 
         {visiblePlatforms.map((p) => {
           const c = connectionOf(semester?.connections, p);
