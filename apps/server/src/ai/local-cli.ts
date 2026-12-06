@@ -1,7 +1,8 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import type { ChatMessage, SourceId } from "@hayzen/contracts";
 import {
   computeCgpaSummary,
@@ -66,7 +67,47 @@ function resolveCandidatePaths(id: LocalCliProviderId): ReadonlyArray<string> {
   return [join(home, ".local", "bin", "codex"), "/usr/local/bin/codex", "codex"];
 }
 
-export function resolveLocalCliBinary(id: LocalCliProviderId): ResolvedBinary | null {
+const execFileAsync = promisify(execFile);
+
+interface ExecResult {
+  readonly ok: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error;
+}
+
+/**
+ * Runs a short probe without blocking the event loop: the server shares Electron's main process,
+ * so a synchronous spawn here would freeze the window while first-run setup looks for CLIs.
+ */
+async function execProbe(
+  command: string,
+  args: ReadonlyArray<string>,
+  options: { readonly timeout: number; readonly shell?: boolean; readonly cwd?: string },
+): Promise<ExecResult> {
+  try {
+    const { stdout, stderr } = await execFileAsync(command, [...args], {
+      encoding: "utf8",
+      timeout: options.timeout,
+      windowsHide: true,
+      ...(options.shell ? { shell: true } : {}),
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+    });
+    return { ok: true, stdout, stderr };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: unknown };
+    // A non-zero exit still ran the binary; only spawn failures (ENOENT, EACCES, timeout kill) are errors.
+    const ran = typeof e.code === "number";
+    return {
+      ok: false,
+      stdout: e.stdout ?? "",
+      stderr: e.stderr ?? "",
+      ...(ran ? {} : { error: e }),
+    };
+  }
+}
+
+export async function resolveLocalCliBinary(id: LocalCliProviderId): Promise<ResolvedBinary | null> {
   const candidates = resolveCandidatePaths(id);
   for (const candidate of candidates) {
     if (candidate.includes("/") || candidate.includes("\\")) {
@@ -75,12 +116,8 @@ export function resolveLocalCliBinary(id: LocalCliProviderId): ResolvedBinary | 
       }
       continue;
     }
-    const probe = spawnSync(process.platform === "win32" ? "where" : "which", [candidate], {
-      encoding: "utf8",
-      timeout: 3000,
-      windowsHide: true,
-    });
-    if (probe.status === 0 && probe.stdout.trim()) {
+    const probe = await execProbe(process.platform === "win32" ? "where" : "which", [candidate], { timeout: 3000 });
+    if (probe.ok && probe.stdout.trim()) {
       const first = probe.stdout.trim().split(/\r?\n/)[0]?.trim();
       if (first) return resolveWindowsCommand(first);
     }
@@ -88,8 +125,10 @@ export function resolveLocalCliBinary(id: LocalCliProviderId): ResolvedBinary | 
   return null;
 }
 
-export function probeLocalCli(id: LocalCliProviderId): { ok: boolean; message: string; models?: string[] } {
-  const bin = resolveLocalCliBinary(id);
+export async function probeLocalCli(
+  id: LocalCliProviderId,
+): Promise<{ ok: boolean; message: string; models?: string[] }> {
+  const bin = await resolveLocalCliBinary(id);
   if (!bin) {
     const name = id === "claude_cli" ? "claude" : id === "agy_cli" ? "agy" : "codex";
     return {
@@ -98,11 +137,9 @@ export function probeLocalCli(id: LocalCliProviderId): { ok: boolean; message: s
     };
   }
   const versionFlag = id === "agy_cli" ? "--help" : "--version";
-  const res = spawnSync(bin.command, [...bin.prefixArgs, versionFlag], {
-    encoding: "utf8",
+  const res = await execProbe(bin.command, [...bin.prefixArgs, versionFlag], {
     timeout: 5000,
     shell: bin.shell,
-    windowsHide: true,
     cwd: tmpdir(),
   });
   const firstLine = `${res.stdout ?? ""}\n${res.stderr ?? ""}`
@@ -341,7 +378,7 @@ export async function* streamLocalCliChat(input: {
   readonly prompt: string;
   readonly signal: AbortSignal;
 }): AsyncGenerator<string> {
-  const bin = resolveLocalCliBinary(input.id);
+  const bin = await resolveLocalCliBinary(input.id);
   if (!bin) {
     throw new Error(`Local CLI for ${input.id} is not installed or not on PATH.`);
   }
@@ -425,6 +462,10 @@ export async function* streamLocalCliChat(input: {
   const childEnv = { ...process.env };
   delete childEnv.CLAUDECODE;
   delete childEnv.ELECTRON_RUN_AS_NODE;
+  // An unwrapped Windows .cmd shim runs its JS entrypoint through process.execPath. Inside the
+  // desktop app that binary is Hayzen.exe, which only behaves like `node` with this flag; without
+  // it the CLI would relaunch Hayzen (and hit the single-instance lock) instead of running.
+  if (bin.command === process.execPath && process.versions.electron) childEnv.ELECTRON_RUN_AS_NODE = "1";
 
   // With shell: true Node joins argv unquoted, so an empty value (claude's `--tools ""`) would vanish and a
   // command path with spaces would split. Every remaining arg is a fixed flag or SAFE_CLI_MODEL_RE-validated.
