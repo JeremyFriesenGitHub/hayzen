@@ -115,7 +115,10 @@ function ProfileCard() {
             {semester.degreeAudit?.inProgressCredits !== undefined && (
               <div
                 className="absolute inset-y-0 rounded-full bg-brand/35"
-                style={{ left: `${Math.min(100, (earned / required) * 100)}%`, width: `${Math.min(100 - (earned / required) * 100, (semester.degreeAudit.inProgressCredits / required) * 100)}%` }}
+                style={{
+                  left: `${Math.min(100, (earned / required) * 100)}%`,
+                  width: `${Math.max(0, Math.min(100 - (earned / required) * 100, (semester.degreeAudit.inProgressCredits / required) * 100))}%`,
+                }}
               />
             )}
           </div>
@@ -534,8 +537,8 @@ function DegreeAudit() {
           )}
         </div>
         <ul className="divided">
-          {(grouped ? remaining : reqs).map((r) => (
-            <RequirementRow key={r.title} r={r} />
+          {(grouped ? remaining : reqs).map((r, i) => (
+            <RequirementRow key={`${r.title}:${i}`} r={r} />
           ))}
           {grouped && (
             <>
@@ -550,7 +553,7 @@ function DegreeAudit() {
                   Completed requirements <span className="nums text-fg-subtle">({done.length})</span>
                 </button>
               </li>
-              {completedOpen && done.map((r) => <RequirementRow key={r.title} r={r} />)}
+              {completedOpen && done.map((r, i) => <RequirementRow key={`${r.title}:${i}`} r={r} />)}
             </>
           )}
           {reqs.length === 0 && (

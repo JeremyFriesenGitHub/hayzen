@@ -501,14 +501,11 @@ const NowContext = createContext<Date>(new Date());
 function createInitialTransport(): RpcTransport {
   const resolver = detectEndpointResolver();
   if (resolver) {
-    const client = new LiveRpcClient(resolver);
-    client.start();
-    return client;
+    return new LiveRpcClient(resolver);
   }
   // No bridge and no configured URL. Only a local `vite dev` preview may fall back to demo data.
   if (import.meta.env.DEV) return new OfflinePreviewTransport();
-  const client = new LiveRpcClient(() => Promise.reject(new Error("unconfigured")));
-  return client;
+  return new LiveRpcClient(() => Promise.reject(new Error("unconfigured")));
 }
 
 export function HayzenProvider({ children }: { readonly children: ReactNode }) {
@@ -529,12 +526,13 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   // ── Status tracking (+ dev-only fallback to Offline preview if no server ever answered) ──
   useEffect(() => {
     if (transport.mode === "offline") return;
+    const live = transport as LiveRpcClient;
     if (!detectEndpointResolver()) {
-      (transport as LiveRpcClient).stop();
+      live.stop();
       setStatus({ kind: "unconfigured" });
       return;
     }
-    return transport.onStatus((s) => {
+    const off = live.onStatus((s) => {
       if (s.kind === "open") everOpened.current = true;
       if (
         import.meta.env.DEV &&
@@ -542,12 +540,17 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
         !everOpened.current &&
         s.kind === "reconnecting"
       ) {
-        (transport as LiveRpcClient).stop();
+        live.stop();
         setTransport(new OfflinePreviewTransport());
         return;
       }
       setStatus(s);
     });
+    live.start();
+    return () => {
+      off();
+      live.stop();
+    };
   }, [transport]);
 
   // ── Semester read model: coalesced refreshes ──

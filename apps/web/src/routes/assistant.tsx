@@ -514,6 +514,8 @@ export default function AssistantPage() {
   const scroller = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const autoSent = useRef(false);
+  const activeThreadRef = useRef(threadId);
+  activeThreadRef.current = threadId;
 
   const providerReady = providerState.providers === null ? null : providerState.selected !== null;
 
@@ -523,6 +525,13 @@ export default function AssistantPage() {
       return;
     }
     if (turn?.running && turnThread.current === threadId) return;
+    // Switching away from another thread while it streams: detach its UI turn state so streams never cross-pollinate.
+    if (turn && turnThread.current !== threadId) {
+      cancelRef.current?.();
+      cancelRef.current = null;
+      setTurn(null);
+      turnThread.current = null;
+    }
     let alive = true;
     setLoadError(null);
     transport.call("chat.thread.get", { threadId }).then(
@@ -564,11 +573,12 @@ export default function AssistantPage() {
   const send = useCallback(
     (prompt: string) => {
       const text = prompt.trim();
-      if (!text || turn?.running) return;
+      if (!text || turn?.running || providerReady === false) return;
       const contextItems = [...composerContext];
       setDraft("");
       clearContextItems();
       setLoadError(null);
+      let streamThreadId = threadId;
       turnThread.current = threadId;
       setTurn({ prompt: text, text: "", tools: [], proposed: [], error: null, running: true, contextItems });
       const selected = providerState.selected;
@@ -584,10 +594,14 @@ export default function AssistantPage() {
         },
         {
           onEvent: (evt) => {
-            if (!turnThread.current) {
+            if (!streamThreadId) {
+              streamThreadId = evt.threadId;
               turnThread.current = evt.threadId;
+              activeThreadRef.current = evt.threadId;
               void navigate({ search: { thread: evt.threadId }, replace: true });
             }
+            // Ignore late events if the user navigated to a different thread.
+            if (activeThreadRef.current !== streamThreadId) return;
             if (evt.type === "done") {
               setMessages((ms) => [
                 ...ms,
@@ -628,20 +642,28 @@ export default function AssistantPage() {
           },
           onEnd: () => {
             cancelRef.current = null;
-            setTurn((t) => (t ? { ...t, running: false } : t));
             reloadThreads();
-            if (turnThread.current) {
-              transport.call("chat.thread.get", { threadId: turnThread.current }).then((d) => setMessages(d.messages), () => undefined);
+            if (streamThreadId && activeThreadRef.current === streamThreadId) {
+              setTurn((t) => (t ? { ...t, running: false } : t));
+              const expectedId = streamThreadId;
+              transport.call("chat.thread.get", { threadId: expectedId }).then(
+                (d) => {
+                  if (activeThreadRef.current === expectedId) setMessages(d.messages);
+                },
+                () => undefined,
+              );
             }
           },
           onError: (err) => {
             cancelRef.current = null;
-            setTurn((t) => (t ? { ...t, error: errorMessage(err), running: false } : t));
+            if (!streamThreadId || activeThreadRef.current === streamThreadId) {
+              setTurn((t) => (t ? { ...t, error: errorMessage(err), running: false } : t));
+            }
           },
         },
       );
     },
-    [turn?.running, threadId, providerState.selected, providerState.prefs, transport, navigate, reloadThreads, composerContext, clearContextItems],
+    [turn?.running, providerReady, threadId, providerState.selected, providerState.prefs, transport, navigate, reloadThreads, composerContext, clearContextItems],
   );
 
   // "Attach page to AI" (Side View) and other attach actions ask the composer to take focus.

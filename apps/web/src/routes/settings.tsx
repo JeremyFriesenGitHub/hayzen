@@ -28,7 +28,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { PageHeader } from "~/components/bits";
 import { CapabilityChips, useUniversities } from "~/components/ConnectSheet";
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
@@ -62,7 +62,7 @@ import {
 } from "~/lib/connections";
 import { cx, relativeTime } from "~/lib/format";
 import { errorMessage } from "~/rpc/client";
-import { themePreference, useHayzen, useNow, useUi, type ThemePreference } from "~/state/store";
+import { themePreference, useHayzen, useNow, useStudy, useUi, type ThemePreference } from "~/state/store";
 
 const SECTIONS = [
   ["appearance", "Appearance"],
@@ -261,9 +261,11 @@ function University({ onError }: { readonly onError: (m: string | null) => void 
     setLocalError(null);
     onError(null);
     try {
-      await transport.call("brightspace.connect", { universityId: current, platform });
+      const conn = await transport.call("brightspace.connect", { universityId: current, platform });
       await refresh();
-      await syncAll();
+      if (conn.state === "connected") {
+        await syncAll();
+      }
     } catch (e) {
       setLocalError(errorMessage(e));
     } finally {
@@ -433,6 +435,8 @@ function DefaultButton({ id, onChanged }: { readonly id: AiProviderId; readonly 
         try {
           await transport.call("ai.provider.save", { id, isDefault: true, enabled: true });
           onChanged();
+        } catch {
+          // Non-fatal; list reload will surface provider state
         } finally {
           setBusy(false);
         }
@@ -456,7 +460,14 @@ function ChatGptCard({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    transport.call("ai.chatgpt.status").then(setStatus, () => undefined);
+    let alive = true;
+    transport.call("ai.chatgpt.status").then(
+      (s) => alive && setStatus(s),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
   }, [transport]);
 
   const act = async (method: "ai.chatgpt.signIn" | "ai.chatgpt.signOut") => {
@@ -758,13 +769,25 @@ function AiProviders() {
   const [providers, setProviders] = useState<ReadonlyArray<ProviderConfig> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(() => {
     transport.call("ai.providers.list").then(
       (l) => {
+        if (!aliveRef.current) return;
         setProviders(l);
         setError(null);
       },
-      (e) => setError(errorMessage(e)),
+      (e) => {
+        if (!aliveRef.current) return;
+        setError(errorMessage(e));
+      },
     );
   }, [transport]);
   useEffect(load, [load]);
@@ -841,11 +864,21 @@ function DevicesGroup() {
   const [error, setError] = useState<string | null>(null);
   const now = useNow();
 
+  const aliveRef = useRef(true);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
+
   const loadDevices = useCallback(() => {
     if (mode === "offline" || !transport.httpJson) return;
     transport
       .httpJson<{ devices: PairedDeviceView[] }>("/devices")
-      .then((res) => setDevices(res.devices ?? []))
+      .then((res) => aliveRef.current && setDevices(res.devices ?? []))
       .catch(() => undefined);
   }, [mode, transport]);
 
@@ -883,9 +916,15 @@ function DevicesGroup() {
 
   const copyUrl = async () => {
     if (!ipadUrl) return;
-    await navigator.clipboard.writeText(ipadUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setError(null);
+    try {
+      await navigator.clipboard.writeText(ipadUrl);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 2000);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
   };
 
   if (mode === "offline") {
@@ -974,8 +1013,18 @@ function McpGroup() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    transport.call("mcp.status").then(setStatus, () => undefined);
+    let alive = true;
+    transport.call("mcp.status").then(
+      (s) => alive && setStatus(s),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
   }, [transport]);
 
   const toggle = async (enabled: boolean) => {
@@ -993,7 +1042,8 @@ function McpGroup() {
       const cfg = await transport.call("mcp.revealConfig");
       await navigator.clipboard.writeText(cfg.claudeDesktopConfig);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2400);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 2400);
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -1047,7 +1097,8 @@ function McpGroup() {
 
 // ── Data ─────────────────────────────────────────────────────────────────────
 function DataGroup() {
-  const { transport, mutate, refresh, mode, semester } = useHayzen();
+  const { transport, mutate, refresh, mode, semester, reloadThreads } = useHayzen();
+  const { clearContextItems, reloadMaterials } = useStudy();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [wipeOpen, setWipeOpen] = useState(false);
@@ -1162,7 +1213,11 @@ function DataGroup() {
                 void run("wipe", async () => {
                   await transport.call("data.wipeAll", { confirm: "DELETE_MY_DATA" });
                   setWipeOpen(false);
+                  setConfirmText("");
+                  clearContextItems();
                   await refresh();
+                  reloadThreads();
+                  reloadMaterials();
                 })
               }
             >

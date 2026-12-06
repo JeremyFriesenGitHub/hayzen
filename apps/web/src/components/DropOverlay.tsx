@@ -26,7 +26,16 @@ export function DropOverlay() {
   const depth = useRef(0);
 
   const courseMatch = /^\/courses\/([^/]+)/.exec(pathname);
-  const course = courseMatch ? semester?.courses.find((c) => c.id === decodeURIComponent(courseMatch[1] ?? "")) : undefined;
+  const courseIdParam = courseMatch
+    ? (() => {
+        try {
+          return decodeURIComponent(courseMatch[1] ?? "");
+        } catch {
+          return courseMatch[1] ?? "";
+        }
+      })()
+    : null;
+  const course = courseIdParam ? semester?.courses.find((c) => c.id === courseIdParam) : undefined;
 
   // Latest values for the window listeners without re-binding them on every render.
   const latest = useRef({ course, semester, importFiles, openMaterialTab, addContextItem, busy: false });

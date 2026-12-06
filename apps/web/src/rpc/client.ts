@@ -112,11 +112,12 @@ export class LiveRpcClient implements RpcTransport {
   private socket: WebSocket | null = null;
   private seq = 0;
   private attempt = 0;
+  private connectEpoch = 0;
   private stopped = false;
   private ready = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pending = new Map<string, Pending>();
-  private readonly queue: Array<() => void> = [];
+  private readonly queue: Array<{ readonly run: () => void; readonly onUnavailable: (err: HayzenRpcError) => void }> = [];
   private readonly subscriptions = new Set<Subscription>();
   private readonly listeners = new Set<(status: TransportStatus) => void>();
   private _status: TransportStatus = { kind: "connecting", attempt: 0 };
@@ -129,22 +130,37 @@ export class LiveRpcClient implements RpcTransport {
   }
 
   start(): void {
+    if (!this.stopped && this.socket && (this.socket.readyState === WebSocket.CONNECTING || this.socket.readyState === WebSocket.OPEN)) {
+      return;
+    }
     this.stopped = false;
     void this.connect();
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.socket?.close(1000, "client stopped");
+    this.connectEpoch += 1;
+    this.ready = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const prev = this.socket;
+    this.socket = null;
+    if (prev) prev.close(1000, "client stopped");
+    this.failInFlight("Connection closed.");
+    this.failQueue("Connection closed.");
+    for (const sub of this.subscriptions) sub.activeId = null;
     this.setStatus({ kind: "closed" });
   }
 
   /** Force an immediate reconnect attempt (e.g. a "Retry now" button). */
   retryNow(): void {
     if (this._status.kind === "open") return;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.stopped = false;
     void this.connect();
   }
@@ -192,16 +208,23 @@ export class LiveRpcClient implements RpcTransport {
   }
 
   private async connect(): Promise<void> {
+    const epoch = ++this.connectEpoch;
     this.ready = false;
+    if (this.socket) {
+      const prev = this.socket;
+      this.socket = null;
+      prev.close(1000, "reconnecting");
+    }
     this.setStatus({ kind: "connecting", attempt: this.attempt });
     let endpoint: Endpoint;
     try {
       endpoint = await this.resolveEndpoint();
     } catch {
+      if (this.stopped || epoch !== this.connectEpoch) return;
       this.scheduleReconnect();
       return;
     }
-    if (this.stopped) return;
+    if (this.stopped || epoch !== this.connectEpoch) return;
     this.endpoint = endpoint;
 
     const url = new URL(endpoint.wsUrl);
@@ -210,16 +233,21 @@ export class LiveRpcClient implements RpcTransport {
     try {
       socket = new WebSocket(url.toString());
     } catch {
+      if (this.stopped || epoch !== this.connectEpoch) return;
       this.scheduleReconnect();
       return;
     }
     this.socket = socket;
 
     socket.onopen = () => {
-      void this.handshake(socket);
+      if (this.socket !== socket || this.stopped || epoch !== this.connectEpoch) {
+        socket.close(1000, "stale socket");
+        return;
+      }
+      void this.handshake(socket, epoch);
     };
     socket.onmessage = (msg) => {
-      if (typeof msg.data !== "string") return;
+      if (this.socket !== socket || typeof msg.data !== "string") return;
       let parsed: unknown;
       try {
         parsed = JSON.parse(msg.data);
@@ -235,10 +263,12 @@ export class LiveRpcClient implements RpcTransport {
       this.failInFlight("Lost connection to the local Hayzen server.");
       for (const sub of this.subscriptions) sub.activeId = null;
       if (ev.code === 4401 || ev.code === 1008) {
-        this.setStatus({ kind: "unauthorized", message: ev.reason || "The server rejected this window's session token." });
+        const msg = ev.reason || "The server rejected this window's session token.";
+        this.failQueue(msg);
+        this.setStatus({ kind: "unauthorized", message: msg });
         return;
       }
-      if (this._status.kind === "incompatible" || this.stopped) return;
+      if (this._status.kind === "incompatible" || this._status.kind === "unauthorized" || this.stopped) return;
       this.scheduleReconnect();
     };
     socket.onerror = () => {
@@ -246,10 +276,15 @@ export class LiveRpcClient implements RpcTransport {
     };
   }
 
-  private async handshake(socket: WebSocket): Promise<void> {
+  private async handshake(socket: WebSocket, epoch: number): Promise<void> {
     try {
       const hello = await this.rawCall("server.hello", {}, socket);
+      if (this.stopped || this.socket !== socket || epoch !== this.connectEpoch) {
+        socket.close(1000, "stale handshake");
+        return;
+      }
       if (hello.protocolVersion !== PROTOCOL_VERSION) {
+        this.failQueue("Incompatible server protocol version.");
         this.setStatus({ kind: "incompatible", serverProtocol: hello.protocolVersion });
         socket.close(1000, "protocol mismatch");
         return;
@@ -259,17 +294,23 @@ export class LiveRpcClient implements RpcTransport {
       this.setStatus({ kind: "open", serverVersion: hello.version });
       for (const sub of this.subscriptions) this.openSubscription(sub);
       const queued = this.queue.splice(0);
-      for (const run of queued) run();
+      for (const entry of queued) entry.run();
     } catch (err) {
+      if (this.stopped || this.socket !== socket || epoch !== this.connectEpoch) return;
       if (err instanceof HayzenRpcError && err.code === "Unauthorized") {
+        this.failQueue(err.message);
         this.setStatus({ kind: "unauthorized", message: err.message });
         socket.close(1000, "unauthorized");
+        return;
       }
+      // Any other handshake error (timeout, server error) closes the socket so onclose schedules reconnect.
+      socket.close(1011, "handshake failed");
     }
   }
 
   private scheduleReconnect(): void {
     if (this.stopped) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.attempt += 1;
     const base = Math.min(MAX_BACKOFF_MS, 400 * 2 ** Math.min(this.attempt, 6));
     const retryInMs = Math.round(base * (0.75 + Math.random() * 0.5));
@@ -286,6 +327,12 @@ export class LiveRpcClient implements RpcTransport {
       this.pending.delete(id);
       p.reject(err);
     }
+  }
+
+  private failQueue(message: string): void {
+    const err = asRpcError("Unavailable", message);
+    const queued = this.queue.splice(0);
+    for (const entry of queued) entry.onUnavailable(err);
   }
 
   private handleFrame(frame: RpcServerFrame): void {
@@ -353,7 +400,7 @@ export class LiveRpcClient implements RpcTransport {
       onUnavailable(asRpcError("Unavailable", "Hayzen can't reach its local server from this window."));
       return;
     }
-    this.queue.push(run);
+    this.queue.push({ run, onUnavailable });
   }
 
   call<M extends UnaryMethodName>(method: M, input?: RpcInput<M>): Promise<RpcOutput<M>> {
@@ -412,7 +459,10 @@ export class LiveRpcClient implements RpcTransport {
         if (sub.activeId === id) sub.activeId = null;
       },
     });
-    this.send(this.socket, { type: "request", id, method: sub.method, params: sub.input });
+    if (!this.send(this.socket, { type: "request", id, method: sub.method, params: sub.input })) {
+      this.pending.delete(id);
+      if (sub.activeId === id) sub.activeId = null;
+    }
   }
 
   subscribe<M extends StreamMethodName>(method: M, input: RpcInput<M>, onEvent: (event: RpcOutput<M>) => void): () => void {

@@ -1,7 +1,7 @@
 import type { CourseId, Flashcard, FsrsRating } from "@hayzen/contracts";
 import { isFlashcardDue, scheduleFlashcardReview } from "@hayzen/core";
 import { AlertCircle, ArrowUpRight, Layers, Loader2, PartyPopper, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CourseTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
 import { Kbd } from "~/components/ui/kbd";
@@ -17,7 +17,9 @@ const RATINGS: ReadonlyArray<{ readonly rating: FsrsRating; readonly label: stri
 ];
 
 function intervalLabel(fromMs: number, dueIso: string): string {
-  const mins = Math.max(1, Math.round((Date.parse(dueIso) - fromMs) / 60_000));
+  const dueMs = Date.parse(dueIso);
+  if (!Number.isFinite(dueMs)) return "soon";
+  const mins = Math.max(1, Math.round((dueMs - fromMs) / 60_000));
   if (mins < 60) return `${mins}m`;
   const hours = Math.round(mins / 60);
   if (hours < 24) return `${hours}h`;
@@ -49,10 +51,21 @@ export function FlashcardsTab({ tab, active }: { readonly tab: SideTab; readonly
     if (tab.courseId) setCourseFilter(tab.courseId);
   }, [tab.courseId]);
 
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
   const connected = mode === "offline" || status.kind === "open";
   const load = useCallback(() => {
     setError(null);
-    transport.call("flashcards.list", {}).then(setCards, (e) => setError(errorMessage(e)));
+    transport.call("flashcards.list", {}).then(
+      (list) => aliveRef.current && setCards(list),
+      (e) => aliveRef.current && setError(errorMessage(e)),
+    );
   }, [transport]);
   useEffect(() => {
     if (connected) load();

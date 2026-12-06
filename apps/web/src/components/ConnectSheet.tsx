@@ -162,10 +162,17 @@ export function ConnectSheet() {
 
   useEffect(() => {
     if (!connectOpen) return;
+    let alive = true;
     setError(null);
     setOutcome(null);
     setUniversity(settings?.universityId ?? semester?.universityId ?? "carleton");
-    transport.call("brightspace.status").then(setFreshBs, () => undefined);
+    transport.call("brightspace.status").then(
+      (s) => alive && setFreshBs(s),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectOpen, transport]);
 

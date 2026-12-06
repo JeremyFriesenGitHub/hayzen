@@ -355,6 +355,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   const [fetched, setFetched] = useState<CourseMaterial | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
+    setLoadError(null);
     if (!materialId || listed) return;
     let alive = true;
     transport.call("materials.get", { id: materialId }).then(
@@ -411,6 +412,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   const [annotations, setAnnotations] = useState<ReadonlyArray<MaterialAnnotation>>([]);
   const [annError, setAnnError] = useState<string | null>(null);
   useEffect(() => {
+    setAnnError(null);
     if (!materialId) return;
     let alive = true;
     transport.call("annotations.list", { materialId }).then(
@@ -553,12 +555,18 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   };
 
   const remove = async (id: string) => {
-    const prev = annotations;
-    setAnnotations((list) => list.filter((a) => a.id !== id));
+    let removed: MaterialAnnotation | undefined;
+    setAnnotations((list) => {
+      removed = list.find((a) => a.id === id);
+      return list.filter((a) => a.id !== id);
+    });
     try {
       await transport.call("annotations.delete", { id: id as MaterialAnnotation["id"] });
     } catch (err) {
-      setAnnotations(prev);
+      if (removed) {
+        const restore = removed;
+        setAnnotations((list) => (list.some((a) => a.id === restore.id) ? list : [...list, restore]));
+      }
       setActionError(errorMessage(err));
     }
   };
@@ -687,6 +695,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
         key={`${blobUrl}#${page}`}
         title={material.title}
         src={`${blobUrl}#page=${page}&navpanes=0`}
+        referrerPolicy="no-referrer"
         className="size-full border-0 bg-white"
       />
     );
@@ -694,7 +703,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
     documentArea = (
       <div className="flex min-h-full items-start justify-center p-4">
         <div ref={pageWidthRef} className="relative inline-block max-w-full overflow-hidden rounded-lg border border-border shadow-xs">
-          <img src={blobUrl} alt={material.title} className="block max-h-[80vh] max-w-full" draggable={false} />
+          <img src={blobUrl} alt={material.title} referrerPolicy="no-referrer" className="block max-h-[80vh] max-w-full" draggable={false} />
           <InkOverlay annotations={onPage} width={pageWidth} showRects />
         </div>
       </div>

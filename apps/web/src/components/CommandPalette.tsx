@@ -246,7 +246,7 @@ export function CommandPalette() {
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setIndex((i) => Math.min(results.length - 1, i + 1));
+      setIndex((i) => Math.max(0, Math.min(results.length - 1, i + 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setIndex((i) => Math.max(0, i - 1));

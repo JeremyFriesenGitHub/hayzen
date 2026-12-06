@@ -232,6 +232,7 @@ export class OfflinePreviewTransport implements RpcTransport {
           tasks: [],
           changes: [],
           sources: [],
+          connections: [],
         };
         this.study.clear();
         delete (this.semester as { profile?: unknown }).profile;
@@ -284,12 +285,16 @@ export class OfflinePreviewTransport implements RpcTransport {
   }
 
   stream<M extends StreamMethodName>(method: M, _input: RpcInput<M>, handlers: StreamHandlers<M>): () => void {
-    queueMicrotask(() =>
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
       handlers.onError?.(
         new HayzenRpcError("Unavailable", `${method === "chat.send" ? "Ask Hayzen" : method} needs the Hayzen desktop app. This is an offline preview.`),
-      ),
-    );
-    return () => undefined;
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
   }
 
   subscribe<M extends StreamMethodName>(method: M, input: RpcInput<M>, onEvent: (event: RpcOutput<M>) => void): () => void {

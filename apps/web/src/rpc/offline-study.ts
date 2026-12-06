@@ -97,8 +97,16 @@ export class OfflineStudyData {
     return `${prefix}_preview_${Date.now().toString(36)}${this.idSeq}`;
   }
 
+  private revokeAllBlobUrls(): void {
+    if (typeof URL.revokeObjectURL === "function") {
+      for (const url of this.blobUrls.values()) URL.revokeObjectURL(url);
+    }
+    this.blobUrls.clear();
+  }
+
   /** Re-seeds the demo study data (used by `demo.load`). */
   seed(courses: ReadonlyArray<Course>): void {
+    this.revokeAllBlobUrls();
     this.materials.clear();
     this.pages.clear();
     this.annotations.clear();
@@ -382,9 +390,18 @@ export class OfflineStudyData {
       }
       case "materials.delete": {
         const id = String(p.id);
+        const existing = this.materials.get(id);
         const existed = this.materials.delete(id);
         this.pages.delete(id);
         for (const a of [...this.annotations.values()]) if (a.materialId === id) this.annotations.delete(a.id);
+        if (existed && existing?.sha256) {
+          const stillUsed = [...this.materials.values()].some((m) => m.sha256 === existing.sha256);
+          if (!stillUsed) {
+            const url = this.blobUrls.get(existing.sha256);
+            if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+            this.blobUrls.delete(existing.sha256);
+          }
+        }
         return done({ deleted: existed });
       }
 
@@ -506,7 +523,12 @@ export class OfflineStudyData {
     const now = new Date().toISOString();
     const id = this.nextId("mat") as MaterialId;
     const isBase64 = input.isBase64 ?? true;
-    const bytes = isBase64 ? bytesOfBase64(input.content) : new TextEncoder().encode(input.content);
+    let bytes: Uint8Array;
+    try {
+      bytes = isBase64 ? bytesOfBase64(input.content) : new TextEncoder().encode(input.content);
+    } catch {
+      throw new HayzenRpcError("Invalid", "Malformed base64 file content.");
+    }
     const sha256 = await sha256Hex(bytes);
     const isText = !isBase64 || input.mimeType.startsWith("text/");
     let pageCount = 0;

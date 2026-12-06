@@ -99,9 +99,22 @@ export function EvidencePanel({ sourceId }: { readonly sourceId: SourceId }) {
       ].slice(0, 5)
     : [];
 
+  const safeHttpUrl = (raw: string | undefined): string | null => {
+    if (!raw) return null;
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+    } catch {
+      return null;
+    }
+  };
+  const safeUrl = safeHttpUrl(source?.url);
+
   const openOriginal = (url: string) => {
-    if (window.hayzen) void window.hayzen.openExternal(url);
-    else window.open(url, "_blank", "noopener,noreferrer");
+    const validated = safeHttpUrl(url);
+    if (!validated) return;
+    if (window.hayzen) void window.hayzen.openExternal(validated);
+    else window.open(validated, "_blank", "noopener,noreferrer");
   };
 
   return (
@@ -145,8 +158,8 @@ export function EvidencePanel({ sourceId }: { readonly sourceId: SourceId }) {
             {source.location}
           </p>
 
-          {source.url && (
-            <Button size="sm" variant="outline" className="w-full" onClick={() => openOriginal(source.url!)}>
+          {safeUrl && (
+            <Button size="sm" variant="outline" className="w-full" onClick={() => openOriginal(safeUrl)}>
               <ExternalLink /> Open original
             </Button>
           )}

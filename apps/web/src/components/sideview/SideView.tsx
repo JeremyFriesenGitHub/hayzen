@@ -336,13 +336,13 @@ function useIpadFollow(active: boolean) {
       setCursor(null);
       return;
     }
-    const httpJson = transport.httpJson;
     let alive = true;
     let inFlight = false;
     const poll = () => {
-      if (inFlight || document.hidden) return;
+      if (inFlight || document.hidden || !transport.httpJson) return;
       inFlight = true;
-      httpJson<{ cursors?: ReadonlyArray<DeviceCursorView> }>("/cursors")
+      transport
+        .httpJson<{ cursors?: ReadonlyArray<DeviceCursorView> }>("/cursors")
         .then(
           (res) => {
             if (!alive) return;
@@ -420,6 +420,18 @@ function LiveDeviceControl({ cursor, follow, onFollow }: { readonly cursor: Devi
 /** Pointer + keyboard resize on the panel's left edge (RightPanelResizeHandle, t3code MIT). */
 function ResizeHandle({ width, onLive, onCommit }: { readonly width: number; readonly onLive: (w: number | null) => void; readonly onCommit: (w: number) => void }) {
   const drag = useRef<{ readonly x: number; readonly w: number; last: number } | null>(null);
+  const onLiveRef = useRef(onLive);
+  onLiveRef.current = onLive;
+  useEffect(
+    () => () => {
+      if (drag.current) {
+        drag.current = null;
+        document.documentElement.style.cursor = "";
+        onLiveRef.current(null);
+      }
+    },
+    [],
+  );
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -517,6 +529,14 @@ export function SideView() {
   useEffect(() => {
     stripRef.current?.querySelector('[data-active-tab="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [sideView.activeTabId]);
+
+  // Clear any active resize drag overlay if Side View closes or maximizes mid-drag.
+  useEffect(() => {
+    if (!sideView.open || sideView.maximized) {
+      setLiveWidth(null);
+      document.documentElement.style.cursor = "";
+    }
+  }, [sideView.open, sideView.maximized]);
 
   if (!sideView.open) return null;
   const width = liveWidth ?? sideView.width;
