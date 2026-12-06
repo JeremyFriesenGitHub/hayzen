@@ -145,11 +145,12 @@ export function DotWordmark({ text, className }: { text: string; className?: str
     { fps: 60, maxDpr: 2 },
   );
 
-  // Rebuild once webfonts land so the dots use the display face.
+  // Rebuild once webfonts land so the dots use the display face (including under reduced motion).
   useEffect(() => {
     if (fontsReady) {
       dots.current = null;
       settled.current = false;
+      window.dispatchEvent(new Event("resize"));
     }
   }, [fontsReady]);
 

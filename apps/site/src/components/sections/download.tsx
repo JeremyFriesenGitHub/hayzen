@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Copy, Download as DownloadIcon } from "lucide-react";
 import { PLATFORM_NAME, useLatestRelease, type Platform } from "@/lib/release";
 import { REPO_URL, RELEASES_URL, USER_GUIDE_URL } from "@/lib/site";
@@ -12,6 +12,8 @@ pnpm --filter @hayzen/desktop start`;
 
 function CopyBlock({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
   return (
     <div className="relative">
       <pre className="overflow-x-auto rounded-2xl border border-white/[0.08] bg-black/50 p-5 pr-14 font-mono text-[13px] leading-7 text-white/75">
@@ -25,10 +27,14 @@ function CopyBlock({ text }: { text: string }) {
       <button
         type="button"
         onClick={() => {
-          void navigator.clipboard?.writeText(text).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1600);
-          });
+          void navigator.clipboard
+            ?.writeText(text)
+            .then(() => {
+              setCopied(true);
+              if (timerRef.current) clearTimeout(timerRef.current);
+              timerRef.current = setTimeout(() => setCopied(false), 1600);
+            })
+            .catch(() => undefined);
         }}
         className="absolute right-3 top-3 inline-flex size-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white/60 transition-colors hover:text-white"
         aria-label={copied ? "Copied" : "Copy commands"}

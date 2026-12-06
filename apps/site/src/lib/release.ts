@@ -42,6 +42,18 @@ export function classifyAsset(name: string): { platform: Platform; label: string
   return null;
 }
 
+const ALLOWED_RELEASE_HOSTS = new Set(["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]);
+
+function isSafeReleaseUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" && ALLOWED_RELEASE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 let cached: Promise<ReleaseState> | null = null;
 
 function fetchLatest(): Promise<ReleaseState> {
@@ -56,10 +68,13 @@ function fetchLatest(): Promise<ReleaseState> {
         published_at: string;
         assets: GithubAsset[];
       };
+      if (!isSafeReleaseUrl(json.html_url)) return { status: "none" };
       const assets: ReleaseAsset[] = [];
       for (const a of json.assets ?? []) {
         const kind = classifyAsset(a.name);
-        if (kind) assets.push({ ...kind, url: a.browser_download_url, sizeMb: Math.round(a.size / 1e5) / 10 });
+        if (kind && isSafeReleaseUrl(a.browser_download_url)) {
+          assets.push({ ...kind, url: a.browser_download_url, sizeMb: Math.round(a.size / 1e5) / 10 });
+        }
       }
       if (assets.length === 0) return { status: "none" };
       return {
