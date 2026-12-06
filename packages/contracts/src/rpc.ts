@@ -684,6 +684,48 @@ export interface HayzenDesktopBootstrap {
   readonly platform: string;
 }
 
+// Desktop auto-update state, modelled on t3code packages/contracts/src/ipc.ts (MIT).
+
+/** `stable` follows the GitHub release marked Latest; `nightly` follows prerelease builds of main. */
+export type DesktopUpdateChannel = "stable" | "nightly";
+
+export type DesktopUpdateStatus =
+  | "disabled"
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "error";
+
+export interface DesktopUpdateState {
+  readonly enabled: boolean;
+  readonly status: DesktopUpdateStatus;
+  readonly channel: DesktopUpdateChannel;
+  readonly currentVersion: string;
+  readonly availableVersion: string | null;
+  readonly downloadedVersion: string | null;
+  readonly downloadPercent: number | null;
+  readonly checkedAt: string | null;
+  /** Why updates are off, or what went wrong; never contains URLs or credentials. */
+  readonly message: string | null;
+  readonly errorContext: "check" | "download" | "install" | null;
+  readonly canRetry: boolean;
+  /**
+   * True when this build can't replace itself (an unsigned macOS build): the app still checks,
+   * but "update" opens the release page instead of installing in place.
+   */
+  readonly manualInstall: boolean;
+  /** GitHub release page for the offered version, for release notes and manual installs. */
+  readonly releaseUrl: string | null;
+}
+
+export interface DesktopUpdateActionResult {
+  readonly accepted: boolean;
+  readonly state: DesktopUpdateState;
+}
+
 export interface HayzenDesktopBridge {
   readonly bootstrap: () => Promise<HayzenDesktopBootstrap>;
   readonly openBrightspace: (universityId?: string) => Promise<void>;
@@ -692,4 +734,13 @@ export interface HayzenDesktopBridge {
   readonly getMemoryUsage: () => Promise<{ rssMb: number; heapUsedMb: number }>;
   /** Recolours the native window controls drawn over the renderer's title bar. */
   readonly setTitleBarTheme?: (dark: boolean) => Promise<void>;
+  // Optional so a renderer served to an older desktop build degrades to "no updater".
+  readonly getUpdateState?: () => Promise<DesktopUpdateState>;
+  readonly checkForUpdate?: () => Promise<DesktopUpdateActionResult>;
+  readonly downloadUpdate?: () => Promise<DesktopUpdateActionResult>;
+  /** Quits, installs the downloaded update, and relaunches. */
+  readonly installUpdate?: () => Promise<DesktopUpdateActionResult>;
+  readonly setUpdateChannel?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateState>;
+  /** Returns an unsubscribe function. */
+  readonly onUpdateState?: (listener: (state: DesktopUpdateState) => void) => () => void;
 }
