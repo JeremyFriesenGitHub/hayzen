@@ -1,5 +1,5 @@
 import type { ChatContextItem, ChatMessage, MaterialId, ProviderConfig, SourceId, ThreadId } from "@hayzen/contracts";
-import { evaluateCourseGrades, formatClock12h, getLocalParts, selectToday, universityLetterGrade } from "@hayzen/core";
+import { evaluateCourseGrades, getLocalParts, selectToday, universityLetterGrade } from "@hayzen/core";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -14,6 +14,8 @@ import {
   Inbox,
   Loader2,
   MapPin,
+  Pencil,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Target,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { InlineError, Stat } from "~/components/bits";
+import { Button } from "~/components/ui/button";
 import { SendButton, StopButton } from "~/components/chat/ComposerActions";
 import { ComposerContextChips, ComposerDropHint, MessageContextChips, useComposerDrop } from "~/components/chat/ComposerContextChips";
 import { DictateButton } from "~/components/chat/DictateButton";
@@ -30,7 +33,7 @@ import { MessageCopyButton } from "~/components/chat/MessageCopyButton";
 import { ModelPicker } from "~/components/chat/ModelPicker";
 import { PROVIDER_SHORT, useProviders } from "~/components/chat/providers";
 import { ChangeCard } from "~/components/ChangeCard";
-import { countdownLabel, cx, formatDay } from "~/lib/format";
+import { countdownLabel, cx, formatDay, clockLabel } from "~/lib/format";
 import { cgpaOf, findNextClass, minutesLabel, upcomingExams } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
@@ -415,10 +418,10 @@ function ContextStrip() {
   const nextValue = next ? (next.course?.code ?? "Class") : "—";
   const nextSub = next
     ? next.status === "in_progress"
-      ? `Now · until ${formatClock12h(next.meeting.endTime)}${next.meeting.location ? ` · ${next.meeting.location}` : ""}`
+      ? `Now · until ${clockLabel(next.meeting.endTime)}${next.meeting.location ? ` · ${next.meeting.location}` : ""}`
       : next.status === "upcoming" && next.minutesUntil !== null
-        ? `${minutesLabel(next.minutesUntil)} · ${next.meeting.location ?? formatClock12h(next.meeting.startTime)}`
-        : `${formatDay(next.date, { weekday: "short" })} ${formatClock12h(next.meeting.startTime)}${next.meeting.location ? ` · ${next.meeting.location}` : ""}`
+        ? `${minutesLabel(next.minutesUntil)} · ${next.meeting.location ?? clockLabel(next.meeting.startTime)}`
+        : `${formatDay(next.date, { weekday: "short" })} ${clockLabel(next.meeting.startTime)}${next.meeting.location ? ` · ${next.meeting.location}` : ""}`
     : "No classes this week";
 
   return (
@@ -431,7 +434,7 @@ function ContextStrip() {
           label="Next exam"
           icon={<Timer size={11} />}
           value={exam ? `${exam.exam.courseCode} · ${countdownLabel(exam.days)}` : "—"}
-          sub={exam ? `${formatDay(exam.exam.date)} ${formatClock12h(exam.exam.startTime)}${exam.exam.location ? ` · ${exam.exam.location}` : ""}` : "No exams scheduled"}
+          sub={exam ? `${formatDay(exam.exam.date)} ${clockLabel(exam.exam.startTime)}${exam.exam.location ? ` · ${exam.exam.location}` : ""}` : "No exams scheduled"}
           tone={exam && exam.days <= 7 ? "warn" : "default"}
         />
       </Link>
@@ -739,6 +742,16 @@ export default function AssistantPage() {
                     {turn.text && turn.running && <p className="mt-2 text-[0.68rem] text-fg-subtle">Citations are verified when the answer finishes.</p>}
                     <ProposalCards items={turn.proposed} />
                     <InlineError message={turn.error} />
+                    {turn.error && !turn.running && (
+                      <div className="mt-2 flex gap-2">
+                        <Button size="xs" variant="outline" onClick={() => send(turn.prompt)}>
+                          <RotateCcw /> Try again
+                        </Button>
+                        <Button size="xs" variant="ghost" onClick={() => { setDraft(turn.prompt); inputRef.current?.focus(); }}>
+                          <Pencil /> Edit message
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </li>
               </>

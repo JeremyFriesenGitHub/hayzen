@@ -18,11 +18,12 @@ import {
   Settings,
   SquarePen,
   Sun,
+  Pencil,
   Trash2,
   WifiOff,
   X,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { Kbd, KbdGroup } from "~/components/ui/kbd";
 import { CONNECTION_WORD, lastSyncAt, overallState, PROVIDER_LABEL, PROVIDER_ORDER, connectionOf, stateDot } from "~/lib/connections";
@@ -123,7 +124,15 @@ function bucketThreads<T extends { readonly updatedAt: string }>(threads: Readon
 }
 
 function ThreadList() {
-  const { threads, deleteThread } = useHayzen();
+  const { threads, deleteThread, renameThread } = useHayzen();
+  const [editing, setEditing] = useState<ThreadId | null>(null);
+  // Deleting a thread takes a second click within three seconds.
+  const [armedDelete, setArmedDelete] = useState<ThreadId | null>(null);
+  useEffect(() => {
+    if (!armedDelete) return;
+    const t = window.setTimeout(() => setArmedDelete(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [armedDelete]);
   const { setSidebarOpen } = useUi();
   const now = useNow();
   const navigate = useNavigate();
@@ -155,31 +164,93 @@ function ThreadList() {
   const olderDefaultOpen = !hasNewer || (older?.threads.length ?? 0) <= 4 || activeInOlder;
   const olderOpen = filtering || (olderOpenPref ?? olderDefaultOpen);
 
+  const rename = (id: ThreadId, title: string) => {
+    setEditing(null);
+    setError(null);
+    const current = threads.find((x) => x.id === id)?.title;
+    if (!title.trim() || title.trim() === current) return;
+    renameThread(id, title).catch((e: unknown) => setError(errorMessage(e)));
+  };
+
   const row = (t: (typeof threads)[number]) => {
     const active = t.id === activeThread;
+    if (editing === t.id) {
+      return (
+        <li key={t.id} className="relative">
+          <input
+            autoFocus
+            aria-label="Thread name"
+            defaultValue={t.title}
+            maxLength={80}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={(e) => {
+              if (e.currentTarget.dataset.cancelled === "true") setEditing(null);
+              else rename(t.id, e.currentTarget.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") {
+                e.currentTarget.dataset.cancelled = "true";
+                e.currentTarget.blur();
+              }
+            }}
+            className={cx(ROW, "w-full bg-sidebar-control-surface font-normal outline-none ring-1 ring-ring")}
+          />
+        </li>
+      );
+    }
+    const armed = armedDelete === t.id;
     return (
       <li key={t.id} className="group/thread relative">
         <Link
           to="/"
           search={{ thread: t.id }}
           onClick={() => closeOnNarrow(setSidebarOpen)}
-          className={cx(ROW, "pr-8 font-normal", active && ROW_ACTIVE)}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            setEditing(t.id);
+          }}
+          className={cx(ROW, "pr-14 font-normal", active && ROW_ACTIVE)}
           title={t.title}
         >
           <span className="min-w-0 flex-1">
             <span className="block truncate">{t.title || "Untitled thread"}</span>
           </span>
-          <span className="flex-none text-2xs tabular-nums text-sidebar-muted-foreground/60 group-hover/thread:opacity-0">{relativeTime(t.updatedAt, now).replace(" ago", "")}</span>
+          <span className={cx("flex-none text-2xs tabular-nums text-sidebar-muted-foreground/60 group-hover/thread:opacity-0", armed && "opacity-0")}>
+            {relativeTime(t.updatedAt, now).replace(" ago", "")}
+          </span>
         </Link>
-        <button
-          type="button"
-          aria-label={`Delete thread "${t.title}"`}
-          title="Delete thread"
-          onClick={() => void remove(t.id)}
-          className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-destructive-foreground focus:opacity-100 group-hover/thread:opacity-100"
+        <span
+          className={cx(
+            "absolute right-1 top-1/2 flex -translate-y-1/2 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover/thread:opacity-100",
+            armed && "opacity-100",
+          )}
         >
-          <Trash2 className="size-3.5" />
-        </button>
+          {!armed && (
+            <button
+              type="button"
+              aria-label={`Rename thread "${t.title}"`}
+              title="Rename (or double-click)"
+              onClick={() => setEditing(t.id)}
+              className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <Pencil className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={armed ? `Confirm deleting thread "${t.title}"` : `Delete thread "${t.title}"`}
+            title={armed ? "Click again to delete" : "Delete thread"}
+            onClick={() => (armed ? void remove(t.id) : setArmedDelete(t.id))}
+            className={cx(
+              "flex h-6 cursor-pointer items-center justify-center gap-1 rounded-md hover:bg-accent",
+              armed ? "bg-bad-soft px-1.5 text-2xs font-medium text-bad" : "w-6 text-muted-foreground hover:text-destructive-foreground",
+            )}
+          >
+            <Trash2 className="size-3.5" />
+            {armed && "Delete?"}
+          </button>
+        </span>
       </li>
     );
   };

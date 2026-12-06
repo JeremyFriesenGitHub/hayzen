@@ -6,20 +6,19 @@ import {
   computeWorkloadHeatmap,
   dueCalendarDate,
   dueSortKeyMs,
-  formatClock12h,
-  formatDueLabel,
   getLocalParts,
   type WorkloadWeekBucket,
 } from "@hayzen/core";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { CalendarDays, ChevronLeft, ChevronRight, Flame, MapPin, Timer } from "lucide-react";
+import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Flame, MapPin, Timer } from "lucide-react";
 import { useMemo, useState } from "react";
 import { CourseTag, EmptyNote, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
-import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, meetingOccursOn, WEEK_ORDER, weekdayOf } from "~/lib/format";
+import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, meetingOccursOn, WEEK_ORDER, weekdayOf, clockLabel, dueLabel } from "~/lib/format";
+import { useCalendarExportOptional } from "~/lib/calendarExport";
 import { examCourse } from "~/lib/schedule";
 import { useHayzen, useNow, useSemester } from "~/state/store";
-import { ExamConflictList, useUpcomingExamConflicts } from "./today";
+import { ExamConflictList, SubmitButton, useUpcomingExamConflicts } from "./today";
 
 interface DayPlan {
   readonly date: IsoDate;
@@ -102,7 +101,7 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
                       key={a.id}
                       to="/courses/$courseId"
                       params={{ courseId: a.courseId }}
-                      title={`${course?.code ?? ""} ${a.title} · ${formatDueLabel(a.due, now, a.due?.tz)}`}
+                      title={`${course?.code ?? ""} ${a.title} · ${dueLabel(a.due, now, a.due?.tz)}`}
                       className={cx(
                         "block truncate rounded border-l-2 px-1.5 py-0.5 text-[0.68rem] leading-tight",
                         isDone(a)
@@ -150,7 +149,7 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
                     color ? `${color.soft} ${color.text}` : "bg-surface-2 text-fg-muted",
                   )}
                   style={{ top: top + 1, height, borderLeftColor: "currentColor" }}
-                  title={`${course?.code ?? m.courseCode ?? ""} ${m.kind} ${formatClock12h(m.startTime)}–${formatClock12h(m.endTime)}${m.location ? ` · ${m.location}` : ""}${m.instructor ? ` · ${m.instructor}` : ""}`}
+                  title={`${course?.code ?? m.courseCode ?? ""} ${m.kind} ${clockLabel(m.startTime)}–${clockLabel(m.endTime)}${m.location ? ` · ${m.location}` : ""}${m.instructor ? ` · ${m.instructor}` : ""}`}
                 >
                   <div className="flex items-center gap-1">
                     <span className="truncate font-mono font-bold">{course?.code ?? m.courseCode}</span>
@@ -169,7 +168,7 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
                   key={e.id}
                   className="absolute inset-x-1 z-[5] overflow-hidden rounded-md border border-warn/50 bg-warn-soft px-1.5 py-1 text-[0.68rem] leading-tight text-warn [background-image:repeating-linear-gradient(135deg,transparent_0_6px,color-mix(in_srgb,var(--warn)_10%,transparent)_6px_12px)]"
                   style={{ top: top + 1, height }}
-                  title={`${e.courseCode} ${e.examType} exam ${formatClock12h(e.startTime)}–${formatClock12h(e.endTime)}${e.location ? ` · ${e.location}` : ""}${e.rows ? ` · Rows ${e.rows}` : ""}`}
+                  title={`${e.courseCode} ${e.examType} exam ${clockLabel(e.startTime)}–${clockLabel(e.endTime)}${e.location ? ` · ${e.location}` : ""}${e.rows ? ` · Rows ${e.rows}` : ""}`}
                 >
                   <div className="flex items-center gap-1">
                     <span className="truncate font-mono font-bold">{e.courseCode}</span>
@@ -212,7 +211,7 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
           <ul className="card divided overflow-hidden">
             {day.exams.map((e) => (
               <li key={e.id} className="flex items-center gap-3 bg-warn-soft/60 px-3.5 py-2">
-                <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-semibold text-warn">{formatClock12h(e.startTime)}</span>
+                <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-semibold text-warn">{clockLabel(e.startTime)}</span>
                 <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium">
                   {e.examType} exam <span className="text-fg-subtle">· {e.delivery === "online" ? "Online" : (e.location ?? "Room TBA")}{e.rows ? ` · Rows ${e.rows}` : ""}</span>
                 </span>
@@ -222,21 +221,22 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
             {day.due.map((a) => {
               const u = classifyUrgency(a, now);
               return (
-                <li key={a.id} className={cx("flex items-center gap-3 px-3.5 py-2", (isDone(a) || u.missed || a.state === "missed") && "opacity-55")}>
+                <li key={a.id} className={cx("group flex items-center gap-3 px-3.5 py-2", (isDone(a) || u.missed || a.state === "missed") && "opacity-55")}>
                   <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-medium">
-                    {a.due && !a.due.dateOnly ? formatDueLabel(a.due, now, a.due.tz).split(" · ")[1] : "Due"}
+                    {a.due && !a.due.dateOnly ? dueLabel(a.due, now, a.due.tz).split(" · ")[1] : "Due"}
                   </span>
                   <Link to="/courses/$courseId" params={{ courseId: a.courseId }} className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium hover:text-brand-ink">
                     {a.title}
                   </Link>
                   <CourseTag course={courses.get(a.courseId)} />
                   {isDone(a) ? <span className="chip bg-ok-soft text-ok">Done</span> : <UrgencyTag urgency={u.status} daysUntil={u.daysUntil} />}
+                  {!isDone(a) && !u.missed && a.state !== "missed" && a.submittable !== false && <SubmitButton assessment={a} />}
                 </li>
               );
             })}
             {day.meetings.map((m) => (
               <li key={m.id} className="flex items-center gap-3 px-3.5 py-2 text-[0.8125rem]">
-                <span className="nums w-[4.4rem] flex-none text-[0.75rem] text-fg-subtle">{formatClock12h(m.startTime)}</span>
+                <span className="nums w-[4.4rem] flex-none text-[0.75rem] text-fg-subtle">{clockLabel(m.startTime)}</span>
                 <span className="min-w-0 flex-1 truncate text-fg-muted">
                   <span className="font-mono text-[0.68rem]">{MEETING_KIND_SHORT[m.kind]}</span>
                   {m.location && <span className="text-fg-subtle"> · {m.location}</span>}
@@ -374,7 +374,7 @@ function ExamSchedule({ today }: { readonly today: IsoDate }) {
                     </td>
                     <td className="nums whitespace-nowrap px-3 py-2 font-medium">{formatDay(e.date, { weekday: "short", month: "short", day: "numeric" })}</td>
                     <td className="nums whitespace-nowrap px-3 py-2 text-fg-muted">
-                      {formatClock12h(e.startTime)}–{formatClock12h(e.endTime)}
+                      {clockLabel(e.startTime)}–{clockLabel(e.endTime)}
                     </td>
                     <td className="nums whitespace-nowrap px-3 py-2 text-fg-muted">{durationLabel(e.durationMinutes) ?? "—"}</td>
                     <td className="px-3 py-2">
@@ -427,6 +427,7 @@ export default function CalendarPage() {
   const start = view === "week" ? addCalendarDays(monday, offset * 7) : addCalendarDays(today, offset * 14);
   const end = addCalendarDays(start, view === "week" ? 4 : step - 1);
   const courses = useMemo(() => new Map<string, Course>(semester.courses.map((c) => [c.id, c])), [semester.courses]);
+  const exportCalendar = useCalendarExportOptional();
 
   const setView = (v: "week" | "agenda") => {
     setOffset(0);
@@ -474,6 +475,11 @@ export default function CalendarPage() {
                 <ChevronRight />
               </Button>
             </div>
+            {exportCalendar && (
+              <Button size="sm" variant="outline" onClick={exportCalendar} title="Classes, exams and deadlines as an .ics file for Google, Apple or Outlook Calendar">
+                <CalendarPlus /> Add to calendar
+              </Button>
+            )}
           </>
         }
       />

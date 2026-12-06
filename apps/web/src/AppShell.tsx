@@ -8,6 +8,7 @@ import { DemoBanner } from "./components/DemoBanner";
 import { DropOverlay } from "./components/DropOverlay";
 import { Sidebar } from "./components/Sidebar";
 import { SideView } from "./components/sideview/SideView";
+import { Toaster } from "./components/Toaster";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Kbd, KbdGroup } from "./components/ui/kbd";
@@ -15,6 +16,7 @@ import { useEffect, useRef, useState } from "react";
 import { PROVIDER_LABEL } from "./lib/connections";
 import { cx } from "./lib/format";
 import { resolveFirstRun, type FirstRunDecision } from "./lib/onboarding";
+import { useReminders } from "./lib/reminders";
 import { useHayzen, useStudy, useUi } from "./state/store";
 
 const FIRST_RUN_DECISION_TIMEOUT_MS = 4_000;
@@ -231,7 +233,8 @@ function SyncBanner() {
 }
 
 export function AppShell() {
-  const { semester } = useHayzen();
+  const { semester, settings } = useHayzen();
+  useReminders(semester, settings?.reminders ?? false, settings?.timezone ?? "America/Toronto");
   const { sideView } = useStudy();
   const location = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
@@ -273,6 +276,7 @@ export function AppShell() {
       <ConnectSheet />
       <AddDialogs />
       <DropOverlay />
+      <Toaster />
     </div>
   );
 }

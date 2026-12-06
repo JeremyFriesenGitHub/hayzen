@@ -1,13 +1,15 @@
 import type { Change, Course } from "@hayzen/contracts";
 import { useSearch } from "@tanstack/react-router";
-import { History as HistoryIcon, Inbox as InboxIcon, Search, Undo2 } from "lucide-react";
+import { CheckCheck, History as HistoryIcon, Inbox as InboxIcon, Search, Undo2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { CourseTag, EmptyNote, InlineError, PageHeader, Section } from "~/components/bits";
 import { ChangeCard, FIELD_LABEL, STATUS_BADGE, useChangeAction } from "~/components/ChangeCard";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { relativeTime } from "~/lib/format";
-import { useNow, useSemester } from "~/state/store";
+import { toast } from "~/lib/toast";
+import { errorMessage } from "~/rpc/client";
+import { useHayzen, useNow, useSemester } from "~/state/store";
 import { CoursePills } from "./today";
 
 const HISTORY_PREVIEW = 8;
@@ -93,6 +95,55 @@ function History({ changes }: { readonly changes: ReadonlyArray<Change> }) {
   );
 }
 
+/**
+ * Approve or dismiss every change on screen in one go. Still an explicit choice by the student,
+ * one change at a time on the server, and Undo reverses exactly the ones that went through.
+ */
+function BulkActions({ changes }: { readonly changes: ReadonlyArray<Change> }) {
+  const { mutate } = useHayzen();
+  const [busy, setBusy] = useState<"approve" | "dismiss" | null>(null);
+  const run = async (kind: "approve" | "dismiss") => {
+    setBusy(kind);
+    const done: Change["id"][] = [];
+    let failure: string | null = null;
+    for (const c of changes) {
+      try {
+        await mutate(kind === "approve" ? "change.approve" : "change.dismiss", { id: c.id });
+        done.push(c.id);
+      } catch (e) {
+        failure = errorMessage(e);
+        break;
+      }
+    }
+    setBusy(null);
+    const verb = kind === "approve" ? "Approved" : "Dismissed";
+    if (done.length > 0) {
+      toast({
+        message: `${verb} ${done.length} change${done.length === 1 ? "" : "s"}${failure ? ` — stopped: ${failure}` : ""}`,
+        ...(failure ? { tone: "error" as const } : {}),
+        action: {
+          label: "Undo",
+          run: async () => {
+            for (const id of [...done].reverse()) await mutate("change.undo", { id });
+          },
+        },
+      });
+    } else if (failure) {
+      toast({ message: failure, tone: "error" });
+    }
+  };
+  return (
+    <div className="flex items-center gap-1.5">
+      <Button size="xs" variant="ghost" disabled={busy !== null} onClick={() => void run("dismiss")}>
+        {busy === "dismiss" ? "Dismissing…" : `Dismiss ${changes.length}`}
+      </Button>
+      <Button size="xs" variant="outline" disabled={busy !== null} onClick={() => void run("approve")}>
+        <CheckCheck /> {busy === "approve" ? "Approving…" : `Approve all ${changes.length}`}
+      </Button>
+    </div>
+  );
+}
+
 function NeedsReview({ pending, focus }: { readonly pending: ReadonlyArray<Change>; readonly focus: string | undefined }) {
   const semester = useSemester();
   const [course, setCourse] = useState<string | null>(null);
@@ -113,7 +164,12 @@ function NeedsReview({ pending, focus }: { readonly pending: ReadonlyArray<Chang
 
   return (
     <>
-      {showPills && <CoursePills courses={courseOptions} value={active} onChange={setCourse} total={pending.length} className="mb-2.5" />}
+      {(showPills || shown.length >= 2) && (
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          {showPills ? <CoursePills courses={courseOptions} value={active} onChange={setCourse} total={pending.length} /> : <span />}
+          {shown.length >= 2 && <BulkActions changes={shown} />}
+        </div>
+      )}
       <ul className="space-y-3">
         {shown.map((c) => (
           <li key={c.id}>

@@ -1,0 +1,178 @@
+/*
+ * Appearance: named palettes, contrast and text size (Settings → Appearance).
+ *
+ * Like t3code's themes, each palette is three colours per appearance (canvas, ink, accent) and
+ * every surface is derived from them, so a new palette is a few lines. "hayzen" is the stock
+ * t3code zinc + indigo palette and sets nothing here. applyAppearance() in state/store.tsx sets
+ * html[data-theme-id], [data-contrast] and [data-text-size]; the light/dark class is separate.
+ * Course colours and urgency colours never change with the palette.
+ */
+
+/* ── Palettes ─────────────────────────────────────────────────────────────── */
+html[data-theme-id="paper"] {
+  /* Hayzen's original direction: warm notebook paper, graphite ink, lavender-ink highlight. */
+  --t-canvas: #f6f2e9;
+  --t-card: #fffdf8;
+  --t-ink: #26221c;
+  --t-accent: #4537b3;
+  --t-accent-ink: #4537b3;
+}
+html.dark[data-theme-id="paper"] {
+  --t-canvas: oklch(0.2 0.008 75);
+  --t-card: oklch(0.235 0.009 75);
+  --t-ink: #ece6d8;
+  --t-accent: oklch(0.6 0.15 285);
+  --t-accent-ink: oklch(0.8 0.1 285);
+}
+
+html[data-theme-id="grove"] {
+  --t-canvas: oklch(0.982 0.008 160);
+  --t-card: oklch(0.995 0.004 160);
+  --t-ink: oklch(0.25 0.025 165);
+  --t-accent: oklch(0.52 0.12 158);
+  --t-accent-ink: oklch(0.45 0.11 158);
+}
+html.dark[data-theme-id="grove"] {
+  --t-canvas: oklch(0.165 0.014 165);
+  --t-card: oklch(0.205 0.016 165);
+  --t-ink: oklch(0.94 0.015 160);
+  --t-accent: oklch(0.6 0.13 158);
+  --t-accent-ink: oklch(0.8 0.12 158);
+}
+
+html[data-theme-id="ocean"] {
+  --t-canvas: oklch(0.982 0.008 230);
+  --t-card: oklch(0.995 0.004 230);
+  --t-ink: oklch(0.25 0.03 245);
+  --t-accent: oklch(0.53 0.14 240);
+  --t-accent-ink: oklch(0.47 0.13 242);
+}
+html.dark[data-theme-id="ocean"] {
+  --t-canvas: oklch(0.165 0.02 245);
+  --t-card: oklch(0.205 0.024 245);
+  --t-ink: oklch(0.94 0.015 230);
+  --t-accent: oklch(0.6 0.14 238);
+  --t-accent-ink: oklch(0.8 0.11 230);
+}
+
+html[data-theme-id="ember"] {
+  --t-canvas: oklch(0.982 0.01 65);
+  --t-card: oklch(0.995 0.005 65);
+  --t-ink: oklch(0.26 0.03 45);
+  --t-accent: oklch(0.56 0.16 38);
+  --t-accent-ink: oklch(0.5 0.15 36);
+}
+html.dark[data-theme-id="ember"] {
+  --t-canvas: oklch(0.17 0.012 45);
+  --t-card: oklch(0.21 0.015 45);
+  --t-ink: oklch(0.94 0.018 65);
+  --t-accent: oklch(0.63 0.16 42);
+  --t-accent-ink: oklch(0.8 0.12 55);
+}
+
+html[data-theme-id="iris"] {
+  --t-canvas: oklch(0.982 0.009 300);
+  --t-card: oklch(0.995 0.005 300);
+  --t-ink: oklch(0.25 0.035 295);
+  --t-accent: oklch(0.52 0.2 295);
+  --t-accent-ink: oklch(0.47 0.19 293);
+}
+html.dark[data-theme-id="iris"] {
+  --t-canvas: oklch(0.165 0.022 295);
+  --t-card: oklch(0.205 0.028 295);
+  --t-ink: oklch(0.94 0.018 300);
+  --t-accent: oklch(0.6 0.19 295);
+  --t-accent-ink: oklch(0.8 0.12 300);
+}
+
+html[data-theme-id="rose"] {
+  --t-canvas: oklch(0.982 0.01 350);
+  --t-card: oklch(0.995 0.005 350);
+  --t-ink: oklch(0.26 0.035 350);
+  --t-accent: oklch(0.55 0.19 352);
+  --t-accent-ink: oklch(0.5 0.18 352);
+}
+html.dark[data-theme-id="rose"] {
+  --t-canvas: oklch(0.165 0.018 350);
+  --t-card: oklch(0.205 0.024 350);
+  --t-ink: oklch(0.94 0.018 350);
+  --t-accent: oklch(0.6 0.19 352);
+  --t-accent-ink: oklch(0.81 0.11 352);
+}
+
+/* ── Derivation: every palette fills t3code's roles from canvas/ink/accent ─── */
+html[data-theme-id]:not([data-theme-id="hayzen"]) {
+  --background: var(--t-canvas);
+  --foreground: var(--t-ink);
+  --card: var(--t-card);
+  --card-foreground: var(--t-ink);
+  --popover: var(--t-card);
+  --popover-foreground: var(--t-ink);
+  --primary: var(--t-accent);
+  --primary-foreground: #fff;
+  --brand-ink: var(--t-accent-ink);
+  --ring: var(--t-accent);
+  --secondary: color-mix(in oklab, var(--t-ink) 4%, var(--t-canvas));
+  --secondary-foreground: var(--t-ink);
+  --muted: color-mix(in oklab, var(--t-ink) 4%, var(--t-canvas));
+  --muted-foreground: color-mix(in oklab, var(--t-ink) 62%, var(--t-canvas));
+  --accent: color-mix(in oklab, var(--t-ink) 7%, var(--t-canvas));
+  --accent-foreground: var(--t-ink);
+  --border: color-mix(in oklab, var(--t-ink) 13%, var(--t-canvas));
+  --input: color-mix(in oklab, var(--t-ink) 20%, var(--t-canvas));
+  --message-surface: color-mix(in oklab, var(--t-ink) 8%, var(--t-canvas));
+  --message-action: var(--t-accent);
+  --update: var(--t-accent);
+  --update-foreground: var(--t-accent-ink);
+  --surface-raised: color-mix(in oklab, var(--t-card) 20%, transparent);
+  --sidebar: color-mix(in oklab, var(--t-ink) 3%, var(--t-canvas));
+  --sidebar-foreground: var(--t-ink);
+  --sidebar-muted-foreground: color-mix(in oklab, var(--t-ink) 62%, var(--t-canvas));
+  --sidebar-control-surface: color-mix(in oklab, var(--t-ink) 6%, var(--t-canvas));
+  --sidebar-row-hover: color-mix(in oklab, var(--t-ink) 5%, var(--t-canvas));
+  --sidebar-row-active: var(--t-card);
+  --sidebar-row-selected: var(--t-card);
+  --sidebar-border: color-mix(in oklab, var(--t-ink) 12%, var(--t-canvas));
+  --sidebar-stage-fade: var(--sidebar);
+  --code-background: color-mix(in oklab, var(--t-card) 90%, var(--t-canvas));
+  --app-scrollbar-thumb: color-mix(in oklab, var(--t-ink) 22%, var(--t-canvas));
+  --app-scrollbar-thumb-hover: color-mix(in oklab, var(--t-ink) 32%, var(--t-canvas));
+}
+
+html.dark[data-theme-id]:not([data-theme-id="hayzen"]) {
+  --secondary: color-mix(in oklab, var(--t-ink) 4%, transparent);
+  --muted: color-mix(in oklab, var(--t-ink) 4%, transparent);
+  --accent: color-mix(in oklab, var(--t-ink) 6%, transparent);
+  --muted-foreground: color-mix(in oklab, var(--t-ink) 64%, var(--t-canvas));
+  --border: color-mix(in oklab, var(--t-ink) 10%, transparent);
+  --input: color-mix(in oklab, var(--t-ink) 14%, transparent);
+  --message-surface: color-mix(in oklab, var(--t-ink) 7%, var(--t-canvas));
+  --sidebar: var(--t-canvas);
+  --sidebar-row-hover: color-mix(in oklab, var(--t-ink) 6%, transparent);
+  --sidebar-row-active: color-mix(in oklab, var(--t-ink) 9%, transparent);
+  --sidebar-row-selected: color-mix(in oklab, var(--t-ink) 7%, transparent);
+  --sidebar-control-surface: color-mix(in oklab, var(--t-ink) 5%, transparent);
+  --sidebar-border: color-mix(in oklab, var(--t-ink) 9%, transparent);
+  --app-scrollbar-thumb: color-mix(in oklab, var(--t-ink) 34%, transparent);
+  --app-scrollbar-thumb-hover: color-mix(in oklab, var(--t-ink) 45%, transparent);
+}
+
+/* ── Contrast ─────────────────────────────────────────────────────────────── */
+/* Pushes text toward black/white and borders toward the ink (t3code's contrast hooks). */
+html[data-contrast="more"] {
+  --appearance-contrast-boost: 28%;
+  --appearance-contrast-border-boost: 14%;
+  --fg-muted: var(--contrast-muted-foreground);
+  --fg-subtle: var(--contrast-muted-foreground);
+  --line: var(--contrast-border);
+  --line-strong: var(--contrast-input);
+}
+
+/* ── Text size ────────────────────────────────────────────────────────────── */
+/* Everything is sized in rem, so the root size scales the whole interface. */
+html[data-text-size="small"] {
+  font-size: 15px;
+}
+html[data-text-size="large"] {
+  font-size: 17.5px;
+}

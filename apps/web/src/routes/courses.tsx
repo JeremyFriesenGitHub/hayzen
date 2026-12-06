@@ -1,11 +1,11 @@
-import { classifyUrgency, dueSortKeyMs, evaluateCourseGrades, formatClock12h, formatDueLabel, getLocalParts, universityLetterGrade } from "@hayzen/core";
+import { classifyUrgency, dueSortKeyMs, evaluateCourseGrades, getLocalParts, universityLetterGrade } from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
 import type { Course, MaterialSearchHit } from "@hayzen/contracts";
 import { Loader2, MapPin, Plus, Search, Timer, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CourseTag, EmptyNote, PageHeader, Progress, UrgencyTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
-import { COURSE_COLOR, countdownLabel, cx, daysBetween, formatDay, MEETING_KIND_SHORT, pct, WEEK_ORDER } from "~/lib/format";
+import { COURSE_COLOR, countdownLabel, cx, daysBetween, formatDay, MEETING_KIND_SHORT, pct, WEEK_ORDER, clockLabel, dueLabel } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { courseContextItem, setDragContext } from "~/lib/studyContext";
 import { errorMessage } from "~/rpc/client";
@@ -234,7 +234,7 @@ export default function CoursesPage() {
                         {days.length > 0 && (
                           <span className="font-mono">
                             {" "}
-                            · {days.join("/")} {meetings[0] ? formatClock12h(meetings[0].startTime) : ""}
+                            · {days.join("/")} {meetings[0] ? clockLabel(meetings[0].startTime) : ""}
                           </span>
                         )}
                       </p>
@@ -260,7 +260,7 @@ export default function CoursesPage() {
                       <div className="flex items-center gap-2">
                         <UrgencyTag urgency={urgency.status} daysUntil={urgency.daysUntil} />
                         <span className="min-w-0 flex-1 truncate">{next.title}</span>
-                        <span className="nums flex-none text-fg-subtle">{formatDueLabel(next.due, now, next.due?.tz)}</span>
+                        <span className="nums flex-none text-fg-subtle">{dueLabel(next.due, now, next.due?.tz)}</span>
                       </div>
                     ) : (
                       <p className="text-fg-subtle">{count === 0 ? "No assessments yet." : "Nothing dated coming up."}</p>
@@ -271,7 +271,7 @@ export default function CoursesPage() {
                           <Timer size={10} /> {countdownLabel(daysBetween(today, exam.date))}
                         </span>
                         <span className="nums truncate">
-                          {exam.examType} · {formatDay(exam.date)} {formatClock12h(exam.startTime)}
+                          {exam.examType} · {formatDay(exam.date)} {clockLabel(exam.startTime)}
                         </span>
                         {exam.location && (
                           <span className="ml-auto inline-flex flex-none items-center gap-1 text-fg-subtle">

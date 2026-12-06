@@ -1,8 +1,8 @@
-import type { Course, IsoDate, TaskId } from "@hayzen/contracts";
+import type { Assessment, Course, IsoDate, Task } from "@hayzen/contracts";
 import {
   checkExamConflicts,
-  formatClock12h,
-  formatDueLabel,
+  dueCalendarDate,
+  dueSortKeyMs,
   getLocalParts,
   rankStudyRoi,
   selectToday,
@@ -11,13 +11,14 @@ import {
   type RankedAssessment,
 } from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, CalendarClock, ChevronRight, Clock, Inbox, Layers, ListChecks, MapPin, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronRight, CircleCheck, Clock, Inbox, Layers, ListChecks, MapPin, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { CourseTag, EmptyNote, InlineError, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { DiffBlock } from "~/components/ChangeCard";
-import { countdownLabel, cx, durationLabel, formatDay, MEETING_KIND_SHORT, pct } from "~/lib/format";
+import { countdownLabel, cx, durationLabel, formatDay, MEETING_KIND_SHORT, pct, clockLabel, dueLabel } from "~/lib/format";
 import { findNextClass, minutesLabel, upcomingExams, type UpcomingExam } from "~/lib/schedule";
+import { toast } from "~/lib/toast";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
 
@@ -37,7 +38,7 @@ function NextClassCard() {
   let when = "";
   if (next?.status === "in_progress") {
     eyebrow = "In class now";
-    when = `until ${formatClock12h(next.meeting.endTime)}`;
+    when = `until ${clockLabel(next.meeting.endTime)}`;
   } else if (next?.status === "upcoming") {
     eyebrow = "Next class";
     when = minutesLabel(next.minutesUntil ?? 0);
@@ -63,7 +64,7 @@ function NextClassCard() {
             <p className="mt-1.5 text-[0.95rem] font-semibold leading-snug">{next.course?.name ?? "Class"}</p>
             <div className="nums mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.75rem] text-fg-muted">
               <span className="inline-flex items-center gap-1">
-                <Clock size={12} /> {formatClock12h(next.meeting.startTime)} – {formatClock12h(next.meeting.endTime)}
+                <Clock size={12} /> {clockLabel(next.meeting.startTime)} – {clockLabel(next.meeting.endTime)}
               </span>
               {next.meeting.location && (
                 <span className="inline-flex items-center gap-1 font-medium text-fg">
@@ -86,7 +87,7 @@ function NextClassCard() {
           {today.todayMeetings.map(({ meeting, course, status }) => (
             <li key={meeting.id} className={cx("flex items-center gap-2.5 px-4 py-1.5 text-[0.75rem]", status === "done" && "opacity-45")}>
               <span className={cx("size-1.5 flex-none rounded-full", status === "in_progress" ? "bg-brand" : status === "done" ? "bg-fg-subtle" : "border border-fg-subtle")} />
-              <span className="nums w-[3.9rem] flex-none text-fg-muted">{formatClock12h(meeting.startTime)}</span>
+              <span className="nums w-[3.9rem] flex-none text-fg-muted">{clockLabel(meeting.startTime)}</span>
               <CourseTag course={course} code={meeting.courseCode} />
               <span className="font-mono text-[0.65rem] text-fg-subtle">{MEETING_KIND_SHORT[meeting.kind]}</span>
               <span className="ml-auto truncate text-fg-subtle">{meeting.location}</span>
@@ -110,10 +111,10 @@ export function ExamCard({ item, className }: { readonly item: UpcomingExam; rea
       </div>
       <div>
         <p className="nums text-[0.8125rem] font-semibold">
-          {formatDay(exam.date, { weekday: "short", month: "short", day: "numeric" })} · {formatClock12h(exam.startTime)}
+          {formatDay(exam.date, { weekday: "short", month: "short", day: "numeric" })} · {clockLabel(exam.startTime)}
         </p>
         <p className="nums text-[0.7rem] text-fg-subtle">
-          until {formatClock12h(exam.endTime)}
+          until {clockLabel(exam.endTime)}
           {durationLabel(exam.durationMinutes) ? ` · ${durationLabel(exam.durationMinutes)}` : ""}
         </p>
       </div>
@@ -173,8 +174,8 @@ export function useUpcomingExamConflicts(): ReadonlyArray<ExamConflictView> {
         f.kind === "three_in_24h"
           ? `${f.exams.map((e) => e.courseCode).join(", ")} starting ${day} — often eligible for an official deferral.`
           : f.kind === "direct_overlap"
-            ? `${day}: ${f.exams.map((e) => `${e.courseCode} ${formatClock12h(e.startTime)}–${formatClock12h(e.endTime)}`).join(" and ")}.`
-            : `${day}: ${f.exams[0]?.courseCode} ends ${formatClock12h(f.exams[0]?.endTime ?? "")}, ${f.exams[1]?.courseCode} starts ${formatClock12h(f.exams[1]?.startTime ?? "")}.`;
+            ? `${day}: ${f.exams.map((e) => `${e.courseCode} ${clockLabel(e.startTime)}–${clockLabel(e.endTime)}`).join(" and ")}.`
+            : `${day}: ${f.exams[0]?.courseCode} ends ${clockLabel(f.exams[0]?.endTime ?? "")}, ${f.exams[1]?.courseCode} starts ${clockLabel(f.exams[1]?.startTime ?? "")}.`;
       return {
         key: `${f.kind}:${f.exams.map((e) => e.id).join("+")}`,
         kind: f.kind,
@@ -197,7 +198,7 @@ export function useUpcomingExamConflicts(): ReadonlyArray<ExamConflictView> {
         date,
         courseCodes: sorted.map((e) => e.courseCode),
         label: CONFLICT_LABEL.same_day,
-        detail: `${formatDay(date, { weekday: "short", month: "short", day: "numeric" })}: ${sorted.map((e) => `${e.courseCode} ${formatClock12h(e.startTime)}`).join(", ")}.`,
+        detail: `${formatDay(date, { weekday: "short", month: "short", day: "numeric" })}: ${sorted.map((e) => `${e.courseCode} ${clockLabel(e.startTime)}`).join(", ")}.`,
       });
     }
     return views.sort((a, b) => a.date.localeCompare(b.date) || (a.severity === b.severity ? 0 : a.severity === "high" ? -1 : 1));
@@ -351,11 +352,44 @@ function ExamStrip() {
   );
 }
 
+/** One click to say "I handed this in"; Undo puts it back. */
+export function SubmitButton({ assessment }: { readonly assessment: Assessment }) {
+  const { mutate } = useHayzen();
+  const [busy, setBusy] = useState(false);
+  const mark = async () => {
+    const previous = assessment.state;
+    setBusy(true);
+    try {
+      await mutate("assessment.update", { id: assessment.id, state: "submitted" });
+      toast({
+        message: `Marked “${assessment.title}” submitted`,
+        action: { label: "Undo", run: () => mutate("assessment.update", { id: assessment.id, state: previous }) },
+      });
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => void mark()}
+      aria-label={`Mark “${assessment.title}” submitted`}
+      title="Mark submitted"
+      className="grid size-6 flex-none cursor-pointer place-items-center rounded-full text-fg-subtle transition-[opacity,color] hover:bg-ok-soft hover:text-ok focus-visible:opacity-100 disabled:opacity-40 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
+    >
+      <CircleCheck size={15} />
+    </button>
+  );
+}
+
 function DeadlineRow({ item }: { readonly item: RankedAssessment }) {
   const now = useNow();
   const { assessment: a, course } = item;
   return (
-    <li className="flex items-center gap-3 px-3.5 py-2">
+    <li className="group flex items-center gap-3 px-3.5 py-2">
       <div className="w-[5.4rem] flex-none">
         <UrgencyTag urgency={item.status} daysUntil={item.daysUntil} />
       </div>
@@ -365,11 +399,12 @@ function DeadlineRow({ item }: { readonly item: RankedAssessment }) {
         </Link>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.7rem] text-fg-subtle">
           <CourseTag course={course} />
-          <span className="nums">{formatDueLabel(a.due, now, a.due?.tz)}</span>
+          <span className="nums">{dueLabel(a.due, now, a.due?.tz)}</span>
           {a.weight !== null && <span className="nums">· {pct(a.weight)}</span>}
         </div>
       </div>
       {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="hidden sm:inline-flex" />}
+      {a.submittable !== false && <SubmitButton assessment={a} />}
     </li>
   );
 }
@@ -483,13 +518,18 @@ function ComingUp({ items }: { readonly items: ReadonlyArray<RankedAssessment> }
 
 function Tasks() {
   const semester = useSemester();
-  const { mutate } = useHayzen();
+  const { mutate, settings } = useHayzen();
+  const { setAddDialog } = useUi();
   const now = useNow();
+  const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const courses = new Map(semester.courses.map((c) => [c.id, c]));
   const [showDone, setShowDone] = useState(false);
-  const open = semester.tasks.filter((t) => !t.done);
+  // Dated tasks first by due time, then undated in the order they were added.
+  const open = semester.tasks
+    .filter((t) => !t.done)
+    .sort((a, b) => (a.due ? dueSortKeyMs(a.due) : Infinity) - (b.due ? dueSortKeyMs(b.due) : Infinity) || Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const completed = semester.tasks
     .filter((t) => t.done)
     .sort((a, b) => (b.completedAt ? Date.parse(b.completedAt) : 0) - (a.completedAt ? Date.parse(a.completedAt) : 0));
@@ -511,44 +551,72 @@ function Tasks() {
     void act(() => mutate("task.create", { title: t }));
   };
 
-  const row = (id: TaskId, done: boolean, label: string, extra?: ReactNode) => (
-    <li key={id} className="group flex items-center gap-2.5 px-3.5 py-1.5">
-      <input
-        type="checkbox"
-        className="check"
-        checked={done}
-        aria-label={done ? `Mark "${label}" not done` : `Mark "${label}" done`}
-        onChange={() => void act(() => mutate("task.toggle", { id, done: !done }))}
-      />
-      <span className={cx("min-w-0 flex-1 truncate text-[0.8125rem]", done && "text-fg-subtle line-through")}>{label}</span>
-      {extra}
-      <button
-        type="button"
-        className="btn btn-ghost btn-icon size-6 opacity-0 transition-opacity hover:!text-bad focus:opacity-100 group-hover:opacity-100"
-        aria-label={`Delete "${label}"`}
-        onClick={() => void act(() => mutate("task.delete", { id }))}
-      >
-        <Trash2 size={13} />
-      </button>
-    </li>
-  );
+  const remove = (task: Task) =>
+    void act(async () => {
+      await mutate("task.delete", { id: task.id });
+      toast({
+        message: `Deleted “${task.title}”`,
+        action: {
+          label: "Undo",
+          run: () =>
+            mutate("task.create", {
+              title: task.title,
+              ...(task.courseId ? { courseId: task.courseId } : {}),
+              ...(task.assessmentId ? { assessmentId: task.assessmentId } : {}),
+              ...(task.due ? { due: task.due } : {}),
+            }),
+        },
+      });
+    });
+
+  const row = (task: Task, extra?: ReactNode) => {
+    const { id, done, title: label } = task;
+    return (
+      <li key={id} className="group flex items-center gap-2.5 px-3.5 py-1.5">
+        <input
+          type="checkbox"
+          className="check"
+          checked={done}
+          aria-label={done ? `Mark "${label}" not done` : `Mark "${label}" done`}
+          onChange={() => void act(() => mutate("task.toggle", { id, done: !done }))}
+        />
+        <button
+          type="button"
+          onClick={() => setAddDialog({ kind: "task", taskId: id })}
+          title="Edit task"
+          className={cx("min-w-0 flex-1 cursor-pointer truncate text-left text-[0.8125rem] hover:text-brand-ink", done && "text-fg-subtle line-through")}
+        >
+          {label}
+        </button>
+        {extra}
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon size-6 opacity-0 transition-opacity hover:!text-bad focus:opacity-100 group-hover:opacity-100"
+          aria-label={`Delete "${label}"`}
+          onClick={() => remove(task)}
+        >
+          <Trash2 size={13} />
+        </button>
+      </li>
+    );
+  };
 
   return (
     <Section title="Tasks" icon={<ListChecks size={13} />} aside={open.length > 0 ? <span className="nums">{open.length} open</span> : undefined}>
       <div className="card overflow-hidden">
         {open.length > 0 && (
           <ul className="divided border-b border-line">
-            {open.map((t) =>
-              row(
-                t.id,
-                false,
-                t.title,
+            {open.map((t) => {
+              // A date-only task is overdue from the next day; a timed one from its time.
+              const overdue = t.due ? (t.due.dateOnly || !t.due.instant ? dueCalendarDate(t.due) < today : dueSortKeyMs(t.due) < now.getTime()) : false;
+              return row(
+                t,
                 <span className="flex flex-none items-center gap-2 text-[0.7rem] text-fg-subtle">
                   {t.courseId && <CourseTag course={courses.get(t.courseId)} />}
-                  {t.due && <span className="nums">{formatDueLabel(t.due, now, t.due.tz)}</span>}
+                  {t.due && <span className={cx("nums", overdue && "font-medium text-bad")}>{overdue ? "Overdue · " : ""}{dueLabel(t.due, now, t.due.tz)}</span>}
                 </span>,
-              ),
-            )}
+              );
+            })}
           </ul>
         )}
         <form onSubmit={add} className="flex items-center gap-2 px-3.5">
@@ -565,7 +633,7 @@ function Tasks() {
         {completed.length > 0 && (
           <ul className="divided border-t border-line">
             <GroupToggle open={showDone} onToggle={() => setShowDone(!showDone)} label="Completed" count={completed.length} />
-            {showDone && completed.map((t) => row(t.id, true, t.title))}
+            {showDone && completed.map((t) => row(t))}
           </ul>
         )}
       </div>

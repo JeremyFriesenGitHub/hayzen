@@ -3,13 +3,16 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   BookOpen,
   CalendarClock,
+  CalendarPlus,
   CornerDownLeft,
   GraduationCap,
   Inbox,
+  Keyboard,
   Layers,
   ListChecks,
   MessageSquare,
   Moon,
+  Palette,
   PanelLeft,
   PanelRight,
   Plug,
@@ -23,7 +26,11 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Kbd, KbdGroup } from "~/components/ui/kbd";
+import { MOD_KEY } from "~/components/bits";
 import { cx, relativeTime } from "~/lib/format";
+import { NAV_SHORTCUTS } from "~/lib/shortcuts";
+import { THEME_PRESETS } from "~/lib/themes";
+import { useCalendarExportOptional } from "~/lib/calendarExport";
 import { useHayzen, useNow, useStudy, useUi } from "~/state/store";
 
 interface Command {
@@ -56,13 +63,17 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const exportCalendar = useCalendarExportOptional();
 
-  // Global shortcuts: Ctrl/⌘+K palette, Ctrl/⌘+B sidebar, Ctrl/⌘+J Side View.
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  // Global shortcuts (listed in the Keyboard shortcuts sheet, Ctrl/⌘+/).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod || e.altKey) return;
       const key = e.key.toLowerCase();
+      const nav = NAV_SHORTCUTS.find((n) => n.key === key);
       if (key === "k") {
         e.preventDefault();
         setPaletteOpen(!paletteOpen);
@@ -72,11 +83,28 @@ export function CommandPalette() {
       } else if (key === "j" && !e.shiftKey) {
         e.preventDefault();
         toggleSideView();
+      } else if (key === "n" && !e.shiftKey) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        requestNewChat();
+        void navigate({ to: "/", search: {} });
+      } else if (key === "," && !e.shiftKey) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        void navigate({ to: "/settings" });
+      } else if (key === "/" || (key === "?" && e.shiftKey)) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen((o) => !o);
+      } else if (nav && !e.shiftKey) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        void navigate({ to: nav.to, search: {} } as never);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, setPaletteOpen, toggleSidebar, toggleSideView]);
+  }, [paletteOpen, setPaletteOpen, toggleSidebar, toggleSideView, requestNewChat, navigate]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -98,6 +126,7 @@ export function CommandPalette() {
         id: "new-chat",
         group: "Actions",
         label: "New chat",
+        hint: `${MOD_KEY} N`,
         icon: <SquarePen className="size-4" />,
         keywords: "thread conversation ask",
         run: go(() => {
@@ -150,7 +179,7 @@ export function CommandPalette() {
         id: "toggle-sidebar",
         group: "Actions",
         label: "Toggle sidebar",
-        hint: "Ctrl B",
+        hint: `${MOD_KEY} B`,
         icon: <PanelLeft className="size-4" />,
         run: go(toggleSidebar),
       },
@@ -158,7 +187,7 @@ export function CommandPalette() {
         id: "toggle-side-view",
         group: "Actions",
         label: "Toggle Side View",
-        hint: "Ctrl J",
+        hint: `${MOD_KEY} J`,
         icon: <PanelRight className="size-4" />,
         keywords: "materials files pdf notes evidence panel right",
         run: go(toggleSideView),
@@ -171,13 +200,34 @@ export function CommandPalette() {
         keywords: "fsrs study deck spaced repetition",
         run: go(() => openFlashcardsTab()),
       },
-      { id: "nav-assistant", group: "Go to", label: "Assistant", icon: <MessageSquare className="size-4" />, keywords: "ai chat home", run: go(() => void navigate({ to: "/", search: {} })) },
-      { id: "nav-today", group: "Go to", label: "Today", icon: <Sun className="size-4" />, keywords: "due next class", run: go(() => void navigate({ to: "/today" })) },
-      { id: "nav-calendar", group: "Go to", label: "Schedule & Exams", icon: <CalendarClock className="size-4" />, keywords: "calendar timetable exam week", run: go(() => void navigate({ to: "/calendar" })) },
-      { id: "nav-courses", group: "Go to", label: "Courses & Grades", icon: <BookOpen className="size-4" />, keywords: "grades simulator", run: go(() => void navigate({ to: "/courses" })) },
-      { id: "nav-degree", group: "Go to", label: "Degree & Transcript", icon: <GraduationCap className="size-4" />, keywords: "cgpa gpa audit transcript program", run: go(() => void navigate({ to: "/degree" })) },
-      { id: "nav-inbox", group: "Go to", label: "Inbox", icon: <Inbox className="size-4" />, keywords: "changes approve review", run: go(() => void navigate({ to: "/inbox", search: {} })) },
-      { id: "nav-settings", group: "Go to", label: "Settings", icon: <Settings className="size-4" />, keywords: "providers ai mcp data", run: go(() => void navigate({ to: "/settings" })) },
+      ...(exportCalendar
+        ? [
+            {
+              id: "export-ics",
+              group: "Actions" as const,
+              label: "Add semester to my calendar (.ics)",
+              icon: <CalendarPlus className="size-4" />,
+              keywords: "google apple outlook ical export subscribe timetable",
+              run: go(exportCalendar),
+            },
+          ]
+        : []),
+      {
+        id: "shortcuts",
+        group: "Actions",
+        label: "Keyboard shortcuts",
+        hint: `${MOD_KEY} /`,
+        icon: <Keyboard className="size-4" />,
+        keywords: "keys hotkeys help",
+        run: go(() => setShortcutsOpen(true)),
+      },
+      { id: "nav-assistant", group: "Go to", label: "Assistant", hint: `${MOD_KEY} 1`, icon: <MessageSquare className="size-4" />, keywords: "ai chat home", run: go(() => void navigate({ to: "/", search: {} })) },
+      { id: "nav-today", group: "Go to", label: "Today", hint: `${MOD_KEY} 2`, icon: <Sun className="size-4" />, keywords: "due next class", run: go(() => void navigate({ to: "/today" })) },
+      { id: "nav-calendar", group: "Go to", label: "Schedule & Exams", hint: `${MOD_KEY} 3`, icon: <CalendarClock className="size-4" />, keywords: "calendar timetable exam week", run: go(() => void navigate({ to: "/calendar" })) },
+      { id: "nav-courses", group: "Go to", label: "Courses & Grades", hint: `${MOD_KEY} 4`, icon: <BookOpen className="size-4" />, keywords: "grades simulator", run: go(() => void navigate({ to: "/courses" })) },
+      { id: "nav-degree", group: "Go to", label: "Degree & Transcript", hint: `${MOD_KEY} 5`, icon: <GraduationCap className="size-4" />, keywords: "cgpa gpa audit transcript program", run: go(() => void navigate({ to: "/degree" })) },
+      { id: "nav-inbox", group: "Go to", label: "Inbox", hint: `${MOD_KEY} 6`, icon: <Inbox className="size-4" />, keywords: "changes approve review", run: go(() => void navigate({ to: "/inbox", search: {} })) },
+      { id: "nav-settings", group: "Go to", label: "Settings", hint: `${MOD_KEY} ,`, icon: <Settings className="size-4" />, keywords: "providers ai mcp data", run: go(() => void navigate({ to: "/settings" })) },
     ];
     for (const c of semester?.courses ?? []) {
       list.push({
@@ -203,12 +253,23 @@ export function CommandPalette() {
     const setTheme = (t: "dark" | "light" | "system") =>
       go(() => void updateSettings({ theme: t }).catch(() => undefined));
     list.push(
-      { id: "theme-dark", group: "Appearance", label: "Dark theme", hint: theme === "dark" ? "Current" : undefined, icon: <Moon className="size-4" />, keywords: "appearance", run: setTheme("dark") },
-      { id: "theme-light", group: "Appearance", label: "Light theme", hint: theme === "light" ? "Current" : undefined, icon: <Sun className="size-4" />, keywords: "appearance", run: setTheme("light") },
-      { id: "theme-system", group: "Appearance", label: "System theme", hint: theme === "system" ? "Current" : undefined, icon: <SunMoon className="size-4" />, keywords: "appearance auto", run: setTheme("system") },
+      { id: "theme-dark", group: "Appearance", label: "Dark mode", hint: theme === "dark" ? "Current" : undefined, icon: <Moon className="size-4" />, keywords: "appearance theme", run: setTheme("dark") },
+      { id: "theme-light", group: "Appearance", label: "Light mode", hint: theme === "light" ? "Current" : undefined, icon: <Sun className="size-4" />, keywords: "appearance theme", run: setTheme("light") },
+      { id: "theme-system", group: "Appearance", label: "Match system mode", hint: theme === "system" ? "Current" : undefined, icon: <SunMoon className="size-4" />, keywords: "appearance theme auto", run: setTheme("system") },
     );
+    for (const t of THEME_PRESETS) {
+      list.push({
+        id: `palette-${t.id}`,
+        group: "Appearance",
+        label: `${t.label} theme`,
+        hint: (settings?.themeId ?? "hayzen") === t.id ? "Current" : undefined,
+        icon: <Palette className="size-4" />,
+        keywords: "appearance palette colour color",
+        run: go(() => void updateSettings({ themeId: t.id }).catch(() => undefined)),
+      });
+    }
     return list;
-  }, [semester?.courses, threads, now, mode, anyConnected, settings?.theme, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, toggleSideView, openFlashcardsTab, updateSettings]);
+  }, [semester?.courses, threads, now, mode, anyConnected, settings?.theme, settings?.themeId, exportCalendar, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, toggleSideView, openFlashcardsTab, updateSettings]);
 
   const results = useMemo(() => {
     const q = query.trim();
@@ -259,6 +320,8 @@ export function CommandPalette() {
   let lastGroup: string | null = null;
 
   return (
+    <>
+    <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     <Dialog.Root open={paletteOpen} onOpenChange={setPaletteOpen}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
@@ -333,6 +396,45 @@ export function CommandPalette() {
             </span>
             <span className="ml-auto">Type a question to ask Hayzen</span>
           </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+    </>
+  );
+}
+
+/** Every global shortcut in one sheet (Ctrl/⌘+/). */
+function ShortcutsDialog({ open, onOpenChange }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+  const rows: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+    ["Search or ask anything", [MOD_KEY, "K"]],
+    ["New chat", [MOD_KEY, "N"]],
+    ...NAV_SHORTCUTS.map((n) => [`Go to ${n.label}`, [MOD_KEY, n.key]] as const),
+    ["Settings", [MOD_KEY, ","]],
+    ["Toggle sidebar", [MOD_KEY, "B"]],
+    ["Toggle Side View", [MOD_KEY, "J"]],
+    ["Send message", ["Enter"]],
+    ["New line in a message", ["Shift", "Enter"]],
+    ["Flashcards: show answer, then rate 1–4", ["Space"]],
+    ["This sheet", [MOD_KEY, "/"]],
+  ];
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <Dialog.Popup className="fixed left-1/2 top-[12vh] z-50 w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-lg/20 outline-none">
+          <Dialog.Title className="border-b border-border/70 px-4 py-3 text-sm font-semibold">Keyboard shortcuts</Dialog.Title>
+          <ul className="max-h-[65vh] divide-y divide-border/50 overflow-y-auto">
+            {rows.map(([label, keys]) => (
+              <li key={label} className="flex items-center justify-between gap-4 px-4 py-2 text-[0.8125rem]">
+                <span className="text-foreground/90">{label}</span>
+                <KbdGroup>
+                  {keys.map((k) => (
+                    <Kbd key={k}>{k}</Kbd>
+                  ))}
+                </KbdGroup>
+              </li>
+            ))}
+          </ul>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

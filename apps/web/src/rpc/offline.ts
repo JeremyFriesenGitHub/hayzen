@@ -30,6 +30,11 @@ export class OfflinePreviewTransport implements RpcTransport {
   private settings: AppSettings = {
     calmMode: false,
     theme: "dark",
+    themeId: "hayzen",
+    contrast: "standard",
+    textSize: "default",
+    clock: "12h",
+    reminders: false,
     timezone: "America/Toronto",
     universityId: "carleton",
     mcpEnabled: false,
@@ -151,6 +156,29 @@ export class OfflinePreviewTransport implements RpcTransport {
         this.semester = { ...this.semester, tasks: this.semester.tasks.map((x) => (x.id === t.id ? next : x)) };
         this.bump();
         return next;
+      }
+      case "task.update": {
+        const t = this.semester.tasks.find((x) => x.id === p.id);
+        if (!t) throw new HayzenRpcError("NotFound", "Task not found.");
+        const next = { ...t } as Record<string, unknown>;
+        if (typeof p.title === "string") next.title = p.title;
+        for (const k of ["courseId", "due"] as const) {
+          if (p[k] === null) delete next[k];
+          else if (p[k] !== undefined) next[k] = p[k];
+        }
+        this.semester = { ...this.semester, tasks: this.semester.tasks.map((x) => (x.id === t.id ? (next as Task) : x)) };
+        this.bump();
+        return next;
+      }
+      case "assessment.delete": {
+        const a = this.semester.assessments.find((x) => x.id === p.id);
+        if (!a) return { deleted: false };
+        if (a.brightspaceKey || a.sourceIds.length > 0) {
+          throw new HayzenRpcError("Invalid", "This assessment comes from your university and would return on the next sync. Mark it excused instead.");
+        }
+        this.semester = { ...this.semester, assessments: this.semester.assessments.filter((x) => x.id !== a.id) };
+        this.bump();
+        return { deleted: true };
       }
       case "task.delete":
         this.semester = { ...this.semester, tasks: this.semester.tasks.filter((x) => x.id !== p.id) };
@@ -280,8 +308,18 @@ export class OfflinePreviewTransport implements RpcTransport {
       case "data.export":
       case "data.wipeAll":
         return this.unavailable("Managing saved data");
-      case "course.update":
-        return this.unavailable("Editing courses");
+      case "course.update": {
+        const c = this.semester.courses.find((x) => x.id === p.id);
+        if (!c) throw new HayzenRpcError("NotFound", "Course not found.");
+        const { id: _id, ...rest } = p;
+        const next = { ...c } as Record<string, unknown>;
+        for (const [k, v] of Object.entries(rest)) if (v !== undefined) next[k] = v;
+        this.semester = { ...this.semester, courses: this.semester.courses.map((x) => (x.id === c.id ? (next as typeof c) : x)) };
+        this.bump();
+        return next;
+      }
+      case "chat.thread.rename":
+        throw new HayzenRpcError("NotFound", "The offline preview doesn't keep threads.");
     }
   }
 

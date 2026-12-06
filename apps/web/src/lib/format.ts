@@ -1,5 +1,20 @@
 import type { ClassMeeting, CourseColor, DueAt, IsoDate, Weekday } from "@hayzen/contracts";
-import { DEFAULT_TIMEZONE, getLocalParts, type AssessmentUrgencyStatus } from "@hayzen/core";
+import { DEFAULT_TIMEZONE, formatClock, formatDueLabel, getLocalParts, type AssessmentUrgencyStatus } from "@hayzen/core";
+
+// ── Clock preference (Settings → Appearance). The store sets it while rendering, so every
+// time printed in the same render pass already follows the new setting. ─────────────────
+let hour12 = true;
+export function setClockFormat(clock: "12h" | "24h"): void {
+  hour12 = clock === "12h";
+}
+/** A class/exam time in the student's chosen clock. */
+export function clockLabel(clock: string): string {
+  return formatClock(clock as never, hour12);
+}
+/** "Tomorrow · 11:59 p.m." in the student's chosen clock. */
+export function dueLabel(due: DueAt | undefined, now: Date, tz?: string): string {
+  return formatDueLabel(due, now, tz, { hour12 });
+}
 
 // ── Course colours: static class strings so Tailwind can see them ─────────────
 export const COURSE_COLOR: Readonly<Record<CourseColor, { readonly chip: string; readonly bar: string; readonly soft: string; readonly text: string }>> = {

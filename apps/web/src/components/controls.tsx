@@ -7,7 +7,7 @@ import type { IsoDate } from "@hayzen/contracts";
 import { addCalendarDays } from "@hayzen/core";
 import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { cx, formatDay, weekdayOf, WEEK_ORDER } from "~/lib/format";
+import { clockLabel, cx, formatDay, weekdayOf, WEEK_ORDER } from "~/lib/format";
 
 // ── Switch ───────────────────────────────────────────────────────────────────
 export function Switch(props: {
@@ -213,25 +213,23 @@ export function DatePicker(props: {
   );
 }
 
-const TIME_SLOTS: ReadonlyArray<SelectOption<string>> = [
-  { value: "none", label: "No time" },
+const SLOT_VALUES: ReadonlyArray<string> = [
   ...Array.from({ length: 34 }, (_, i) => {
     const mins = 7 * 60 + i * 30;
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    const value = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-    const label = `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
-    return { value, label };
+    return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
   }),
-  { value: "23:59", label: "11:59 PM" },
+  "23:59",
 ];
 
 export function TimeSelect(props: { readonly value: string | null; readonly onChange: (v: string | null) => void; readonly label: string }) {
+  // An existing due time off the half-hour grid (10:15) still shows as itself.
+  const values = props.value && !SLOT_VALUES.includes(props.value) ? [...SLOT_VALUES, props.value].sort() : SLOT_VALUES;
+  const options: ReadonlyArray<SelectOption<string>> = [{ value: "none", label: "No time" }, ...values.map((v) => ({ value: v, label: clockLabel(v) }))];
   return (
     <Select
       label={props.label}
       value={props.value ?? "none"}
-      options={TIME_SLOTS}
+      options={options}
       onChange={(v) => props.onChange(v === "none" ? null : v)}
     />
   );

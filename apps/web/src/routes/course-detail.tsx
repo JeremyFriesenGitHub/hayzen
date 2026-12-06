@@ -1,11 +1,9 @@
-import type { Assessment, AssessmentKind, Course, Source, SourceKind } from "@hayzen/contracts";
+import type { Assessment, AssessmentKind, AssessmentState, Course, Source, SourceKind } from "@hayzen/contracts";
 import {
   classifyMaterialCategory,
   classifyUrgency,
   dueSortKeyMs,
   evaluateCourseGrades,
-  formatClock12h,
-  formatDueLabel,
   getLocalParts,
   getUniversity,
   MATERIAL_CATEGORY_ORDER,
@@ -14,14 +12,16 @@ import {
   type MaterialCategory,
 } from "@hayzen/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, ChevronRight, FolderOpen, Layers, Mail, MapPin, RotateCcw, Sparkles, Timer, User } from "lucide-react";
+import { ArrowLeft, Ban, ChevronRight, CircleCheck, FolderOpen, Layers, Mail, MapPin, MoreHorizontal, Pencil, Plus, RotateCcw, Sparkles, Timer, Trash2, Undo2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { isManualAssessment } from "~/components/AddDialogs";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { Slider } from "~/components/controls";
 import { Badge } from "~/components/ui/badge";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
-import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER } from "~/lib/format";
+import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER, clockLabel, dueLabel } from "~/lib/format";
 import { examCourse } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import {
@@ -35,7 +35,8 @@ import {
   useMaterialGroupMode,
 } from "~/components/sideview/MaterialRow";
 import { courseContextItem, setDragContext } from "~/lib/studyContext";
-import { useHayzen, useNow, useSemester, useStudy } from "~/state/store";
+import { toast } from "~/lib/toast";
+import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
 
 // ── Inline numeric cell: commit on Enter/blur, Escape reverts ────────────────
 function NumberCell(props: {
@@ -131,6 +132,87 @@ function FilterChips<T extends string>(props: {
   );
 }
 
+// ── Row actions: everything a student does to one assessment ──────────────────
+function AssessmentActions({ a }: { readonly a: Assessment }) {
+  const { mutate } = useHayzen();
+  const { setAddDialog } = useUi();
+  const setState = async (state: AssessmentState, message: string) => {
+    const previous = a.state;
+    try {
+      await mutate("assessment.update", { id: a.id, state });
+      toast({ message, action: { label: "Undo", run: () => mutate("assessment.update", { id: a.id, state: previous }) } });
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+    }
+  };
+  const remove = async () => {
+    try {
+      await mutate("assessment.delete", { id: a.id });
+      toast({
+        message: `Deleted “${a.title}”`,
+        action: {
+          label: "Undo",
+          run: () =>
+            mutate("assessment.create", {
+              courseId: a.courseId,
+              title: a.title,
+              kind: a.kind,
+              weight: a.weight,
+              ...(a.due ? { due: a.due } : {}),
+              ...(a.notes ? { notes: a.notes } : {}),
+            }),
+        },
+      });
+    } catch (e) {
+      toast({ message: errorMessage(e), tone: "error" });
+    }
+  };
+  const open = a.state === "upcoming" || a.state === "missing" || a.state === "missed";
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`Actions for ${a.title}`}
+            className="flex-none text-fg-subtle opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100"
+          />
+        }
+      >
+        <MoreHorizontal />
+      </MenuTrigger>
+      <MenuPopup align="end" sideOffset={4} className="min-w-44">
+        <MenuItem onClick={() => setAddDialog({ kind: "assessment", assessmentId: a.id })}>
+          <Pencil /> Edit…
+        </MenuItem>
+        {open ? (
+          <MenuItem onClick={() => void setState("submitted", `Marked “${a.title}” submitted`)}>
+            <CircleCheck /> Mark submitted
+          </MenuItem>
+        ) : a.state === "submitted" || a.state === "excused" ? (
+          <MenuItem onClick={() => void setState("upcoming", `Marked “${a.title}” not submitted`)}>
+            <Undo2 /> Mark not submitted
+          </MenuItem>
+        ) : null}
+        {a.state !== "excused" && a.score === null && (
+          <MenuItem onClick={() => void setState("excused", `Excused “${a.title}”`)}>
+            <Ban /> Mark excused
+          </MenuItem>
+        )}
+        {isManualAssessment(a) && (
+          <>
+            <MenuSeparator />
+            <MenuItem variant="destructive" onClick={() => void remove()}>
+              <Trash2 /> Delete
+            </MenuItem>
+          </>
+        )}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 // ── Assessments table ────────────────────────────────────────────────────────
 function AssessmentTable(props: {
   readonly title: string;
@@ -148,6 +230,7 @@ function AssessmentTable(props: {
   readonly badge?: ReactNode;
 }) {
   const { mutate } = useHayzen();
+  const { setAddDialog } = useUi();
   const now = useNow();
   const [openOverride, setOpenOverride] = useState<boolean | null>(null);
   const categories = new Map((props.course.grading?.categories ?? []).map((c) => [c.id, c]));
@@ -188,19 +271,33 @@ function AssessmentTable(props: {
             const dropped = props.droppedIds.has(a.id);
             const isMissed = a.state === "missed" || (a.score === null && classifyUrgency(a, now).missed);
             return (
-              <tr key={a.id} className={cx("border-b border-line last:border-b-0 hover:bg-hover", dropped && "opacity-60")}>
-                <td className="px-4 py-2">
+              <tr key={a.id} className={cx("group border-b border-line last:border-b-0 hover:bg-hover", dropped && "opacity-60")}>
+                <td className="py-2 pl-4 pr-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className={cx("truncate font-medium", dropped && "line-through decoration-muted-foreground/60")}>{a.title}</span>
+                    <AssessmentActions a={a} />
+                    <button
+                      type="button"
+                      onClick={() => setAddDialog({ kind: "assessment", assessmentId: a.id })}
+                      title="Edit"
+                      className={cx("min-w-0 cursor-pointer truncate text-left font-medium hover:text-brand-ink", dropped && "line-through decoration-muted-foreground/60")}
+                    >
+                      {a.title}
+                    </button>
                     {dropped && <Badge variant="secondary" size="sm" title="Dropped under course drop-lowest rule">Dropped</Badge>}
                     {isMissed && !dropped && <Badge variant="secondary" size="sm">Missed</Badge>}
                     {a.state === "missing" && !isMissed && <Badge variant="error" size="sm">Missing</Badge>}
                     {a.state === "excused" && <Badge variant="secondary" size="sm">Excused</Badge>}
                     {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="ml-auto flex-none" />}
                   </div>
-                  {cat && <div className="text-xs text-fg-subtle">{cat.name}</div>}
+                  {(cat || a.notes) && (
+                    <div className="truncate pl-8 text-xs text-fg-subtle" title={a.notes}>
+                      {cat?.name}
+                      {cat && a.notes ? " · " : ""}
+                      {a.notes}
+                    </div>
+                  )}
                 </td>
-                <td className="nums whitespace-nowrap px-2 py-2 text-fg-subtle">{a.due ? formatDueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
+                <td className="nums whitespace-nowrap px-2 py-2 text-fg-subtle">{a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
                 <td className="px-2 py-2 text-right">
                   {props.categoryMode ? (
                     <span className="nums text-fg-muted" title={cat ? `${cat.name}: ${cat.weight}% of the course` : undefined}>
@@ -583,6 +680,7 @@ export default function CourseDetailPage() {
   const semester = useSemester();
   const now = useNow();
   const { settings } = useHayzen();
+  const { setAddDialog } = useUi();
   const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
   const [error, setError] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<AssessmentKind | "all">("all");
@@ -648,6 +746,13 @@ export default function CourseDetailPage() {
         }
         actions={
           <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setAddDialog({ kind: "assessment", courseId: course.id })}>
+            <Plus /> Assessment
+          </Button>
+          <Button size="icon-sm" variant="ghost" aria-label={`Edit ${course.code}`} title="Name, colour and instructor" onClick={() => setAddDialog({ kind: "course", courseId: course.id })}>
+            <Pencil />
+          </Button>
           <Link
             to="/"
             search={{ q: `Give me a status report on ${course.code}: where I stand, what's next, and what I need on the rest.`, send: true }}
@@ -657,6 +762,7 @@ export default function CourseDetailPage() {
           >
             <Sparkles size={13} /> Ask about {course.code}
           </Link>
+          </div>
           {s.currentPercent !== null ? (
             <div className="text-right">
               <div className="nums text-[1.6rem] font-semibold leading-none">
@@ -672,7 +778,17 @@ export default function CourseDetailPage() {
 
       <div className="grid gap-x-8 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0">
-          {items.length === 0 && <EmptyNote>Assessments appear here after a Brightspace sync, or add one with the Add menu.</EmptyNote>}
+          {items.length === 0 && (
+            <EmptyNote
+              action={
+                <Button size="sm" variant="outline" onClick={() => setAddDialog({ kind: "assessment", courseId: course.id })}>
+                  <Plus /> Assessment
+                </Button>
+              }
+            >
+              Assessments appear here after a Brightspace sync, or add the ones from your syllabus.
+            </EmptyNote>
+          )}
           {showKindFilter && (
             <FilterChips
               className="-ml-1.5 mb-4"
@@ -714,7 +830,7 @@ export default function CourseDetailPage() {
                         {days >= 0 && <span className={cx("chip ml-auto", days <= 7 ? "bg-warn-soft text-warn" : "bg-surface-2 text-fg-muted")}>{countdownLabel(days)}</span>}
                       </div>
                       <p className="nums mt-1 text-[0.75rem] text-fg-muted">
-                        {formatDay(e.date, { weekday: "short", month: "short", day: "numeric" })} · {formatClock12h(e.startTime)}–{formatClock12h(e.endTime)}
+                        {formatDay(e.date, { weekday: "short", month: "short", day: "numeric" })} · {clockLabel(e.startTime)}–{clockLabel(e.endTime)}
                         {durationLabel(e.durationMinutes) ? ` · ${durationLabel(e.durationMinutes)}` : ""}
                       </p>
                       <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[0.75rem]">
@@ -738,7 +854,7 @@ export default function CourseDetailPage() {
                     <div className="min-w-0 flex-1">
                       <div className="nums flex items-center gap-1.5">
                         <span className="text-fg">
-                          {formatClock12h(m.startTime)}–{formatClock12h(m.endTime)}
+                          {clockLabel(m.startTime)}–{clockLabel(m.endTime)}
                         </span>
                         <span className="chip bg-surface-2 font-mono text-fg-muted">{MEETING_KIND_SHORT[m.kind]}</span>
                         {m.section && <span className="text-fg-subtle">Sec {m.section}</span>}

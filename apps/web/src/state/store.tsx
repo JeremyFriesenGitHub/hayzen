@@ -1,6 +1,7 @@
 import { HayzenRpcError } from "@hayzen/contracts/protocol";
 import type {
   AnnotationOp,
+  AssessmentId,
   AppSettings,
   AppSettingsPatch,
   ChatContextItem,
@@ -14,6 +15,7 @@ import type {
   SemesterView,
   SourceId,
   SyncProgressEvent,
+  TaskId,
   ThreadId,
   UniversityId,
 } from "@hayzen/contracts";
@@ -35,6 +37,7 @@ import {
   type TransportStatus,
   type UnaryMethodName,
 } from "~/rpc/client";
+import { setClockFormat } from "~/lib/format";
 import { OfflinePreviewTransport } from "~/rpc/offline";
 import { contextItemKey, MAX_CONTEXT_ITEMS, readFilePayload } from "~/lib/studyContext";
 
@@ -57,6 +60,7 @@ export interface HayzenStore {
   readonly threads: ReadonlyArray<ChatThread>;
   readonly reloadThreads: () => void;
   readonly deleteThread: (threadId: ThreadId) => Promise<void>;
+  readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
   /** One click: sync every platform of the student's university (auto-prompts sign-in once if SSO expired). */
   readonly syncAll: () => Promise<SyncSummary>;
   /** One click: open university sign-in and immediately sync all platforms once authenticated. */
@@ -84,6 +88,12 @@ export interface SyncSummary {
 
 export type SyncOutcome = { readonly ok: true; readonly summary: SyncSummary; readonly at: number } | { readonly ok: false; readonly message: string; readonly at: number };
 
+/** Which editor dialog is open: a new item when no id is given, otherwise that item. */
+export type EditorRequest =
+  | { readonly kind: "task"; readonly taskId?: TaskId; readonly courseId?: CourseId }
+  | { readonly kind: "assessment"; readonly assessmentId?: AssessmentId; readonly courseId?: CourseId }
+  | { readonly kind: "course"; readonly courseId: CourseId };
+
 export type ResolvedTheme = "dark" | "light";
 export type ThemePreference = "dark" | "light" | "system";
 
@@ -94,12 +104,21 @@ export function themePreference(theme: AppSettings["theme"] | undefined): ThemeP
 }
 
 const THEME_CACHE_KEY = "hayzen.theme";
+const APPEARANCE_CACHE_KEY = "hayzen.appearance";
+
+/** Palette, contrast and text size: everything about the look except light/dark. */
+export interface Appearance {
+  readonly themeId: AppSettings["themeId"];
+  readonly contrast: AppSettings["contrast"];
+  readonly textSize: AppSettings["textSize"];
+}
+const DEFAULT_APPEARANCE: Appearance = { themeId: "hayzen", contrast: "standard", textSize: "default" };
 
 function systemTheme(): ResolvedTheme {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
-/** Applies the theme to <html> and caches it so the next launch paints in the right colours. */
+/** Applies light/dark to <html> and caches it so the next launch paints in the right colours. */
 export function applyTheme(pref: ThemePreference): ResolvedTheme {
   const resolved = pref === "system" ? systemTheme() : pref;
   document.documentElement.dataset.theme = resolved;
@@ -113,6 +132,19 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
   return resolved;
 }
 
+/** Applies palette, contrast and text size (styles/themes.css) and caches them for the next launch. */
+export function applyAppearance(a: Appearance): void {
+  const root = document.documentElement;
+  root.dataset.themeId = a.themeId;
+  root.dataset.contrast = a.contrast;
+  root.dataset.textSize = a.textSize;
+  try {
+    localStorage.setItem(APPEARANCE_CACHE_KEY, JSON.stringify(a));
+  } catch {
+    // ignore
+  }
+}
+
 /** Called before first render: paint with the cached preference (dark by default). */
 export function bootTheme(): void {
   // The desktop window is frameless: the renderer draws the title bar around the native controls.
@@ -121,13 +153,17 @@ export function bootTheme(): void {
     document.documentElement.classList.add(mac ? "desktop-mac" : "desktop-overlay");
   }
   let pref: ThemePreference = "dark";
+  let appearance: Appearance = DEFAULT_APPEARANCE;
   try {
     const cached = localStorage.getItem(THEME_CACHE_KEY);
     if (cached === "light" || cached === "dark" || cached === "system") pref = cached;
+    const raw = localStorage.getItem(APPEARANCE_CACHE_KEY);
+    if (raw) appearance = { ...DEFAULT_APPEARANCE, ...(JSON.parse(raw) as Partial<Appearance>) };
   } catch {
     // ignore
   }
   applyTheme(pref);
+  applyAppearance(appearance);
 }
 
 function readFlag(key: string, fallback: boolean): boolean {
@@ -155,8 +191,9 @@ export interface UiStore {
   readonly closeEvidence: () => void;
   readonly connectOpen: boolean;
   readonly setConnectOpen: (open: boolean) => void;
-  readonly addDialog: "task" | "assessment" | null;
-  readonly setAddDialog: (which: "task" | "assessment" | null) => void;
+  /** The task / assessment / course editor, new or existing. */
+  readonly addDialog: EditorRequest | null;
+  readonly setAddDialog: (which: "task" | "assessment" | EditorRequest | null) => void;
   readonly sidebarOpen: boolean;
   readonly setSidebarOpen: (open: boolean) => void;
   readonly toggleSidebar: () => void;
@@ -622,6 +659,18 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     document.documentElement.dataset.calm = settings?.calmMode ? "true" : "false";
   }, [settings?.calmMode]);
 
+  // Palette, contrast and text size.
+  const themeId = settings?.themeId;
+  const contrast = settings?.contrast;
+  const textSize = settings?.textSize;
+  useEffect(() => {
+    if (!themeId || !contrast || !textSize) return;
+    applyAppearance({ themeId, contrast, textSize });
+  }, [themeId, contrast, textSize]);
+
+  // 12/24-hour clock for every time Hayzen prints. Set during render so this pass already uses it.
+  if (settings?.clock) setClockFormat(settings.clock);
+
   // Theme: dark / light / system (legacy "paper" → light). System follows the OS live.
   const pref = settings ? themePreference(settings.theme) : null;
   useEffect(() => {
@@ -659,6 +708,20 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       }
     },
     [transport, threads, reloadThreads],
+  );
+
+  const renameThread = useCallback(
+    async (threadId: ThreadId, title: string) => {
+      const clean = title.trim().slice(0, 80);
+      if (!clean) return;
+      setThreads((t) => t.map((x) => (x.id === threadId ? { ...x, title: clean } : x)));
+      try {
+        await transport.call("chat.thread.rename", { threadId, title: clean });
+      } finally {
+        reloadThreads();
+      }
+    },
+    [transport, reloadThreads],
   );
 
   // ── Sync all ──
@@ -785,6 +848,12 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     [transport],
   );
 
+  // The old single "paper" theme is now light mode + the Paper palette.
+  const legacyPaper = settings?.theme === "paper";
+  useEffect(() => {
+    if (legacyPaper) void updateSettings({ theme: "light", themeId: "paper" }).catch(() => undefined);
+  }, [legacyPaper, updateSettings]);
+
   const retry = useCallback(() => {
     if (transport instanceof LiveRpcClient) transport.retryNow();
     else void refresh();
@@ -807,6 +876,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       threads,
       reloadThreads,
       deleteThread,
+      renameThread,
       syncAll,
       signInAndSync,
       syncing,
@@ -827,6 +897,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       threads,
       reloadThreads,
       deleteThread,
+      renameThread,
       syncAll,
       signInAndSync,
       syncing,
@@ -846,7 +917,11 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     if (activeSideTab?.kind === "evidence") closeTab(activeSideTab.id);
   }, [activeSideTab, closeTab]);
   const [connectOpen, setConnectOpen] = useState(false);
-  const [addDialog, setAddDialog] = useState<"task" | "assessment" | null>(null);
+  const [addDialog, setAddDialogState] = useState<EditorRequest | null>(null);
+  const setAddDialog = useCallback(
+    (which: "task" | "assessment" | EditorRequest | null) => setAddDialogState(typeof which === "string" ? { kind: which } : which),
+    [],
+  );
   const [sidebarOpen, setSidebarOpenState] = useState(() =>
     readFlag("hayzen.sidebar", typeof window === "undefined" || window.innerWidth >= 900),
   );
@@ -880,7 +955,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       newChatNonce,
       requestNewChat,
     }),
-    [evidenceId, openEvidence, closeEvidence, connectOpen, addDialog, sidebarOpen, setSidebarOpen, toggleSidebar, paletteOpen, newChatNonce, requestNewChat],
+    [evidenceId, openEvidence, closeEvidence, connectOpen, addDialog, setAddDialog, sidebarOpen, setSidebarOpen, toggleSidebar, paletteOpen, newChatNonce, requestNewChat],
   );
 
   // ── Clock: one tick per 30s keeps "in progress" / "due today" honest. ──
@@ -924,6 +999,18 @@ export function useStudy(): StudyStore {
   const ctx = useContext(StudyContext);
   if (!ctx) throw new Error("useStudy must be used inside <HayzenProvider>");
   return ctx;
+}
+
+/** The light/dark appearance actually on screen (System resolved), kept live. */
+export function useResolvedTheme(): ResolvedTheme {
+  const read = (): ResolvedTheme => (document.documentElement.classList.contains("dark") ? "dark" : "light");
+  const [theme, setTheme] = useState<ResolvedTheme>(read);
+  useEffect(() => {
+    const obs = new MutationObserver(() => setTheme(read()));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => obs.disconnect();
+  }, []);
+  return theme;
 }
 
 export function useNow(): Date {

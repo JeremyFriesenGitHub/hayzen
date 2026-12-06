@@ -54,6 +54,7 @@ import {
 } from "~/components/ui/select";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "~/components/ui/toggle-group";
 import {
   CONNECTION_WORD,
   connectionOf,
@@ -65,10 +66,14 @@ import { cx, relativeTime } from "~/lib/format";
 import { ACTION_LABEL, primaryUpdateAction, updateStatusLine } from "~/lib/updates";
 import { useDesktopUpdate } from "~/lib/useDesktopUpdate";
 import { errorMessage } from "~/rpc/client";
-import { themePreference, useHayzen, useNow, useStudy, useUi, type ThemePreference } from "~/state/store";
+import { downloadText } from "~/lib/download";
+import { CLASS_LEAD_MIN, enableNotifications } from "~/lib/reminders";
+import { THEME_PRESETS, type ThemeSwatch } from "~/lib/themes";
+import { themePreference, useHayzen, useNow, useResolvedTheme, useStudy, useUi, type ThemePreference } from "~/state/store";
 
 const SECTIONS = [
   ["appearance", "Appearance"],
+  ["reminders", "Reminders"],
   ["university", "University"],
   ["ai", "AI providers"],
   ["devices", "iPad & Tablets"],
@@ -159,65 +164,93 @@ function FieldBlock(props: {
 }
 
 // ── Appearance ───────────────────────────────────────────────────────────────
-const THEMES: ReadonlyArray<{
-  readonly value: ThemePreference;
-  readonly label: string;
-  readonly icon: ReactNode;
-  readonly swatch: [string, string, string];
-}> = [
-  { value: "dark", label: "Dark", icon: <Moon className="size-3.5" />, swatch: ["#0c0c0e", "#17171b", "#6b74ff"] },
-  { value: "light", label: "Light", icon: <Sun className="size-3.5" />, swatch: ["#fafafa", "#ffffff", "#3d4fd6"] },
-  { value: "system", label: "System", icon: <Monitor className="size-3.5" />, swatch: ["#0c0c0e", "#fafafa", "#5462eb"] },
+// Modelled on t3code's Settings → Appearance: a palette, light/dark/system, contrast and text size.
+const MODES: ReadonlyArray<{ readonly value: ThemePreference; readonly label: string; readonly icon: ReactNode }> = [
+  { value: "light", label: "Light", icon: <Sun /> },
+  { value: "dark", label: "Dark", icon: <Moon /> },
+  { value: "system", label: "System", icon: <Monitor /> },
 ];
+
+/** A segmented single-choice control (t3code's ToggleGroup) that never ends up with nothing selected. */
+function Segmented<T extends string>(props: {
+  readonly label: string;
+  readonly value: T | undefined;
+  readonly options: ReadonlyArray<{ readonly value: T; readonly label: string; readonly icon?: ReactNode }>;
+  readonly onChange: (value: T) => void;
+  readonly disabled?: boolean;
+}) {
+  return (
+    <ToggleGroup
+      aria-label={props.label}
+      value={props.value ? [props.value] : []}
+      disabled={props.disabled}
+      onValueChange={(next: unknown[]) => {
+        const v = next.find((x) => x !== props.value) as T | undefined;
+        if (v) props.onChange(v);
+      }}
+    >
+      {props.options.map((o) => (
+        <ToggleGroupItem key={o.value} value={o.value} aria-label={o.label} className="gap-1.5 px-2.5 text-xs [&_svg]:size-3.5">
+          {o.icon}
+          {o.label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+function ThemePreview({ swatch }: { readonly swatch: ThemeSwatch }) {
+  return (
+    <div className="flex h-16 gap-1.5 p-2" style={{ background: swatch.canvas }}>
+      <span className="flex w-6 flex-col gap-1 rounded-sm p-1" style={{ background: `color-mix(in oklab, ${swatch.ink} 5%, ${swatch.canvas})` }}>
+        <span className="h-1 rounded-full" style={{ background: swatch.accent }} />
+        <span className="h-1 rounded-full opacity-30" style={{ background: swatch.ink }} />
+        <span className="h-1 rounded-full opacity-30" style={{ background: swatch.ink }} />
+      </span>
+      <span
+        className="flex flex-1 flex-col justify-between rounded-sm p-1.5"
+        style={{ background: swatch.card, boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${swatch.ink} 12%, transparent)` }}
+      >
+        <span className="h-1.5 w-2/3 rounded-full opacity-80" style={{ background: swatch.ink }} />
+        <span className="h-1 w-1/2 rounded-full opacity-30" style={{ background: swatch.ink }} />
+        <span className="h-2.5 w-8 self-end rounded-[3px]" style={{ background: swatch.accent }} />
+      </span>
+    </div>
+  );
+}
 
 function Appearance({ onError }: { readonly onError: (m: string | null) => void }) {
   const { settings, updateSettings } = useHayzen();
-  const current = themePreference(settings?.theme);
+  const mode = themePreference(settings?.theme);
+  const resolved = useResolvedTheme();
   const patch = (p: Parameters<typeof updateSettings>[0]) => {
     onError(null);
     updateSettings(p).catch((e) => onError(errorMessage(e)));
   };
+  const themeId = settings?.themeId ?? "hayzen";
 
   return (
     <>
-      <div role="radiogroup" aria-label="Theme" className="grid max-w-md grid-cols-3 gap-2.5">
-        {THEMES.map((t) => {
-          const active = current === t.value;
+      <div role="radiogroup" aria-label="Theme" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {THEME_PRESETS.map((t) => {
+          const active = themeId === t.id;
           return (
             <button
-              key={t.value}
+              key={t.id}
               type="button"
               role="radio"
               aria-checked={active}
               disabled={!settings}
-              onClick={() => patch({ theme: t.value })}
+              onClick={() => patch({ themeId: t.id })}
               className={cx(
                 "cursor-pointer overflow-hidden rounded-xl border bg-card/50 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                active
-                  ? "border-primary ring-1 ring-primary"
-                  : "border-border/60 hover:border-border",
+                active ? "border-primary ring-1 ring-primary" : "border-border/60 hover:border-border",
               )}
             >
-              <div
-                className="flex h-14 gap-1 p-2"
-                style={{
-                  background:
-                    t.value === "system"
-                      ? `linear-gradient(135deg, ${t.swatch[0]} 50%, ${t.swatch[1]} 50%)`
-                      : t.swatch[0],
-                }}
-              >
-                <span
-                  className="w-5 rounded-sm opacity-90"
-                  style={{ background: t.swatch[1], border: "1px solid rgb(128 128 128 / 0.25)" }}
-                />
-                <span className="flex flex-1 flex-col justify-end gap-1">
-                  <span className="h-1.5 w-3/4 rounded-sm" style={{ background: t.swatch[2] }} />
-                  <span className="h-1.5 w-1/2 rounded-sm opacity-40" style={{ background: t.swatch[2] }} />
-                </span>
-              </div>
+              <ThemePreview swatch={resolved === "dark" ? t.dark : t.light} />
               <div className="flex items-center gap-1.5 border-t border-border/50 px-2.5 py-1.5 text-xs font-medium text-foreground">
-                {t.icon} {t.label}
+                <span aria-hidden className="size-2.5 rounded-full" style={{ background: (resolved === "dark" ? t.dark : t.light).accent }} />
+                {t.label}
                 {active && <Check className="ml-auto size-3.5 text-primary" />}
               </div>
             </button>
@@ -226,6 +259,60 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
       </div>
 
       <SettingsGroup>
+        <SettingsRow
+          title="Mode"
+          description="System follows your computer's light or dark setting as it changes."
+          control={<Segmented label="Mode" value={settings ? mode : undefined} options={MODES} disabled={!settings} onChange={(v) => patch({ theme: v })} />}
+        />
+        <SettingsRow
+          title="Contrast"
+          description="Darker text and firmer borders, for bright rooms or tired eyes."
+          control={
+            <Segmented
+              label="Contrast"
+              value={settings?.contrast}
+              disabled={!settings}
+              options={[
+                { value: "standard", label: "Standard" },
+                { value: "more", label: "More" },
+              ]}
+              onChange={(v) => patch({ contrast: v })}
+            />
+          }
+        />
+        <SettingsRow
+          title="Text size"
+          description="Scales the whole interface, not just the text."
+          control={
+            <Segmented
+              label="Text size"
+              value={settings?.textSize}
+              disabled={!settings}
+              options={[
+                { value: "small", label: "Small" },
+                { value: "default", label: "Default" },
+                { value: "large", label: "Large" },
+              ]}
+              onChange={(v) => patch({ textSize: v })}
+            />
+          }
+        />
+        <SettingsRow
+          title="Clock"
+          description="How class, exam and due times are written."
+          control={
+            <Segmented
+              label="Clock"
+              value={settings?.clock}
+              disabled={!settings}
+              options={[
+                { value: "12h", label: "2:30 PM" },
+                { value: "24h", label: "14:30" },
+              ]}
+              onChange={(v) => patch({ clock: v })}
+            />
+          }
+        />
         <SettingsRow
           title="Calm mode"
           description="Turns off animations and shimmer across the app."
@@ -240,6 +327,40 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
         />
       </SettingsGroup>
     </>
+  );
+}
+
+// ── Reminders ────────────────────────────────────────────────────────────────
+function Reminders({ onError }: { readonly onError: (m: string | null) => void }) {
+  const { settings, updateSettings } = useHayzen();
+  const supported = typeof Notification !== "undefined";
+  const [permission, setPermission] = useState(supported ? Notification.permission : "denied");
+  const toggle = async (on: boolean) => {
+    onError(null);
+    if (on) {
+      const ok = await enableNotifications();
+      setPermission(supported ? Notification.permission : "denied");
+      if (!ok) {
+        onError("Notifications are blocked for Hayzen. Allow them in your system's notification settings, then try again.");
+        return;
+      }
+    }
+    updateSettings({ reminders: on }).catch((e) => onError(errorMessage(e)));
+  };
+  const on = (settings?.reminders ?? false) && permission === "granted";
+  return (
+    <SettingsGroup>
+      <SettingsRow
+        title="Remind me before things start"
+        description={
+          <>
+            A notification {CLASS_LEAD_MIN} minutes before each class, an hour before an exam, two hours before a timed deadline, and at 9 AM for anything due that day.
+            Only while Hayzen is open; nothing leaves your computer.
+          </>
+        }
+        control={<Switch aria-label="Reminders" checked={on} disabled={!settings || !supported} onCheckedChange={(v) => void toggle(v)} />}
+      />
+    </SettingsGroup>
   );
 }
 
@@ -1139,13 +1260,7 @@ function DataGroup() {
   const exportJson = () =>
     run("export", async () => {
       const data = await transport.call("data.export");
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `hayzen-export-${data.exportedAt.slice(0, 10)}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadText(`hayzen-export-${data.exportedAt.slice(0, 10)}.json`, JSON.stringify(data, null, 2), "application/json");
     });
 
   return (
@@ -1399,8 +1514,12 @@ export default function SettingsPage() {
         </Alert>
       )}
 
-      <SettingsSection id="appearance" title="Appearance" note="Dark is the default. System follows your OS.">
+      <SettingsSection id="appearance" title="Appearance" note="Palette, light or dark, contrast and size.">
         <Appearance onError={setError} />
+      </SettingsSection>
+
+      <SettingsSection id="reminders" title="Reminders">
+        <Reminders onError={setError} />
       </SettingsSection>
 
       <SettingsSection
