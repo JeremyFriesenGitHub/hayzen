@@ -8,6 +8,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen } from "~/state/store";
 import { AuthorityBadge, CourseTag } from "./bits";
+import { openExternal, safeHttpUrl } from "~/lib/external";
 
 const KIND_LABEL: Readonly<Record<SourceKind, string>> = {
   brightspace_announcement: "Announcement",
@@ -99,23 +100,8 @@ export function EvidencePanel({ sourceId }: { readonly sourceId: SourceId }) {
       ].slice(0, 5)
     : [];
 
-  const safeHttpUrl = (raw: string | undefined): string | null => {
-    if (!raw) return null;
-    try {
-      const parsed = new URL(raw);
-      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
-    } catch {
-      return null;
-    }
-  };
   const safeUrl = safeHttpUrl(source?.url);
-
-  const openOriginal = (url: string) => {
-    const validated = safeHttpUrl(url);
-    if (!validated) return;
-    if (window.hayzen) void window.hayzen.openExternal(validated);
-    else window.open(validated, "_blank", "noopener,noreferrer");
-  };
+  const openOriginal = (url: string) => openExternal(url);
 
   return (
     <div aria-label="Evidence" className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-4">

@@ -16,7 +16,7 @@ import {
 import { Input } from "~/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Textarea } from "~/components/ui/textarea";
-import { COURSE_COLOR, cx, makeDueAt, parseScoreInput } from "~/lib/format";
+import { COURSE_COLOR, cx, makeDueAt, parseScoreInput, submittedLabel } from "~/lib/format";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useUi, type EditorRequest } from "~/state/store";
 import { DatePicker, TimeSelect } from "./controls";
@@ -38,6 +38,12 @@ const STATES: ReadonlyArray<{ value: AssessmentState; label: string }> = [
 ];
 
 const COLORS: ReadonlyArray<CourseColor> = ["moss", "plum", "denim", "ochre", "rose"];
+
+function trackedStatus(a: Assessment, tz: string | undefined): string {
+  if (a.state === "graded" || a.score !== null) return a.displayedGrade ? `Graded · ${a.displayedGrade}` : "Graded";
+  if (a.state === "excused") return "Excused";
+  return submittedLabel(a, tz) ?? (a.state === "missed" ? "Not submitted · closed" : "Not submitted yet");
+}
 
 /** Synced assessments come back on the next sync, so only hand-added ones can be deleted. */
 export function isManualAssessment(a: Assessment): boolean {
@@ -286,7 +292,22 @@ function ItemEditor({ req, close }: { readonly req: Extract<EditorRequest, { kin
             </Field>
           </div>
 
-          {assessment && (
+          {assessment?.submissionTracked && (
+            <Field label="Status">
+              <p className="text-[0.8125rem] text-fg-muted">
+                {trackedStatus(assessment, settings?.timezone)}
+                <span className="block text-xs text-fg-subtle">Brightspace reports this one, so it updates on each sync.</span>
+              </p>
+            </Field>
+          )}
+
+          {assessment?.feedback && (
+            <Field label="Feedback">
+              <p className="max-h-40 overflow-y-auto whitespace-pre-line text-[0.8125rem] text-fg-muted">{assessment.feedback}</p>
+            </Field>
+          )}
+
+          {assessment && !assessment.submissionTracked && (
             <Field label="Status">
               <Choice
                 label="Status"

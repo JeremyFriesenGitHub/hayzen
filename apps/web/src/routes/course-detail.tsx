@@ -12,7 +12,7 @@ import {
   type MaterialCategory,
 } from "@hayzen/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Ban, ChevronRight, CircleCheck, FolderOpen, Layers, Mail, MapPin, MoreHorizontal, Pencil, Plus, RotateCcw, Sparkles, Timer, Trash2, Undo2, User } from "lucide-react";
+import { ArrowLeft, Ban, ChevronRight, CircleCheck, ExternalLink, FolderOpen, Layers, Mail, MapPin, MessageSquareText, MoreHorizontal, Pencil, Plus, RotateCcw, Sparkles, Timer, Trash2, Undo2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { isManualAssessment } from "~/components/AddDialogs";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
@@ -21,7 +21,8 @@ import { Slider } from "~/components/controls";
 import { Badge } from "~/components/ui/badge";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
-import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER, clockLabel, dueLabel } from "~/lib/format";
+import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER, clockLabel, dueLabel, submittedLabel } from "~/lib/format";
+import { openExternal } from "~/lib/external";
 import { examCourse } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import {
@@ -186,15 +187,27 @@ function AssessmentActions({ a }: { readonly a: Assessment }) {
         <MenuItem onClick={() => setAddDialog({ kind: "assessment", assessmentId: a.id })}>
           <Pencil /> Edit…
         </MenuItem>
-        {open ? (
+        {a.url && (
+          <MenuItem onClick={() => openExternal(a.url)}>
+            <ExternalLink /> Open on Brightspace
+          </MenuItem>
+        )}
+        {/* Brightspace reports hand-ins for tracked work, so only untracked work is marked by hand. */}
+        {!a.submissionTracked && open && (
           <MenuItem onClick={() => void setState("submitted", `Marked “${a.title}” submitted`)}>
             <CircleCheck /> Mark submitted
           </MenuItem>
-        ) : a.state === "submitted" || a.state === "excused" ? (
+        )}
+        {!a.submissionTracked && a.state === "submitted" && (
           <MenuItem onClick={() => void setState("upcoming", `Marked “${a.title}” not submitted`)}>
             <Undo2 /> Mark not submitted
           </MenuItem>
-        ) : null}
+        )}
+        {a.state === "excused" && (
+          <MenuItem onClick={() => void setState("upcoming", `“${a.title}” is no longer excused`)}>
+            <Undo2 /> Undo excuse
+          </MenuItem>
+        )}
         {a.state !== "excused" && a.score === null && (
           <MenuItem onClick={() => void setState("excused", `Excused “${a.title}”`)}>
             <Ban /> Mark excused
@@ -210,6 +223,57 @@ function AssessmentActions({ a }: { readonly a: Assessment }) {
         )}
       </MenuPopup>
     </Menu>
+  );
+}
+
+/** Unread Brightspace feedback and discussion posts, each opening the right Brightspace page. */
+function LmsUpdates({ course }: { readonly course: Course }) {
+  const u = course.lmsUpdates;
+  if (!u || (u.unreadFeedback === 0 && u.unreadDiscussions === 0)) return null;
+  const origin = getUniversity(course.universityId).brightspaceOrigin;
+  const org = course.brightspaceOrgId ? encodeURIComponent(course.brightspaceOrgId) : null;
+  const feedbackUrl = org ? `${origin}/d2l/lms/dropbox/user/folders_list.d2l?ou=${org}` : `${origin}/d2l/home`;
+  const discussionsUrl = org ? `${origin}/d2l/le/${org}/discussions/List` : `${origin}/d2l/home`;
+  const link = "inline-flex cursor-pointer items-center gap-1 text-brand-ink hover:underline";
+  return (
+    <>
+      {u.unreadFeedback > 0 && (
+        <button type="button" className={link} onClick={() => openExternal(feedbackUrl)} title="Open assignment feedback on Brightspace">
+          <MessageSquareText size={13} /> {u.unreadFeedback} new feedback
+        </button>
+      )}
+      {u.unreadDiscussions > 0 && (
+        <button type="button" className={link} onClick={() => openExternal(discussionsUrl)} title="Open discussions on Brightspace">
+          {u.unreadDiscussions} unread {u.unreadDiscussions === 1 ? "post" : "posts"}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Second line under an assessment: category, LMS hand-in time, notes, then instructor feedback. */
+function AssessmentDetails({ a, category }: { readonly a: Assessment; readonly category: string | undefined }) {
+  const { settings } = useHayzen();
+  const submitted = submittedLabel(a, settings?.timezone);
+  const late = submitted?.endsWith("late") ?? false;
+  const parts = [category, a.notes].filter((p): p is string => Boolean(p));
+  if (!submitted && parts.length === 0 && !a.feedback) return null;
+  return (
+    <div className="pl-8 text-xs text-fg-subtle">
+      {(submitted || parts.length > 0) && (
+        <div className="truncate" title={a.notes}>
+          {submitted && <span className={cx("nums", late ? "text-warn" : "text-ok")}>{submitted}</span>}
+          {submitted && parts.length > 0 ? " · " : ""}
+          {parts.join(" · ")}
+        </div>
+      )}
+      {a.feedback && (
+        <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-fg-muted" title={a.feedback}>
+          <MessageSquareText size={11} aria-hidden className="mr-1 inline -translate-y-px text-fg-subtle" />
+          {a.feedback}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -289,13 +353,7 @@ function AssessmentTable(props: {
                     {a.state === "excused" && <Badge variant="secondary" size="sm">Excused</Badge>}
                     {a.sourceIds[0] && <SourceChip sourceId={a.sourceIds[0]} label="Source" className="ml-auto flex-none" />}
                   </div>
-                  {(cat || a.notes) && (
-                    <div className="truncate pl-8 text-xs text-fg-subtle" title={a.notes}>
-                      {cat?.name}
-                      {cat && a.notes ? " · " : ""}
-                      {a.notes}
-                    </div>
-                  )}
+                  <AssessmentDetails a={a} category={cat?.name} />
                 </td>
                 <td className="nums whitespace-nowrap px-2 py-2 text-fg-subtle">{a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
                 <td className="px-2 py-2 text-right">
@@ -742,6 +800,7 @@ export default function CourseDetailPage() {
                 <Mail size={13} /> {course.email}
               </a>
             )}
+            <LmsUpdates course={course} />
           </span>
         }
         actions={

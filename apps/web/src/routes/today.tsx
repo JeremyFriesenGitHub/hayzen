@@ -11,13 +11,14 @@ import {
   type RankedAssessment,
 } from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, CalendarClock, ChevronRight, CircleCheck, Clock, Inbox, Layers, ListChecks, MapPin, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronRight, CircleCheck, Clock, ExternalLink, Inbox, Layers, ListChecks, MapPin, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { CourseTag, EmptyNote, InlineError, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { DiffBlock } from "~/components/ChangeCard";
 import { countdownLabel, cx, durationLabel, formatDay, MEETING_KIND_SHORT, pct, clockLabel, dueLabel } from "~/lib/format";
 import { findNextClass, minutesLabel, upcomingExams, type UpcomingExam } from "~/lib/schedule";
+import { openExternal } from "~/lib/external";
 import { toast } from "~/lib/toast";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
@@ -352,8 +353,33 @@ function ExamStrip() {
   );
 }
 
-/** One click to say "I handed this in"; Undo puts it back. */
+/**
+ * Brightspace reports whether tracked work was handed in, so those rows get a shortcut to the submit
+ * page instead of a checkbox. Everything else keeps the one-click "I handed this in" with Undo.
+ */
 export function SubmitButton({ assessment }: { readonly assessment: Assessment }) {
+  if (assessment.submissionTracked) {
+    const open = assessment.state === "upcoming" || assessment.state === "missing";
+    return open && assessment.url ? <OpenOnLmsButton assessment={assessment} /> : null;
+  }
+  return <MarkSubmittedButton assessment={assessment} />;
+}
+
+function OpenOnLmsButton({ assessment }: { readonly assessment: Assessment }) {
+  return (
+    <button
+      type="button"
+      onClick={() => openExternal(assessment.url)}
+      aria-label={`Open “${assessment.title}” on Brightspace`}
+      title="Submit on Brightspace. Hayzen sees it on the next sync."
+      className="grid size-6 flex-none cursor-pointer place-items-center rounded-full text-fg-subtle transition-[opacity,color] hover:bg-hover hover:text-brand-ink focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
+    >
+      <ExternalLink size={14} />
+    </button>
+  );
+}
+
+function MarkSubmittedButton({ assessment }: { readonly assessment: Assessment }) {
   const { mutate } = useHayzen();
   const [busy, setBusy] = useState(false);
   const mark = async () => {
