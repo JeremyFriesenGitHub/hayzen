@@ -33,7 +33,8 @@ export function classifyAsset(name: string): { platform: Platform; label: string
   const n = name.toLowerCase();
   if (n.endsWith(".blockmap") || n.endsWith(".yml") || n.endsWith(".sig")) return null;
   if (n.endsWith(".exe") || n.endsWith(".msi")) return { platform: "windows", label: "Windows installer" };
-  if (n.endsWith(".dmg") || (n.endsWith(".zip") && n.includes("mac"))) {
+  // The macOS .zip files are electron-updater payloads; people install from the .dmg.
+  if (n.endsWith(".dmg")) {
     const arch = n.includes("arm64") ? "Apple silicon" : n.includes("x64") ? "Intel" : "Universal";
     return { platform: "mac", label: `macOS · ${arch}` };
   }
