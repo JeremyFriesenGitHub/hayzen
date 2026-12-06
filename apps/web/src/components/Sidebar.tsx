@@ -2,6 +2,7 @@ import type { ThreadId } from "@hayzen/contracts";
 import { getUniversity } from "@hayzen/core";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
+  ArrowDownToLine,
   BookOpen,
   CalendarClock,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   MessageSquare,
   PanelLeftClose,
   RefreshCw,
+  RotateCw,
   Search,
   Settings,
   SquarePen,
@@ -25,6 +27,8 @@ import { Button, buttonVariants } from "~/components/ui/button";
 import { Kbd, KbdGroup } from "~/components/ui/kbd";
 import { CONNECTION_WORD, lastSyncAt, overallState, PROVIDER_LABEL, PROVIDER_ORDER, connectionOf, stateDot } from "~/lib/connections";
 import { cx, relativeTime } from "~/lib/format";
+import { primaryUpdateAction, shouldShowUpdatePill } from "~/lib/updates";
+import { useDesktopUpdate } from "~/lib/useDesktopUpdate";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useStudy, useUi } from "~/state/store";
 import { MOD_KEY } from "./bits";
@@ -247,6 +251,51 @@ function ThreadList() {
   );
 }
 
+/** Shows only while an update is on offer, downloading, ready, or a step failed; one click does the next step. */
+function UpdatePill() {
+  const { state, run, error } = useDesktopUpdate();
+  const { syncing } = useHayzen();
+  if (!shouldShowUpdatePill(state)) return null;
+
+  const action = primaryUpdateAction(state);
+  const downloading = state.status === "downloading";
+  const pct = Math.round(state.downloadPercent ?? 0);
+  // Restarting mid-sync would cut the sync off; the pill waits for it to finish.
+  const blockedBySync = action === "install" && syncing;
+  const failed = state.errorContext !== null || error !== null;
+  const version = state.downloadedVersion ?? state.availableVersion;
+
+  let label: string;
+  if (downloading) label = `Downloading update… ${pct}%`;
+  else if (state.status === "downloaded") label = state.errorContext === "install" ? "Retry update" : "Restart to update";
+  else if (failed) label = "Download failed · Retry";
+  else label = "Update available";
+
+  return (
+    <button
+      type="button"
+      disabled={downloading || blockedBySync || action === "none"}
+      onClick={() => void run(action)}
+      // The version lives in the tooltip: prerelease versions are long enough to truncate the action label.
+      title={blockedBySync ? "Finish syncing first" : (error ?? state.message ?? (version ? `Hayzen ${version}` : undefined))}
+      className={cx(
+        "relative flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-lg px-2.5 py-1.5 text-left text-xs font-medium ring-1 transition-colors disabled:cursor-default [&>svg]:size-3.5 [&>svg]:shrink-0",
+        failed
+          ? "bg-warning-surface text-warning-foreground ring-warning/25"
+          : "bg-primary/10 text-primary ring-primary/20 hover:bg-primary/15 disabled:hover:bg-primary/10",
+      )}
+    >
+      {state.status === "downloaded" ? <RotateCw /> : <ArrowDownToLine />}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {downloading && (
+        <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-primary/15">
+          <span className="block h-full bg-primary transition-[width] duration-300" style={{ width: `${pct}%` }} />
+        </span>
+      )}
+    </button>
+  );
+}
+
 /** Bottom card: active university, platform health, and the one action that makes sense right now. */
 function UniversityBar() {
   const { semester, settings, syncAll, signInAndSync, syncing, lastSync, syncProgress, mode, status, retry } = useHayzen();
@@ -271,6 +320,7 @@ function UniversityBar() {
 
   return (
     <div className="flex flex-col gap-2 px-(--sidebar-content-inset) pt-1 pb-(--sidebar-content-inset)">
+      <UpdatePill />
       {mode === "offline" && (
         <div className="rounded-lg border border-dashed border-sidebar-border px-2.5 py-1.5 text-xs leading-snug text-sidebar-muted-foreground">
           <span className="flex items-center gap-1.5 font-medium text-sidebar-foreground">

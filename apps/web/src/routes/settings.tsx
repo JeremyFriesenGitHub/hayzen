@@ -2,6 +2,7 @@ import type {
   AiProviderId,
   ChatGptAuthStatus,
   ConnectionProvider,
+  DesktopUpdateChannel,
   McpStatus,
   ProviderConfig,
   UniversityId,
@@ -61,6 +62,8 @@ import {
   stateDot,
 } from "~/lib/connections";
 import { cx, relativeTime } from "~/lib/format";
+import { ACTION_LABEL, primaryUpdateAction, updateStatusLine } from "~/lib/updates";
+import { useDesktopUpdate } from "~/lib/useDesktopUpdate";
 import { errorMessage } from "~/rpc/client";
 import { themePreference, useHayzen, useNow, useStudy, useUi, type ThemePreference } from "~/state/store";
 
@@ -71,7 +74,11 @@ const SECTIONS = [
   ["devices", "iPad & Tablets"],
   ["mcp", "Local MCP"],
   ["data", "Data"],
+  ["updates", "Updates"],
 ] as const;
+
+/** Only the desktop app updates itself; the browser preview has nothing to show here. */
+const HAS_UPDATER = typeof window !== "undefined" && Boolean(window.hayzen?.getUpdateState);
 
 // Adapted from t3code apps/web/src/components/settings/{SettingsGroup,settingsLayout}.tsx (MIT).
 function SettingsSection(props: {
@@ -1243,6 +1250,105 @@ function DataGroup() {
   );
 }
 
+// ── Updates ──────────────────────────────────────────────────────────────────
+const TRACKS: ReadonlyArray<{ readonly value: DesktopUpdateChannel; readonly label: string }> = [
+  { value: "stable", label: "Stable" },
+  { value: "nightly", label: "Nightly" },
+];
+
+function UpdatesGroup() {
+  const { state, error, run, setChannel } = useDesktopUpdate();
+  const { syncing } = useHayzen();
+  const now = useNow();
+  if (!state) return null;
+
+  const action = primaryUpdateAction(state);
+  const busy = state.status === "checking" || state.status === "downloading";
+  const checkedAgo = state.checkedAt ? relativeTime(state.checkedAt, now) : null;
+  const blockedBySync = action === "install" && syncing;
+
+  return (
+    <div className="space-y-2.5">
+      <SettingsGroup>
+        <SettingsRow
+          title={`Hayzen ${state.currentVersion}`}
+          description={
+            <>
+              {updateStatusLine(state, checkedAgo)}
+              {state.releaseUrl && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="cursor-pointer font-medium text-foreground underline underline-offset-2"
+                    onClick={() => void window.hayzen?.openExternal(state.releaseUrl!)}
+                  >
+                    Release notes
+                  </button>
+                </>
+              )}
+            </>
+          }
+          control={
+            action === "none" ? (
+              busy ? <Spinner className="size-4" /> : null
+            ) : (
+              <Button
+                size="sm"
+                variant={action === "install" ? "default" : "outline"}
+                disabled={busy || blockedBySync}
+                title={blockedBySync ? "Finish syncing first" : undefined}
+                onClick={() => void run(action)}
+              >
+                {action === "install" ? <RotateCcw /> : action === "check" ? <RefreshCw /> : <Download />}
+                {ACTION_LABEL[action]}
+              </Button>
+            )
+          }
+        />
+        {state.enabled && (
+          <SettingsRow
+            title="Update track"
+            description={
+              state.channel === "nightly"
+                ? "Nightly builds of the latest changes, shipped daily. Expect rough edges."
+                : "Tested releases. Switching back from Nightly applies once a newer stable release ships."
+            }
+            control={
+              <div className="w-36">
+                <Select
+                  value={state.channel}
+                  disabled={busy}
+                  onValueChange={(v) => {
+                    if (v) void setChannel(v as DesktopUpdateChannel);
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label="Update track">
+                    <SelectValue>{TRACKS.find((t) => t.value === state.channel)?.label}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {TRACKS.map((t) => (
+                      <SelectItem key={t.value} value={t.value}>
+                        {t.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+        )}
+      </SettingsGroup>
+      {error && (
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const hash = useRouterState({ select: (s) => s.location.hash });
   const [error, setError] = useState<string | null>(null);
@@ -1266,7 +1372,7 @@ export default function SettingsPage() {
         aria-label="Settings sections"
         className="sticky top-0 z-10 -mx-1 mb-3 flex gap-1 overflow-x-auto border-b border-border/60 bg-background/90 px-1 py-2 backdrop-blur"
       >
-        {SECTIONS.map(([id, label]) => (
+        {SECTIONS.filter(([id]) => id !== "updates" || HAS_UPDATER).map(([id, label]) => (
           <button
             type="button"
             key={id}
@@ -1332,6 +1438,12 @@ export default function SettingsPage() {
       <SettingsSection id="data" title="Your data" note="Stored locally on this computer.">
         <DataGroup />
       </SettingsSection>
+
+      {HAS_UPDATER && (
+        <SettingsSection id="updates" title="Updates" note="Downloads only when you say so. Your data stays put across updates.">
+          <UpdatesGroup />
+        </SettingsSection>
+      )}
     </div>
   );
 }
