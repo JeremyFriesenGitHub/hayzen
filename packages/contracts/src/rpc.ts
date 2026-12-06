@@ -170,6 +170,13 @@ export const RPC_METHODS = {
     }),
     output: AssessmentSchema,
   }),
+  /** Only assessments the student added by hand; synced ones come back on the next sync. */
+  "assessment.delete": defineMethod({
+    name: "assessment.delete",
+    kind: "unary",
+    input: z.object({ id: AssessmentIdSchema }),
+    output: z.object({ deleted: z.boolean() }),
+  }),
   "assessment.create": defineMethod({
     name: "assessment.create",
     kind: "unary",
@@ -202,6 +209,18 @@ export const RPC_METHODS = {
     input: z.object({
       id: TaskIdSchema,
       done: z.boolean().optional(),
+    }),
+    output: TaskSchema,
+  }),
+  "task.update": defineMethod({
+    name: "task.update",
+    kind: "unary",
+    input: z.object({
+      id: TaskIdSchema,
+      title: z.string().min(1).max(240).optional(),
+      /** null clears the course or due date. */
+      courseId: CourseIdSchema.nullable().optional(),
+      due: DueAtSchema.nullable().optional(),
     }),
     output: TaskSchema,
   }),
@@ -398,6 +417,12 @@ export const RPC_METHODS = {
     kind: "unary",
     input: z.object({ threadId: ThreadIdSchema }),
     output: z.object({ cancelled: z.boolean() }),
+  }),
+  "chat.thread.rename": defineMethod({
+    name: "chat.thread.rename",
+    kind: "unary",
+    input: z.object({ threadId: ThreadIdSchema, title: z.string().trim().min(1).max(80) }),
+    output: ChatThreadSchema,
   }),
   "chat.thread.delete": defineMethod({
     name: "chat.thread.delete",
