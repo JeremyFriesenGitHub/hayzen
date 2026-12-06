@@ -6,41 +6,66 @@ import { getUniversity, isBannerHomeUrl, isBrightspaceHomeUrl } from "./universi
  * Shared across @hayzen/desktop (Electron SSO redirect chain waiter) and @hayzen/server (truthful sync state).
  */
 
-const IDP_URL_PATTERN =
-  /\/adfs\/ls\b|login\.microsoftonline\.com|login\.live\.com|sts\.windows\.net|duosecurity\.com|\/cas\/(?:login|wsfedredirect)|\/idp\/profile\/saml2|shibboleth|\/d2l\/login\b|\/d2l\/lp\/auth\/saml/i;
+const KNOWN_IDP_EXACT_HOSTS = new Set([
+  "login.microsoftonline.com",
+  "login.live.com",
+  "sts.windows.net",
+  "duosecurity.com",
+]);
+
+const IDP_PATH_PATTERN =
+  /\/adfs\/ls(?:\/|;|$)|\/cas\/(?:login|wsfedredirect)(?:\/|;|$)|\/idp\/profile\/saml2|\/shibboleth(?:\.sso)?(?:\/|;|$)|\/d2l\/login(?:\/|;|$)|\/d2l\/lp\/auth\/saml/i;
 
 const SSO_BOUNCE_PATH_PATTERN =
-  /\/saml\/(?:login|sso)\b|\/general\/loginroute(?:\.html)?\b|\/d2l\/login\b|\/d2l\/lp\/auth\/|twbkwbis\.p_idm_logout|wsignout1\.0|\/ssomanager\//i;
+  /\/saml\/(?:login|sso)(?:\/|;|$)|\/general\/loginroute(?:\.html)?(?:\/|;|$)|\/d2l\/login(?:\/|;|$)|\/d2l\/lp\/auth\/|twbkwbis\.p_(?:idm_logout|logout|wwwlogin|vallogin)|\/ssomanager\//i;
 
-const LOGOUT_URL_PATTERN = /twbkwbis\.p_idm_logout|wsignout1\.0|\bwa=wsignout/i;
+const LOGOUT_PATH_PATTERN =
+  /twbkwbis\.p_(?:idm_logout|logout)|\/d2l\/logout(?:\/|;|$)|\/cas\/logout(?:\/|;|$)|\/saml\/logout(?:\/|;|$)|\/slo(?:\/|;|$)/i;
+
+const LOGOUT_QUERY_PATTERN = /wsignout1\.0|(?:^|[?&])wa=wsignout/i;
 
 /** True when a URL belongs to an Identity Provider, MFA prompt, or login bounce endpoint. */
 export function isSsoIdpUrl(url: string, universityId?: UniversityId): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
     if (universityId) {
       const uni = getUniversity(universityId);
-      if (uni.ssoIdpHost && parsed.hostname.toLowerCase() === uni.ssoIdpHost.toLowerCase()) {
+      if (uni.ssoIdpHost && host === uni.ssoIdpHost.toLowerCase()) {
         return true;
       }
     }
+    if (KNOWN_IDP_EXACT_HOSTS.has(host) || host.endsWith(".duosecurity.com")) {
+      return true;
+    }
+    return IDP_PATH_PATTERN.test(parsed.pathname);
   } catch {
     return false;
   }
-  return IDP_URL_PATTERN.test(url);
 }
 
 /** True when a URL is an intermediate SAML/SSO bounce or logout redirect rather than an authenticated landing page. */
 export function isSsoBouncePath(url: string): boolean {
   if (!url) return false;
-  return SSO_BOUNCE_PATH_PATTERN.test(url);
+  try {
+    const parsed = new URL(url);
+    return SSO_BOUNCE_PATH_PATTERN.test(parsed.pathname) || LOGOUT_QUERY_PATTERN.test(parsed.search);
+  } catch {
+    return SSO_BOUNCE_PATH_PATTERN.test(url) || LOGOUT_QUERY_PATTERN.test(url);
+  }
 }
 
 /** True when a URL is an SSO/Banner global logout bounce that must never be followed. */
 export function isSsoLogoutUrl(url: string): boolean {
   if (!url) return false;
-  return LOGOUT_URL_PATTERN.test(url);
+  try {
+    const parsed = new URL(url);
+    return LOGOUT_PATH_PATTERN.test(parsed.pathname) || LOGOUT_QUERY_PATTERN.test(parsed.search);
+  } catch {
+    return LOGOUT_PATH_PATTERN.test(url) || LOGOUT_QUERY_PATTERN.test(url);
+  }
 }
 
 /** True when a URL is on the expected portal origin and not an intermediate SAML/login/logout bounce. */
@@ -48,7 +73,9 @@ export function isPortalOriginReady(url: string, expectedOrigin: string): boolea
   if (!url || !expectedOrigin) return false;
   try {
     const parsed = new URL(url);
-    return parsed.origin === expectedOrigin && !isSsoBouncePath(url) && !isSsoLogoutUrl(url);
+    const expected = new URL(expectedOrigin);
+    if (parsed.protocol !== "https:" || expected.protocol !== "https:") return false;
+    return parsed.origin === expected.origin && !isSsoBouncePath(url) && !isSsoLogoutUrl(url);
   } catch {
     return false;
   }

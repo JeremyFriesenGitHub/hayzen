@@ -39,9 +39,15 @@ function nextIntervalDays(stability: number): number {
 }
 
 function nextDifficulty(d: number, rating: FsrsRating): number {
-  const meanReversion = W[7]! * (initialDifficulty(4) - d);
+  const safeD = clamp(Number.isFinite(d) ? d : 5, 1, 10);
   const delta = -W[6]! * (rating - 3);
-  return clamp(d + meanReversion + delta, 1, 10);
+  const damped = safeD + delta * ((10 - safeD) / 9);
+  const reverted = W[7]! * initialDifficulty(4) + (1 - W[7]!) * damped;
+  return clamp(reverted, 1, 10);
+}
+
+function nextShortTermStability(s: number, rating: FsrsRating): number {
+  return Math.max(0.1, s * Math.exp(W[17]! * (rating - 3 + W[18]!)));
 }
 
 function nextRecallStability(d: number, s: number, r: number, rating: FsrsRating): number {
@@ -58,10 +64,10 @@ function nextRecallStability(d: number, s: number, r: number, rating: FsrsRating
 }
 
 function nextForgetStability(d: number, s: number, r: number): number {
-  return Math.max(
-    0.1,
-    W[11]! * Math.pow(d, -W[12]!) * (Math.pow(s + 1, W[13]!) - 1) * Math.exp((1 - r) * W[14]!),
-  );
+  const raw =
+    W[11]! * Math.pow(d, -W[12]!) * (Math.pow(s + 1, W[13]!) - 1) * Math.exp((1 - r) * W[14]!);
+  // Post-lapse stability must never exceed prior stability (FSRS invariant).
+  return Math.max(0.1, Math.min(s, raw));
 }
 
 export interface FsrsScheduleResult {
@@ -85,9 +91,12 @@ export function scheduleFlashcardReview(
   now = new Date(),
 ): FsrsScheduleResult {
   const nowIso = now.toISOString();
-  const elapsedDays = card.lastReviewedAt
-    ? Math.max(0, (now.getTime() - Date.parse(card.lastReviewedAt)) / 86_400_000)
+  const parsedLast = card.lastReviewedAt ? Date.parse(card.lastReviewedAt) : NaN;
+  const elapsedDays = Number.isFinite(parsedLast)
+    ? Math.max(0, (now.getTime() - parsedLast) / 86_400_000)
     : 0;
+  const prevStability = Math.max(0.1, Number.isFinite(card.stability) ? card.stability : 0.1);
+  const prevDifficulty = clamp(Number.isFinite(card.difficulty) ? card.difficulty : 5, 1, 10);
 
   let stability: number;
   let difficulty: number;
@@ -113,16 +122,21 @@ export function scheduleFlashcardReview(
       intervalMs = intervalDays * 86_400_000;
     }
   } else {
-    const r = retrievability(elapsedDays, Math.max(0.1, card.stability));
-    difficulty = nextDifficulty(card.difficulty, rating);
+    const r = retrievability(elapsedDays, prevStability);
+    difficulty = nextDifficulty(prevDifficulty, rating);
+    const isSameDay = elapsedDays < 1 || card.state === "learning" || card.state === "relearning";
     if (rating === 1) {
-      lapses += 1;
-      stability = nextForgetStability(difficulty, Math.max(0.1, card.stability), r);
-      state = "relearning";
+      if (card.state === "review") lapses += 1;
+      stability = isSameDay
+        ? Math.min(prevStability, nextShortTermStability(prevStability, 1))
+        : nextForgetStability(difficulty, prevStability, r);
+      state = card.state === "learning" ? "learning" : "relearning";
       intervalMs = 10 * 60_000; // 10 minutes
       intervalDays = 0;
     } else {
-      stability = nextRecallStability(difficulty, Math.max(0.1, card.stability), r, rating);
+      stability = isSameDay
+        ? nextShortTermStability(prevStability, rating)
+        : nextRecallStability(difficulty, prevStability, r, rating);
       state = "review";
       intervalDays = nextIntervalDays(stability);
       intervalMs = intervalDays * 86_400_000;

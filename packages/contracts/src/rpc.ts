@@ -388,7 +388,7 @@ export const RPC_METHODS = {
       threadId: ThreadIdSchema.optional(),
       prompt: z.string().min(1).max(16000),
       providerId: AiProviderIdSchema.optional(),
-      model: z.string().optional(),
+      model: z.string().min(1).max(160).optional(),
       contextItems: z.array(ChatContextItemSchema).max(12).optional(),
     }),
     output: ChatEventSchema,
@@ -479,11 +479,18 @@ export const RPC_METHODS = {
     input: z.object({
       courseId: CourseIdSchema.optional(),
       title: z.string().min(1).max(300).optional(),
-      fileName: z.string().min(1).max(300),
+      fileName: z
+        .string()
+        .min(1)
+        .max(300)
+        .refine(
+          (v) => !/[\\/\u0000-\u001f\u007f]/.test(v) && !v.includes(".."),
+          "fileName must not contain path separators, '..', or control characters",
+        ),
       mimeType: z.string().min(1).max(160),
       modulePath: z.string().max(300).optional(),
       /** Base64 encoded binary content (PDF, image, etc.) or UTF-8 text when isBase64 is false. */
-      content: z.string().min(1),
+      content: z.string().min(1).max(30 * 1024 * 1024),
       isBase64: z.boolean().default(true),
     }),
     output: CourseMaterialSchema,
@@ -497,11 +504,15 @@ export const RPC_METHODS = {
   "materials.readPages": defineMethod({
     name: "materials.readPages",
     kind: "unary",
-    input: z.object({
-      materialId: MaterialIdSchema,
-      startPage: z.number().int().min(1).default(1),
-      endPage: z.number().int().min(1).optional(),
-    }),
+    input: z
+      .object({
+        materialId: MaterialIdSchema,
+        startPage: z.number().int().min(1).max(100_000).default(1),
+        endPage: z.number().int().min(1).max(100_000).optional(),
+      })
+      .refine((v) => v.endPage === undefined || v.endPage >= v.startPage, {
+        message: "endPage must be greater than or equal to startPage",
+      }),
     output: z.array(MaterialPageSchema),
   }),
   "materials.search": defineMethod({
@@ -539,7 +550,7 @@ export const RPC_METHODS = {
       id: AnnotationIdSchema.optional(),
       materialId: MaterialIdSchema,
       courseId: CourseIdSchema.optional(),
-      pageNumber: z.number().int().min(1),
+      pageNumber: z.number().int().min(1).max(100_000),
       kind: AnnotationKindSchema,
       layer: AnnotationLayerSchema.optional(),
       color: AnnotationColorSchema.optional(),
@@ -547,8 +558,8 @@ export const RPC_METHODS = {
       quote: z.string().max(4000).optional(),
       comment: z.string().max(8000).optional(),
       ocrText: z.string().max(4000).optional(),
-      rects: z.array(NormalizedRectSchema).optional(),
-      strokes: z.array(InkStrokeSchema).optional(),
+      rects: z.array(NormalizedRectSchema).max(200).optional(),
+      strokes: z.array(InkStrokeSchema).max(500).optional(),
       audioOffsetMs: z.number().int().min(0).optional(),
       linkedAssessmentId: AssessmentIdSchema.optional(),
       deviceId: z.string().max(80).optional(),
@@ -594,7 +605,7 @@ export const RPC_METHODS = {
         annotationId: AnnotationIdSchema.optional(),
         front: z.string().min(1).max(2000),
         back: z.string().min(1).max(4000),
-        tags: z.array(z.string().max(60)).optional(),
+        tags: z.array(z.string().max(60)).max(30).optional(),
       })).min(1).max(40),
     }),
     output: z.array(FlashcardSchema),
@@ -628,13 +639,13 @@ export type RpcKind<M extends RpcMethodName> = (typeof RPC_METHODS)[M]["kind"];
 export const RpcClientFrameSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("request"),
-    id: z.string().min(1),
-    method: z.string().min(1),
+    id: z.string().min(1).max(128),
+    method: z.string().min(1).max(128),
     params: z.unknown().optional(),
   }),
   z.object({
     type: z.literal("cancel"),
-    id: z.string().min(1),
+    id: z.string().min(1).max(128),
   }),
 ]);
 export type RpcClientFrame = z.infer<typeof RpcClientFrameSchema>;

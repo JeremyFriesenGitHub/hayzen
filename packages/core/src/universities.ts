@@ -87,7 +87,9 @@ const UOTTAWA_GRADE_POINTS: Readonly<Record<string, number>> = {
   F: 0,
 };
 
-const BUILTIN_UNIVERSITIES: Record<string, UniversityProfile> = {
+const BUILTIN_UNIVERSITIES: Record<string, UniversityProfile> = Object.assign(
+  Object.create(null) as Record<string, UniversityProfile>,
+  {
   carleton: {
     id: "carleton",
     name: "Carleton University",
@@ -167,17 +169,45 @@ const BUILTIN_UNIVERSITIES: Record<string, UniversityProfile> = {
       origin: "https://uottawa.brightspace.com",
     },
   },
-};
+});
 
 export const UNIVERSITIES: Readonly<Record<string, UniversityProfile>> = BUILTIN_UNIVERSITIES;
 
+const RESERVED_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function assertHttpsUrl(value: string, field: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Invalid URL for ${field}`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`${field} must use https://`);
+  }
+}
+
 /** Register a custom or community-contributed university manifest at runtime. */
 export function registerUniversity(profile: UniversityProfile): void {
+  if (!profile.id || RESERVED_PROTOTYPE_KEYS.has(profile.id) || !/^[a-z0-9-]+$/.test(profile.id)) {
+    throw new Error(`Invalid university id: ${String(profile.id)}`);
+  }
+  assertHttpsUrl(profile.brightspaceOrigin, "brightspaceOrigin");
+  assertHttpsUrl(profile.portalUrl, "portalUrl");
+  if (profile.lms) assertHttpsUrl(profile.lms.origin, "lms.origin");
+  if (profile.sis) {
+    assertHttpsUrl(profile.sis.origin, "sis.origin");
+    assertHttpsUrl(profile.sis.ssoEntryUrl, "sis.ssoEntryUrl");
+  }
+  if (profile.audit) {
+    assertHttpsUrl(profile.audit.origin, "audit.origin");
+    assertHttpsUrl(profile.audit.dashboardUrl, "audit.dashboardUrl");
+  }
   BUILTIN_UNIVERSITIES[profile.id] = profile;
 }
 
 export function getUniversity(id: UniversityId = "carleton"): UniversityProfile {
-  return BUILTIN_UNIVERSITIES[id] ?? BUILTIN_UNIVERSITIES.carleton!;
+  return (Object.hasOwn(BUILTIN_UNIVERSITIES, id) ? BUILTIN_UNIVERSITIES[id] : undefined) ?? BUILTIN_UNIVERSITIES.carleton!;
 }
 
 export function listUniversitySummaries(): UniversityManifestSummary[] {
@@ -223,6 +253,7 @@ export function isBrightspaceHomeUrl(url: string, universityId: UniversityId): b
     const uni = getUniversity(universityId);
     const parsed = new URL(url);
     return (
+      parsed.protocol === "https:" &&
       parsed.origin === uni.brightspaceOrigin &&
       /^\/d2l\/home(?:\/\d+)?\/?$/.test(parsed.pathname)
     );
@@ -236,7 +267,12 @@ export function isBannerHomeUrl(url: string, universityId: UniversityId): boolea
     const uni = getUniversity(universityId);
     if (!uni.sis) return false;
     const parsed = new URL(url);
-    return parsed.origin === uni.sis.origin && parsed.pathname.startsWith(uni.sis.basePath) && !/logout/i.test(parsed.pathname);
+    const base = uni.sis.basePath.replace(/\/+$/, "");
+    const inBasePath = parsed.pathname === base || parsed.pathname.startsWith(`${base}/`);
+    const isAuthOrLogout =
+      /logout|twbkwbis\.p_(?:www|val)login/i.test(parsed.pathname) ||
+      /wsignout1\.0|(?:^|[?&])wa=wsignout/i.test(parsed.search);
+    return parsed.protocol === "https:" && parsed.origin === uni.sis.origin && inBasePath && !isAuthOrLogout;
   } catch {
     return false;
   }

@@ -152,7 +152,7 @@ export function extractCompanionShellInfo(text: string): CompanionShellInfo | nu
     const kind = sec.startsWith("T") ? "Tutorial" : "Lab";
     return { kind, section: sec };
   }
-  const separated = text.match(/(?:^|[^A-Za-z0-9])[A-Z]{2,5}[\s_-]?\d{3,4}\s*[-–:\s]+(L\d+[A-Z]?|T\d+[A-Z]?|LAB\s*[A-Z0-9]*|TUT(?:ORIAL)?\s*[A-Z0-9]*)(?:$|[^A-Za-z0-9])/i);
+  const separated = text.match(/(?:^|[^A-Za-z0-9])[A-Z]{2,5}[\s_-]?\d{3,4}[-–:\s]+(L\d+[A-Z]?|T\d+[A-Z]?|LAB\s*[A-Z0-9]*|TUT(?:ORIAL)?\s*[A-Z0-9]*)(?:$|[^A-Za-z0-9])/i);
   if (separated?.[1]) {
     const sec = separated[1].replace(/\s+/g, "").toUpperCase();
     const kind = sec.startsWith("T") ? "Tutorial" : "Lab";
@@ -438,7 +438,13 @@ export function pickCurrentSemesterOrgUnit(
       return { s, score, startMs: parseIsoMs(s.startDate) ?? 0 };
     })
     .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score || b.startMs - a.startMs || Number(b.s.orgId) - Number(a.s.orgId));
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.startMs - a.startMs ||
+        ((Number(b.s.orgId) || 0) - (Number(a.s.orgId) || 0)) ||
+        b.s.orgId.localeCompare(a.s.orgId),
+    );
 
   return scored[0]?.s ?? null;
 }
@@ -605,7 +611,7 @@ function compareCandidates(
   const endDiff = (parseIsoMs(b.endDate) ?? 0) - (parseIsoMs(a.endDate) ?? 0);
   if (endDiff !== 0) return endDiff;
 
-  return Number(b.orgId) - Number(a.orgId);
+  return ((Number(b.orgId) || 0) - (Number(a.orgId) || 0)) || b.orgId.localeCompare(a.orgId);
 }
 
 /**
@@ -680,7 +686,10 @@ export function selectCurrentTermCourses<T extends EnrollmentCandidate>(
   let pool: T[];
   if (registeredSet.size > 0) {
     const matchedRegistered = eligible.filter(
-      (e) => registeredSet.has(getEnrollmentNormalizedCode(e)) && !isExplicitlyPastOrFuture(e),
+      (e) =>
+        registeredSet.has(getEnrollmentNormalizedCode(e)) &&
+        !isExplicitlyPastOrFuture(e) &&
+        isLikelyAcademicCourse(e),
     );
     if (matchedRegistered.length > 0) {
       pool = matchedRegistered;

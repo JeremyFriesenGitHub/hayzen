@@ -43,11 +43,17 @@ export async function mapWithConcurrency<T, R>(
   const cap = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
   const results = new Array<R>(items.length);
   let nextIndex = 0;
+  let failed = false;
 
   const worker = async (): Promise<void> => {
-    while (nextIndex < items.length) {
+    while (!failed && nextIndex < items.length) {
       const idx = nextIndex++;
-      results[idx] = await fn(items[idx]!, idx);
+      try {
+        results[idx] = await fn(items[idx]!, idx);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   };
 

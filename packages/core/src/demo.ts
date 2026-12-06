@@ -20,7 +20,7 @@ import type {
   TranscriptCourse,
 } from "@hayzen/contracts";
 import { createQuoteAnchor } from "./citations.js";
-import { addCalendarDays, DEFAULT_TIMEZONE, getLocalParts } from "./time.js";
+import { addCalendarDays, DEFAULT_TIMEZONE, getLocalParts, localDateTimeToUtcMs } from "./time.js";
 
 /**
  * Generates a realistic Carleton University demo semester relative to `now` so first-run onboarding
@@ -33,9 +33,7 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
 
   const dueAt = (offsetDays: number, hour = 23, minute = 59) => {
     const date = addCalendarDays(today, offsetDays);
-    // Construct approximate local instant in America/Toronto (-05:00 winter / -04:00 summer)
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const instant = new Date(`${date}T${pad(hour)}:${pad(minute)}:00-05:00`).toISOString();
+    const instant = new Date(localDateTimeToUtcMs(date, hour, minute, 0, DEFAULT_TIMEZONE)).toISOString();
     return { instant, date, tz: DEFAULT_TIMEZONE, dateOnly: false as const };
   };
 

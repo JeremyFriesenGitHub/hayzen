@@ -9,11 +9,12 @@ const CONTEXT_LENGTH = 32;
 export function createQuoteAnchor(fullText: string, quote: string): QuoteAnchor | undefined {
   const trimmed = quote.trim();
   if (!trimmed) return undefined;
-  const start = fullText.indexOf(trimmed);
+  const text = trimmed.slice(0, 4000);
+  const start = fullText.indexOf(text);
   if (start === -1) return undefined;
-  const end = start + trimmed.length;
+  const end = start + text.length;
   return {
-    text: trimmed.slice(0, 4000),
+    text,
     start,
     end,
     prefix: fullText.slice(Math.max(0, start - CONTEXT_LENGTH), start),
@@ -29,6 +30,7 @@ export function resolveQuoteAnchor(
   fullText: string,
   anchor: QuoteAnchor,
 ): { readonly start: number; readonly end: number } | null {
+  if (!anchor.text) return null;
   if (fullText.slice(anchor.start, anchor.end) === anchor.text) {
     return { start: anchor.start, end: anchor.end };
   }

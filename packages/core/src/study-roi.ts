@@ -52,7 +52,21 @@ export function rankStudyRoi(
       const u = classifyUrgency(a, now, tz);
       if (u.missed) continue;
 
-      const weight = grades.effectiveWeights[a.id] ?? a.weight ?? 5;
+      const rawEffective = grades.effectiveWeights[a.id];
+      let weight = rawEffective !== undefined && rawEffective > 0 ? rawEffective : (a.weight ?? 0);
+      // In drop-lowest categories where K items are already graded, an open item can still replace
+      // a lower score — credit it with its marginal per-item category share rather than 0.
+      if (weight === 0 && a.categoryId && course.grading?.categories?.length) {
+        const cat = course.grading.categories.find((c) => c.id === a.categoryId);
+        if (cat && cat.weight > 0) {
+          const catItems = items.filter((x) => x.categoryId === cat.id && x.state !== "excused");
+          const kept = Math.max(1, (cat.expectedItems ?? catItems.length) - (cat.dropLowest ?? 0));
+          weight = cat.weight / kept;
+        }
+      }
+      if (weight === 0 && a.weight === null) {
+        weight = 5;
+      }
       const days = u.daysUntil;
       const urgencyFactor =
         u.status === "overdue" || u.status === "due_today"
@@ -119,7 +133,23 @@ export function computeWorkloadHeatmap(
   weeks = 4,
 ): WorkloadWeekBucket[] {
   const today = getLocalParts(now, tz).date;
+  const courseById = new Map<string, Course>(semester.courses.map((c) => [c.id, c]));
   const courseCodeById = new Map<string, string>(semester.courses.map((c) => [c.id, c.code]));
+  const effectiveWeightByAssessment = new Map<string, number>();
+  const byCourse = new Map<string, Assessment[]>();
+  for (const a of semester.assessments) {
+    const list = byCourse.get(a.courseId) ?? [];
+    list.push(a);
+    byCourse.set(a.courseId, list);
+  }
+  for (const [cid, list] of byCourse) {
+    const course = courseById.get(cid);
+    if (!course) continue;
+    const g = evaluateCourseGrades(course, list);
+    for (const [aid, w] of Object.entries(g.effectiveWeights)) {
+      effectiveWeightByAssessment.set(aid, w);
+    }
+  }
   const buckets: WorkloadWeekBucket[] = [];
 
   for (let w = 0; w < Math.max(1, Math.min(12, weeks)); w++) {
@@ -132,19 +162,30 @@ export function computeWorkloadHeatmap(
       date: IsoDate;
       weight: number | null;
     }> = [];
+    const examKeys = new Set<string>();
 
     for (const a of semester.assessments) {
       if (!a.due || a.score !== null || a.state === "excused" || a.state === "missed" || a.state === "submitted" || a.state === "graded") {
         continue;
       }
-      const d = dueCalendarDate(a.due);
+      if (classifyUrgency(a, now, tz).missed) continue;
+      const d =
+        !a.due.dateOnly && a.due.instant && Number.isFinite(Date.parse(a.due.instant))
+          ? getLocalParts(new Date(a.due.instant), tz).date
+          : dueCalendarDate(a.due);
       if (d >= start && d <= end) {
+        const code = courseCodeById.get(a.courseId) ?? "COURSE";
+        const eff = effectiveWeightByAssessment.get(a.id);
+        const weight = eff !== undefined && eff > 0 ? Math.round(eff * 10) / 10 : a.weight;
+        if (a.kind === "Exam") {
+          examKeys.add(`${code.toUpperCase()}@${d}`);
+        }
         items.push({
           kind: "assessment",
-          courseCode: courseCodeById.get(a.courseId) ?? "COURSE",
+          courseCode: code,
           title: a.title,
           date: d,
-          weight: a.weight,
+          weight,
         });
       }
     }
@@ -153,6 +194,10 @@ export function computeWorkloadHeatmap(
     for (const e of semester.exams ?? []) {
       if (e.date >= start && e.date <= end) {
         examCount += 1;
+        if (examKeys.has(`${e.courseCode.toUpperCase()}@${e.date}`)) {
+          // Official exam event already represented by an exam assessment on the same date; count it as an exam without duplicating deliverable rows.
+          continue;
+        }
         items.push({
           kind: "exam",
           courseCode: e.courseCode,

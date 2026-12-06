@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { UniversityIdSchema } from "./domain.js";
+import { IanaTimezoneSchema, UniversityIdSchema } from "./domain.js";
 
 export const AppSettingsSchema = z.object({
   calmMode: z.boolean().default(false),
   theme: z.enum(["dark", "light", "system", "paper"]).default("dark"),
-  timezone: z.string().min(1).default("America/Toronto"),
+  timezone: IanaTimezoneSchema.default("America/Toronto"),
   universityId: UniversityIdSchema.default("carleton"),
   mcpEnabled: z.boolean().default(false),
 });

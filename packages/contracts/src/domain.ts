@@ -1,46 +1,99 @@
 import { z } from "zod";
 
+// ── Validation Helpers ───────────────────────────────────────────────────────
+
+export function isValidIsoDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+export function isValidIanaTimezone(tz: string): boolean {
+  if (!tz || tz.length > 100) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isValidHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+export const HttpUrlSchema = z
+  .string()
+  .max(2000)
+  .refine(isValidHttpUrl, "Expected a valid http:// or https:// URL");
+
+export const IanaTimezoneSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .refine(isValidIanaTimezone, "Expected a valid IANA timezone identifier");
+
 // ── Branded IDs ──────────────────────────────────────────────────────────────
 
-export const CourseIdSchema = z.string().min(1).brand<"CourseId">();
+export const CourseIdSchema = z.string().min(1).max(200).brand<"CourseId">();
 export type CourseId = z.infer<typeof CourseIdSchema>;
 
-export const AssessmentIdSchema = z.string().min(1).brand<"AssessmentId">();
+export const AssessmentIdSchema = z.string().min(1).max(200).brand<"AssessmentId">();
 export type AssessmentId = z.infer<typeof AssessmentIdSchema>;
 
-export const MeetingIdSchema = z.string().min(1).brand<"MeetingId">();
+export const MeetingIdSchema = z.string().min(1).max(200).brand<"MeetingId">();
 export type MeetingId = z.infer<typeof MeetingIdSchema>;
 
-export const TaskIdSchema = z.string().min(1).brand<"TaskId">();
+export const TaskIdSchema = z.string().min(1).max(200).brand<"TaskId">();
 export type TaskId = z.infer<typeof TaskIdSchema>;
 
-export const SourceIdSchema = z.string().min(1).brand<"SourceId">();
+export const SourceIdSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9_.:-]+$/, "Expected valid source identifier")
+  .brand<"SourceId">();
 export type SourceId = z.infer<typeof SourceIdSchema>;
 
-export const ChangeIdSchema = z.string().min(1).brand<"ChangeId">();
+export const ChangeIdSchema = z.string().min(1).max(200).brand<"ChangeId">();
 export type ChangeId = z.infer<typeof ChangeIdSchema>;
 
-export const ReceiptIdSchema = z.string().min(1).brand<"ReceiptId">();
+export const ReceiptIdSchema = z.string().min(1).max(200).brand<"ReceiptId">();
 export type ReceiptId = z.infer<typeof ReceiptIdSchema>;
 
-export const ThreadIdSchema = z.string().min(1).brand<"ThreadId">();
+export const ThreadIdSchema = z.string().min(1).max(200).brand<"ThreadId">();
 export type ThreadId = z.infer<typeof ThreadIdSchema>;
 
-export const MessageIdSchema = z.string().min(1).brand<"MessageId">();
+export const MessageIdSchema = z.string().min(1).max(200).brand<"MessageId">();
 export type MessageId = z.infer<typeof MessageIdSchema>;
 
-export const CategoryIdSchema = z.string().min(1).brand<"CategoryId">();
+export const CategoryIdSchema = z.string().min(1).max(200).brand<"CategoryId">();
 export type CategoryId = z.infer<typeof CategoryIdSchema>;
 
-export const ExamIdSchema = z.string().min(1).brand<"ExamId">();
+export const ExamIdSchema = z.string().min(1).max(200).brand<"ExamId">();
 export type ExamId = z.infer<typeof ExamIdSchema>;
 
 // ── Time & DueAt (never a bare Date) ─────────────────────────────────────────
 
-export const IsoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD");
+export const IsoDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD")
+  .refine(isValidIsoDate, "Expected a valid calendar date");
 export type IsoDate = z.infer<typeof IsoDateSchema>;
 
-export const ClockTimeSchema = z.string().regex(/^\d{2}:\d{2}$/, "Expected HH:MM");
+export const ClockTimeSchema = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Expected HH:MM (00:00-23:59)");
 export type ClockTime = z.infer<typeof ClockTimeSchema>;
 
 export const DueAtSchema = z
@@ -50,7 +103,7 @@ export const DueAtSchema = z
     /** Local calendar date YYYY-MM-DD in `tz`. Always present for a known due date. */
     date: IsoDateSchema.optional(),
     /** IANA timezone identifier, e.g. "America/Toronto". */
-    tz: z.string().min(1).default("America/Toronto"),
+    tz: IanaTimezoneSchema.default("America/Toronto"),
     /** True when only a date is known (no clock time). */
     dateOnly: z.boolean(),
   })
@@ -118,7 +171,7 @@ export const MinimumExamRuleSchema = z.object({
 export type MinimumExamRule = z.infer<typeof MinimumExamRuleSchema>;
 
 export const CourseGradingRulesSchema = z.object({
-  categories: z.array(GradeCategorySchema).default([]),
+  categories: z.array(GradeCategorySchema).max(50).default([]),
   minimumExam: MinimumExamRuleSchema.optional(),
   bonusPoints: z.number().min(0).max(50).optional(),
 });
@@ -324,13 +377,15 @@ export const SourceAuthoritySchema = z.enum(["official", "historical", "communit
 export type SourceAuthority = z.infer<typeof SourceAuthoritySchema>;
 
 /** Quote anchor inspired by t3code AssistantCitation: UTF-16 offsets + surrounding context. */
-export const QuoteAnchorSchema = z.object({
-  text: z.string().min(1).max(4000),
-  start: z.number().int().min(0),
-  end: z.number().int().min(1),
-  prefix: z.string().max(64),
-  suffix: z.string().max(64),
-});
+export const QuoteAnchorSchema = z
+  .object({
+    text: z.string().min(1).max(4000),
+    start: z.number().int().min(0),
+    end: z.number().int().min(1),
+    prefix: z.string().max(64),
+    suffix: z.string().max(64),
+  })
+  .refine((v) => v.end > v.start, { message: "QuoteAnchor end must be greater than start" });
 export type QuoteAnchor = z.infer<typeof QuoteAnchorSchema>;
 
 export const SourceSchema = z.object({
@@ -342,7 +397,7 @@ export const SourceSchema = z.object({
   fullText: z.string().max(60000).optional(),
   anchor: QuoteAnchorSchema.optional(),
   location: z.string().max(300),
-  url: z.string().max(2000).optional(),
+  url: HttpUrlSchema.optional(),
   observedAt: z.string().datetime({ offset: true }),
   authority: SourceAuthoritySchema,
   contentHash: z.string().max(128).optional(),

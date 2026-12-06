@@ -32,12 +32,56 @@ const ENTITY_MAP: Record<string, string> = {
 
 function stripHtml(html: string): string {
   return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ")
     .replace(/<br\s*\/?>/gi, " ")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => ENTITY_MAP[m] ?? " ")
-    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const cp = parseInt(hex, 16);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+        ? String.fromCodePoint(cp)
+        : "";
+    })
+    .replace(/&#(\d+);/g, (_, n: string) => {
+      const cp = parseInt(n, 10);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+        ? String.fromCodePoint(cp)
+        : "";
+    })
+    .replace(/&(?:lt|gt|quot|#39|apos|nbsp|amp);/gi, (m) => ENTITY_MAP[m.toLowerCase()] ?? " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function validateIsoDate(year: string, month: string, day: string): IsoDate | undefined {
+  const y = Number(year);
+  const m = Number(month);
+  const d = Number(day);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return undefined;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return undefined;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return undefined;
+  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/** Rejects non-HTTP(S) schemes, protocol-relative (`//`), backslash-relative (`/\`), and logout targets. */
+function sanitizePortalRelativeOrHttpsUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const decoded = raw.replace(/&amp;/g, "&").trim();
+  if (!decoded) return null;
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) return null;
+  if (/^(?:\/\/|\/\\|\\)/.test(decoded)) return null;
+  if (/p_idm_logout|twbkwbis\.p_logout|wsignout/i.test(decoded)) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(decoded)) {
+    try {
+      const parsed = new URL(decoded);
+      if (parsed.protocol !== "https:") return null;
+      return parsed.href;
+    } catch {
+      return null;
+    }
+  }
+  return decoded;
 }
 
 const MONTHS: Record<string, string> = {
@@ -61,24 +105,24 @@ export function parseBannerDate(raw: string): IsoDate | undefined {
   const dash = s.match(/^([A-Za-z]{3})-(\d{1,2})-(\d{4})$/);
   if (dash) {
     const m = MONTHS[dash[1]!.toLowerCase()];
-    if (m) return `${dash[3]}-${m}-${dash[2]!.padStart(2, "0")}`;
+    if (m) return validateIsoDate(dash[3]!, m, dash[2]!);
   }
   const comma = s.match(/^([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})$/);
   if (comma) {
     const m = MONTHS[comma[1]!.toLowerCase()];
-    if (m) return `${comma[3]}-${m}-${comma[2]!.padStart(2, "0")}`;
+    if (m) return validateIsoDate(comma[3]!, m, comma[2]!);
   }
-  const iso = s.match(/^(\d{4}-\d{2}-\d{2})$/);
-  if (iso) return iso[1];
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return validateIsoDate(iso[1]!, iso[2]!, iso[3]!);
   const dmy = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
   if (dmy) {
     const m = MONTHS[dmy[2]!.toLowerCase()];
-    if (m) return `${dmy[3]}-${m}-${dmy[1]!.padStart(2, "0")}`;
+    if (m) return validateIsoDate(dmy[3]!, m, dmy[1]!);
   }
   const fullMonth = s.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(\d{4})$/);
   if (fullMonth) {
     const m = MONTHS[fullMonth[1]!.toLowerCase()];
-    if (m) return `${fullMonth[3]}-${m}-${fullMonth[2]!.padStart(2, "0")}`;
+    if (m) return validateIsoDate(fullMonth[3]!, m, fullMonth[2]!);
   }
   return undefined;
 }
@@ -90,6 +134,7 @@ export function parseBannerClockTime(raw: string): ClockTime | undefined {
   if (m12) {
     let h = Number(m12[1]);
     const min = Number(m12[2]);
+    if (h < 1 || h > 12 || min < 0 || min > 59) return undefined;
     const isPm = m12[3]!.startsWith("p");
     if (isPm && h < 12) h += 12;
     if (!isPm && h === 12) h = 0;
@@ -97,7 +142,10 @@ export function parseBannerClockTime(raw: string): ClockTime | undefined {
   }
   const m24 = s.match(/^(\d{1,2}):(\d{2})$/);
   if (m24) {
-    return `${m24[1]!.padStart(2, "0")}:${m24[2]}`;
+    const h = Number(m24[1]);
+    const min = Number(m24[2]);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return undefined;
+    return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
   }
   return undefined;
 }
@@ -249,9 +297,9 @@ export function inspectBannerPageStructure(html: string): {
 /** Extracts term `<option value="202630">Fall 2026 ...</option>` lists from Banner term selectors. */
 export function parseBannerTermOptions(html: string): Array<{ code: string; label: string }> {
   const out: Array<{ code: string; label: string }> = [];
-  const selectMatch = html.match(/<select\b[^>]*name\s*=\s*["']term_in["'][^>]*>([\s\S]*?)<\/select>/i);
+  const selectMatch = html.match(/<select\b[^>]*name\s*=\s*["']?term_in["']?[^>]*>([\s\S]*?)<\/select>/i);
   const scope = selectMatch ? selectMatch[1]! : html;
-  const optRe = /<option\b[^>]*value\s*=\s*["'](\d{6})["'][^>]*>([\s\S]*?)<\/option>/gi;
+  const optRe = /<option\b[^>]*value\s*=\s*["']?(\d{6})["']?[^>]*>([\s\S]*?)<\/option>/gi;
   let m: RegExpExecArray | null;
   while ((m = optRe.exec(scope)) !== null) {
     const code = m[1]!;
@@ -266,6 +314,8 @@ export interface ParsedBannerTermForm {
   readonly hiddenFields: Readonly<Record<string, string>>;
 }
 
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /**
  * Extracts the `<form>` containing `<select name="term_in">` from a Banner SSB term-selector page,
  * including its `action` attribute (e.g. `/prod/bwskfshd.P_CrseSchdDetl` or `/prod/bwcklibs.P_StoreTerm`)
@@ -277,10 +327,11 @@ export function parseBannerTermForm(html: string): ParsedBannerTermForm | null {
   while ((m = formRe.exec(html)) !== null) {
     const attrs = m[1]!;
     const body = m[2]!;
-    if (!/<select\b[^>]*name\s*=\s*["']term_in["']/i.test(body)) continue;
+    if (!/<select\b[^>]*name\s*=\s*["']?term_in["']?/i.test(body)) continue;
     const actionMatch = attrs.match(/\baction\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-    const action = (actionMatch?.[1] ?? actionMatch?.[2] ?? actionMatch?.[3])?.trim();
-    const hiddenFields: Record<string, string> = {};
+    const rawAction = (actionMatch?.[1] ?? actionMatch?.[2] ?? actionMatch?.[3])?.trim();
+    const safeAction = sanitizePortalRelativeOrHttpsUrl(rawAction);
+    const hiddenFields: Record<string, string> = Object.create(null) as Record<string, string>;
     const inputRe = /<input\b([^>]*)>/gi;
     let inp: RegExpExecArray | null;
     while ((inp = inputRe.exec(body)) !== null) {
@@ -289,12 +340,12 @@ export function parseBannerTermForm(html: string): ParsedBannerTermForm | null {
       const nameM = ia.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
       const valM = ia.match(/\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
       const name = (nameM?.[1] ?? nameM?.[2] ?? nameM?.[3])?.trim();
-      if (name && name !== "term_in") {
+      if (name && name !== "term_in" && !PROTOTYPE_KEYS.has(name)) {
         hiddenFields[name] = (valM?.[1] ?? valM?.[2] ?? valM?.[3] ?? "").replace(/&amp;/g, "&");
       }
     }
     return {
-      ...(action ? { action: action.replace(/&amp;/g, "&") } : {}),
+      ...(safeAction ? { action: safeAction } : {}),
       hiddenFields,
     };
   }
@@ -304,10 +355,18 @@ export function parseBannerTermForm(html: string): ParsedBannerTermForm | null {
 /** Extracts a non-logout `<meta http-equiv="refresh" content="0;url=...">` redirect path from Banner HTML. */
 export function parseBannerMetaRefresh(html: string): string | null {
   if (isBannerSessionExpired(html)) return null;
-  const m = html.match(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"';\s]+)/i);
-  const url = m?.[1]?.trim();
-  if (!url || /p_idm_logout|wsignout/i.test(url)) return null;
-  return url.replace(/&amp;/g, "&");
+  const metaRe = /<meta\b([^>]{0,2000})>/gi;
+  let tag: RegExpExecArray | null;
+  while ((tag = metaRe.exec(html)) !== null) {
+    const attrs = tag[1]!;
+    if (!/\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh\b)/i.test(attrs)) continue;
+    const contentMatch = attrs.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const content = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? "";
+    const urlMatch = content.match(/\burl\s*=\s*([^"';\s]+)/i);
+    const safe = sanitizePortalRelativeOrHttpsUrl(urlMatch?.[1]);
+    if (safe) return safe;
+  }
+  return null;
 }
 
 /**
@@ -494,8 +553,11 @@ export function parseBannerDetailSchedule(
         const meetingInstr = rowInstr || instructor;
 
         for (const day of days) {
+          const baseId = `mtg_${crn || courseCode.replace(/\s+/g, "")}_${day}_${startTime.replace(":", "")}`;
+          const dupCount = meetings.filter((x) => x.id === baseId || x.id.startsWith(`${baseId}_`)).length;
+          const id = (dupCount === 0 ? baseId : `${baseId}_${dupCount + 1}`) as MeetingId;
           meetings.push({
-            id: `mtg_${crn || courseCode.replace(/\s+/g, "")}_${day}_${startTime.replace(":", "")}` as MeetingId,
+            id,
             courseId,
             courseCode,
             ...(section ? { section } : {}),
@@ -606,8 +668,11 @@ export function parseCarletonExamSchedule(
       const alternate = /^yes$/i.test(get(iAlt));
       const courseId = opts?.courseIdLookup?.(courseCode);
 
+      const baseExamId = `exam_${termCode ?? "cur"}_${crn ?? courseCode.replace(/\s+/g, "")}_${date}`;
+      const examDup = exams.filter((x) => x.id === baseExamId || x.id.startsWith(`${baseExamId}_`)).length;
+      const examId = (examDup === 0 ? baseExamId : `${baseExamId}_${examDup + 1}`) as ExamId;
       exams.push({
-        id: `exam_${termCode ?? "cur"}_${crn ?? courseCode.replace(/\s+/g, "")}_${date}` as ExamId,
+        id: examId,
         ...(courseId ? { courseId } : {}),
         courseCode,
         ...(section ? { section } : {}),
@@ -802,8 +867,13 @@ export function parseBannerHolds(html: string): StudentHold[] {
 
 /** Finds the most recent completed audit link on uAchieve `/selfservice/audit/list.html`. */
 export function parseUAchieveLatestAuditLink(html: string): string | null {
-  const m = html.match(/href\s*=\s*["']([^"']*read\.html[^"']*)["']/i);
-  return m ? m[1]!.replace(/&amp;/g, "&") : null;
+  const re = /href\s*=\s*["']([^"']*read\.html[^"']*)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    const safe = sanitizePortalRelativeOrHttpsUrl(m[1]);
+    if (safe) return safe;
+  }
+  return null;
 }
 
 /** Parses CollegeSource uAchieve HTML audit (`read.html`) into structured degree requirements. */

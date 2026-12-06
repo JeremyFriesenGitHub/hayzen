@@ -1,15 +1,15 @@
 import { z } from "zod";
-import { AssessmentIdSchema, CourseIdSchema, ExamIdSchema } from "./domain.js";
+import { AssessmentIdSchema, CourseIdSchema, ExamIdSchema, HttpUrlSchema } from "./domain.js";
 
 // ── Branded IDs ──────────────────────────────────────────────────────────────
 
-export const MaterialIdSchema = z.string().min(1).brand<"MaterialId">();
+export const MaterialIdSchema = z.string().min(1).max(200).brand<"MaterialId">();
 export type MaterialId = z.infer<typeof MaterialIdSchema>;
 
-export const AnnotationIdSchema = z.string().min(1).brand<"AnnotationId">();
+export const AnnotationIdSchema = z.string().min(1).max(200).brand<"AnnotationId">();
 export type AnnotationId = z.infer<typeof AnnotationIdSchema>;
 
-export const FlashcardIdSchema = z.string().min(1).brand<"FlashcardId">();
+export const FlashcardIdSchema = z.string().min(1).max(200).brand<"FlashcardId">();
 export type FlashcardId = z.infer<typeof FlashcardIdSchema>;
 
 // ── Course Materials ─────────────────────────────────────────────────────────
@@ -44,10 +44,10 @@ export const CourseMaterialSchema = z.object({
   byteSize: z.number().int().min(0).default(0),
   pageCount: z.number().int().min(0).default(0),
   downloadState: MaterialDownloadStateSchema,
-  remoteOrgUnitId: z.string().optional(),
-  remoteTopicId: z.string().optional(),
-  remoteUrl: z.string().optional(),
-  error: z.string().optional(),
+  remoteOrgUnitId: z.string().max(64).optional(),
+  remoteTopicId: z.string().max(64).optional(),
+  remoteUrl: HttpUrlSchema.optional(),
+  error: z.string().max(1000).optional(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
 });
@@ -95,12 +95,15 @@ export const NormalizedRectSchema = z.object({
 });
 export type NormalizedRect = z.infer<typeof NormalizedRectSchema>;
 
+const SAFE_INK_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|[a-zA-Z]{3,20})$/;
+
 /** Normalized stroke polyline in [0..1] page coordinates for cross-platform ink rendering. */
 export const InkStrokeSchema = z.object({
-  color: z.string().min(1).max(32),
+  color: z.string().min(1).max(32).regex(SAFE_INK_COLOR_RE, "Expected safe CSS color"),
   width: z.number().positive().max(0.05),
   /** Flattened or paired [x, y, pressure?] points in [0..1] page coordinates. */
-  points: z.array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])).min(1),
+  points: z.array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])).min(1).max(5000),
 });
 export type InkStroke = z.infer<typeof InkStrokeSchema>;
 
@@ -108,7 +111,7 @@ export const MaterialAnnotationSchema = z.object({
   id: AnnotationIdSchema,
   materialId: MaterialIdSchema,
   courseId: CourseIdSchema.optional(),
-  pageNumber: z.number().int().min(1),
+  pageNumber: z.number().int().min(1).max(100_000),
   kind: AnnotationKindSchema,
   layer: AnnotationLayerSchema.default("student"),
   color: AnnotationColorSchema.default("yellow"),
@@ -116,8 +119,8 @@ export const MaterialAnnotationSchema = z.object({
   quote: z.string().max(4000).optional(),
   comment: z.string().max(8000).optional(),
   ocrText: z.string().max(4000).optional(),
-  rects: z.array(NormalizedRectSchema).default([]),
-  strokes: z.array(InkStrokeSchema).default([]),
+  rects: z.array(NormalizedRectSchema).max(200).default([]),
+  strokes: z.array(InkStrokeSchema).max(500).default([]),
   audioOffsetMs: z.number().int().min(0).optional(),
   linkedAssessmentId: AssessmentIdSchema.optional(),
   createdAt: z.string().datetime({ offset: true }),
@@ -153,7 +156,7 @@ export const FlashcardSchema = z.object({
   annotationId: AnnotationIdSchema.optional(),
   front: z.string().min(1).max(2000),
   back: z.string().min(1).max(4000),
-  tags: z.array(z.string().max(60)).default([]),
+  tags: z.array(z.string().max(60)).max(30).default([]),
   state: FlashcardStateSchema.default("new"),
   dueAt: z.string().datetime({ offset: true }),
   stability: z.number().min(0).default(0),

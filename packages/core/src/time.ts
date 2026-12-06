@@ -11,10 +11,33 @@ export interface LocalDateTimeParts {
   readonly minutesOfDay: number;
 }
 
+function safeTimezone(tz: string | undefined): string {
+  const candidate = tz || DEFAULT_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: candidate });
+    return candidate;
+  } catch {
+    return DEFAULT_TIMEZONE;
+  }
+}
+
+function isValidCalendarDate(date: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 /** Extract YYYY-MM-DD, HH:MM, weekday and minutes-of-day in a specific IANA timezone (DST-safe). */
 export function getLocalParts(instant: Date, tz = DEFAULT_TIMEZONE): LocalDateTimeParts {
+  const safeTz = safeTimezone(tz);
+  const safeDate = Number.isFinite(instant.getTime()) ? instant : new Date();
   const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
+    timeZone: safeTz,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -23,7 +46,7 @@ export function getLocalParts(instant: Date, tz = DEFAULT_TIMEZONE): LocalDateTi
     weekday: "short",
     hourCycle: "h23",
   });
-  const parts = formatter.formatToParts(instant);
+  const parts = formatter.formatToParts(safeDate);
   const pick = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((p) => p.type === type)?.value ?? "";
   const year = pick("year");
@@ -44,22 +67,48 @@ export function getLocalParts(instant: Date, tz = DEFAULT_TIMEZONE): LocalDateTi
   };
 }
 
+/** Resolve a local wall-clock date/time in an IANA timezone to UTC epoch ms (DST-aware). */
+export function localDateTimeToUtcMs(
+  date: IsoDate,
+  hour: number,
+  minute: number,
+  second = 0,
+  tz = DEFAULT_TIMEZONE,
+): number {
+  const safeTz = safeTimezone(tz);
+  const [y, m, d] = date.split("-").map(Number);
+  const targetUtc = Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1, hour, minute, second);
+  let guess = targetUtc;
+  for (let pass = 0; pass < 2; pass++) {
+    const local = getLocalParts(new Date(guess), safeTz);
+    const [ly, lm, ld] = local.date.split("-").map(Number);
+    const [lh, lmin] = local.time.split(":").map(Number);
+    const renderedUtc = Date.UTC(ly ?? 1970, (lm ?? 1) - 1, ld ?? 1, lh ?? 0, lmin ?? 0, second);
+    const diff = renderedUtc - targetUtc;
+    if (diff === 0) break;
+    guess -= diff;
+  }
+  return guess;
+}
+
 /** Parse a Brightspace ISO timestamp or YYYY-MM-DD string into a normalized DueAt. */
 export function parseDueAt(raw: unknown, tz = DEFAULT_TIMEZONE): DueAt | undefined {
   if (typeof raw !== "string" || !raw.trim()) return undefined;
   const trimmed = raw.trim();
+  const safeTz = safeTimezone(tz);
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return { date: trimmed, tz, dateOnly: true };
+    if (!isValidCalendarDate(trimmed)) return undefined;
+    return { date: trimmed, tz: safeTz, dateOnly: true };
   }
   if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/.test(trimmed)) return undefined;
   const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return undefined;
   const instant = new Date(ms);
-  const local = getLocalParts(instant, tz);
+  const local = getLocalParts(instant, safeTz);
   return {
     instant: instant.toISOString(),
     date: local.date,
-    tz,
+    tz: safeTz,
     dateOnly: false,
   };
 }
@@ -67,7 +116,10 @@ export function parseDueAt(raw: unknown, tz = DEFAULT_TIMEZONE): DueAt | undefin
 /** Resolve the calendar date YYYY-MM-DD for a DueAt in its timezone. */
 export function dueCalendarDate(due: DueAt): IsoDate {
   if (due.date) return due.date;
-  if (due.instant) return getLocalParts(new Date(due.instant), due.tz).date;
+  if (due.instant) {
+    const ms = Date.parse(due.instant);
+    if (Number.isFinite(ms)) return getLocalParts(new Date(ms), due.tz).date;
+  }
   return "9999-12-31";
 }
 
@@ -96,7 +148,7 @@ export function addCalendarDays(date: IsoDate, days: number): IsoDate {
   return `${yy}-${mm}-${dd}`;
 }
 
-/** Sort key in epoch ms (date-only items sort at 23:59 local end-of-day). */
+/** Sort key in epoch ms (date-only items sort at 23:59:59 local end-of-day in `due.tz`). */
 export function dueSortKeyMs(due: DueAt | undefined): number {
   if (!due) return Number.MAX_SAFE_INTEGER;
   if (!due.dateOnly && due.instant) {
@@ -104,14 +156,14 @@ export function dueSortKeyMs(due: DueAt | undefined): number {
     if (Number.isFinite(ms)) return ms;
   }
   const date = dueCalendarDate(due);
-  const [y, m, d] = date.split("-").map(Number);
-  return Date.UTC(y ?? 9999, (m ?? 12) - 1, d ?? 31, 23, 59, 59);
+  if (date === "9999-12-31") return Number.MAX_SAFE_INTEGER;
+  return localDateTimeToUtcMs(date, 23, 59, 59, due.tz);
 }
 
 /** Human-readable due label (e.g., "Today · 11:59 PM", "Fri Oct 17 · 11:59 PM", "Oct 17"). */
 export function formatDueLabel(due: DueAt | undefined, now: Date, tz = DEFAULT_TIMEZONE): string {
   if (!due) return "No due date";
-  const effectiveTz = due.tz || tz;
+  const effectiveTz = safeTimezone(due.tz || tz);
   const nowLocal = getLocalParts(now, effectiveTz);
   const targetDate = dueCalendarDate(due);
   const deltaDays = diffCalendarDays(nowLocal.date, targetDate);
@@ -135,12 +187,14 @@ export function formatDueLabel(due: DueAt | undefined, now: Date, tz = DEFAULT_T
   }
 
   if (due.dateOnly || !due.instant) return dayPart;
+  const instantMs = Date.parse(due.instant);
+  if (!Number.isFinite(instantMs)) return dayPart;
   const timeStr = new Intl.DateTimeFormat("en-CA", {
     timeZone: effectiveTz,
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
-  }).format(new Date(due.instant));
+  }).format(new Date(instantMs));
   return `${dayPart} · ${timeStr}`;
 }
 

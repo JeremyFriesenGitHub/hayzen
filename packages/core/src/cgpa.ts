@@ -40,6 +40,7 @@ export function computeCgpaSummary(
     byTerm.set(c.termCode, entry);
   }
 
+  const hasTranscriptGpaHours = transcript.some((c) => c.gpaHours > 0);
   let totalEarned = 0;
   let totalAttempted = 0;
   let totalGpaHours = 0;
@@ -56,7 +57,9 @@ export function computeCgpaSummary(
       if (c.gpaHours > 0) {
         gpaHours += c.gpaHours;
         qp += c.qualityPoints;
-      } else {
+      } else if (!hasTranscriptGpaHours) {
+        // Fallback only when the transcript source omits GPA hours entirely;
+        // when GPA hours are present, gpaHours === 0 denotes repeated/excluded courses.
         const pts = uni.gradePoints[c.finalGrade.trim().toUpperCase()];
         if (pts !== undefined && c.attemptedCredits > 0) {
           gpaHours += c.attemptedCredits;

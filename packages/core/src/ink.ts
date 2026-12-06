@@ -3,6 +3,7 @@ import type { InkStroke, NormalizedRect } from "@hayzen/contracts";
 export type InkPoint = readonly [number, number];
 
 function clamp01(n: number): number {
+  if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(1, n));
 }
 
@@ -28,36 +29,45 @@ export function simplifyInkPoints(
   points: ReadonlyArray<InkPoint>,
   epsilon = 0.0012,
 ): Array<[number, number]> {
-  if (points.length <= 2) {
-    return points.map(([x, y]) => [round4(clamp01(x)), round4(clamp01(y))]);
+  const finitePoints = points.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+  if (finitePoints.length <= 2) {
+    return finitePoints.map(([x, y]) => [round4(clamp01(x)), round4(clamp01(y))]);
   }
 
-  const rdp = (start: number, end: number, out: number[]): void => {
+  // Iterative Ramer-Douglas-Peucker to avoid call-stack overflow on long monotonic strokes.
+  const keepFlags = new Uint8Array(finitePoints.length);
+  keepFlags[0] = 1;
+  keepFlags[finitePoints.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, finitePoints.length - 1]];
+
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
     let maxDist = -1;
     let index = -1;
-    const a = points[start]!;
-    const b = points[end]!;
+    const a = finitePoints[start]!;
+    const b = finitePoints[end]!;
     for (let i = start + 1; i < end; i++) {
-      const d = perpendicularDistance(points[i]!, a, b);
+      const d = perpendicularDistance(finitePoints[i]!, a, b);
       if (d > maxDist) {
         maxDist = d;
         index = i;
       }
     }
     if (maxDist > epsilon && index !== -1) {
-      rdp(start, index, out);
-      out.push(index);
-      rdp(index, end, out);
+      keepFlags[index] = 1;
+      if (index - start > 1) stack.push([start, index]);
+      if (end - index > 1) stack.push([index, end]);
     }
-  };
+  }
 
-  const keep = [0];
-  rdp(0, points.length - 1, keep);
-  keep.push(points.length - 1);
-  return keep.map((idx) => {
-    const [x, y] = points[idx]!;
-    return [round4(clamp01(x)), round4(clamp01(y))];
-  });
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < finitePoints.length; i++) {
+    if (keepFlags[i]) {
+      const [x, y] = finitePoints[i]!;
+      out.push([round4(clamp01(x)), round4(clamp01(y))]);
+    }
+  }
+  return out;
 }
 
 /** Converts normalized [0..1] stroke points into a smooth quadratic-midpoint SVG path in viewBox (0..1000). */
@@ -94,13 +104,14 @@ export function inkStrokesBounds(
   strokes: ReadonlyArray<Pick<InkStroke, "points">>,
   padding = 0.008,
 ): NormalizedRect | null {
-  let minX = 1;
-  let minY = 1;
-  let maxX = 0;
-  let maxY = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
   let count = 0;
   for (const s of strokes) {
     for (const [x, y] of s.points) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
       count += 1;
       if (x < minX) minX = x;
       if (y < minY) minY = y;
@@ -109,15 +120,20 @@ export function inkStrokesBounds(
     }
   }
   if (count === 0) return null;
-  const x = clamp01(minX - padding);
-  const y = clamp01(minY - padding);
-  const right = clamp01(maxX + padding);
-  const bottom = clamp01(maxY + padding);
+  const pad = Number.isFinite(padding) && padding >= 0 ? padding : 0;
+  const rawX = clamp01(minX - pad);
+  const rawY = clamp01(minY - pad);
+  const right = clamp01(maxX + pad);
+  const bottom = clamp01(maxY + pad);
+  const w = Math.min(1, Math.max(0.005, right - rawX));
+  const h = Math.min(1, Math.max(0.005, bottom - rawY));
+  const x = Math.min(rawX, 1 - w);
+  const y = Math.min(rawY, 1 - h);
   return {
     x: round4(x),
     y: round4(y),
-    w: round4(Math.max(0.005, right - x)),
-    h: round4(Math.max(0.005, bottom - y)),
+    w: round4(w),
+    h: round4(h),
   };
 }
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MessageIdSchema, SourceIdSchema, ThreadIdSchema } from "./domain.js";
+import { isValidHttpUrl, MessageIdSchema, SourceIdSchema, ThreadIdSchema } from "./domain.js";
 import { ChatContextItemSchema } from "./materials.js";
 
 export const AiProviderIdSchema = z.enum([
@@ -43,9 +43,13 @@ export const SaveProviderInputSchema = z.object({
   enabled: z.boolean().optional(),
   isDefault: z.boolean().optional(),
   /** Write-only secret; omitted leaves existing stored key intact. */
-  apiKey: z.string().optional(),
+  apiKey: z.string().max(512).optional(),
   model: z.string().min(1).max(160).optional(),
-  baseUrl: z.string().max(500).optional(),
+  baseUrl: z
+    .string()
+    .max(500)
+    .refine((v) => v.trim() === "" || isValidHttpUrl(v.trim()), "baseUrl must be an http:// or https:// URL")
+    .optional(),
 });
 export type SaveProviderInput = z.infer<typeof SaveProviderInputSchema>;
 

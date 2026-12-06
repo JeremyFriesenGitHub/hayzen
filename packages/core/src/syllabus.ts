@@ -173,45 +173,69 @@ export function parseSyllabusDropRules(text: string): ParsedDropRule[] {
     "i",
   );
 
-  for (const clause of clauses) {
-    const kindInfo = inferCategoryKind(clause);
-    if (!kindInfo) continue;
-    const kindSpec = KIND_SPECS.find((s) => s.kind === kindInfo.kind)!;
-    const weight = extractClauseWeight(clause);
-    const clauseCount = extractClauseItemCount(clause, kindSpec);
+  const inferClosestCategoryKind = (
+    clause: string,
+    anchorIndex: number,
+  ): { readonly kind: AssessmentKind; readonly categoryName: string } | null => {
+    let best: { kind: AssessmentKind; categoryName: string; dist: number } | null = null;
+    for (const spec of KIND_SPECS) {
+      const re = new RegExp(spec.pattern.source, "gi");
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(clause)) !== null) {
+        const dist = Math.abs(m.index - anchorIndex);
+        if (!best || dist < best.dist) {
+          best = { kind: spec.kind, categoryName: spec.categoryName, dist };
+        }
+      }
+    }
+    return best ? { kind: best.kind, categoryName: best.categoryName } : inferCategoryKind(clause);
+  };
 
+  for (const clause of clauses) {
     // 1. "best N of M" / "top N out of M"
     const bestOf = clause.match(bestOfRe);
     if (bestOf) {
-      const keep = parseSmallInt(bestOf[1]);
-      const total = parseSmallInt(bestOf[2]);
-      if (keep !== null && total !== null && total > keep) {
-        consider({
-          kind: kindInfo.kind,
-          categoryName: kindInfo.categoryName,
-          dropLowest: total - keep,
-          expectedItems: total,
-          ...(weight !== undefined ? { weight } : {}),
-          matchedText: clause.slice(0, 220),
-        });
-        continue;
+      const kindInfo = inferClosestCategoryKind(clause, bestOf.index ?? 0);
+      if (kindInfo) {
+        const weight = extractClauseWeight(clause);
+        const keep = parseSmallInt(bestOf[1]);
+        const total = parseSmallInt(bestOf[2]);
+        if (keep !== null && total !== null && total > keep) {
+          consider({
+            kind: kindInfo.kind,
+            categoryName: kindInfo.categoryName,
+            dropLowest: total - keep,
+            expectedItems: total,
+            ...(weight !== undefined ? { weight } : {}),
+            matchedText: clause.slice(0, 220),
+          });
+          continue;
+        }
       }
     }
 
     // 2. "5 Labs (20%, best 4 count)"
     const bestCount = clause.match(bestCountRe);
-    if (bestCount && clauseCount !== undefined) {
-      const keep = parseSmallInt(bestCount[1]);
-      if (keep !== null && clauseCount > keep) {
-        consider({
-          kind: kindInfo.kind,
-          categoryName: kindInfo.categoryName,
-          dropLowest: clauseCount - keep,
-          expectedItems: clauseCount,
-          ...(weight !== undefined ? { weight } : {}),
-          matchedText: clause.slice(0, 220),
-        });
-        continue;
+    if (bestCount) {
+      const kindInfo = inferClosestCategoryKind(clause, bestCount.index ?? 0);
+      if (kindInfo) {
+        const kindSpec = KIND_SPECS.find((s) => s.kind === kindInfo.kind)!;
+        const weight = extractClauseWeight(clause);
+        const clauseCount = extractClauseItemCount(clause, kindSpec);
+        if (clauseCount !== undefined) {
+          const keep = parseSmallInt(bestCount[1]);
+          if (keep !== null && clauseCount > keep) {
+            consider({
+              kind: kindInfo.kind,
+              categoryName: kindInfo.categoryName,
+              dropLowest: clauseCount - keep,
+              expectedItems: clauseCount,
+              ...(weight !== undefined ? { weight } : {}),
+              matchedText: clause.slice(0, 220),
+            });
+            continue;
+          }
+        }
       }
     }
 
@@ -221,16 +245,22 @@ export function parseSyllabusDropRules(text: string): ParsedDropRule[] {
     const mSimple = clause.match(dropLowestSimpleRe);
     const match = mDropVerb ?? mLowestDropped ?? mSimple;
     if (match) {
-      const n = parseSmallInt(match[1]) ?? parseSmallInt(match[2]) ?? 1;
-      if (n >= 1 && (clauseCount === undefined || clauseCount > n)) {
-        consider({
-          kind: kindInfo.kind,
-          categoryName: kindInfo.categoryName,
-          dropLowest: n,
-          ...(clauseCount !== undefined ? { expectedItems: clauseCount } : {}),
-          ...(weight !== undefined ? { weight } : {}),
-          matchedText: clause.slice(0, 220),
-        });
+      const kindInfo = inferClosestCategoryKind(clause, match.index ?? 0);
+      if (kindInfo) {
+        const kindSpec = KIND_SPECS.find((s) => s.kind === kindInfo.kind)!;
+        const weight = extractClauseWeight(clause);
+        const clauseCount = extractClauseItemCount(clause, kindSpec);
+        const n = parseSmallInt(match[1]) ?? parseSmallInt(match[2]) ?? 1;
+        if (n >= 1 && (clauseCount === undefined || clauseCount > n)) {
+          consider({
+            kind: kindInfo.kind,
+            categoryName: kindInfo.categoryName,
+            dropLowest: n,
+            ...(clauseCount !== undefined ? { expectedItems: clauseCount } : {}),
+            ...(weight !== undefined ? { weight } : {}),
+            matchedText: clause.slice(0, 220),
+          });
+        }
       }
     }
   }
@@ -264,7 +294,10 @@ export function applyDropRulesToCourse(
       const existing = nextCategories[existingIdx]!;
       if (existing.dropLowest === 0 && rule.dropLowest > 0) {
         const catItems = nextAssessments.filter((a) => a.categoryId === existing.id);
-        if (catItems.length === 0 || catItems.length > rule.dropLowest) {
+        const hasWeightedItems =
+          existing.itemWeighting === "weighted" && catItems.some((a) => a.categoryWeight !== undefined);
+        // Never silently overwrite unequal-weighted categories that have per-item shares.
+        if (!hasWeightedItems && (catItems.length === 0 || catItems.length > rule.dropLowest)) {
           nextCategories[existingIdx] = {
             ...existing,
             dropLowest: rule.dropLowest,

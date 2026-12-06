@@ -66,16 +66,14 @@ export interface TodaySnapshot {
 
 /** True if `due` is strictly in the past relative to `now` in the assessment's timezone. */
 export function isDueAtInPast(due: DueAt, now: Date, tz = DEFAULT_TIMEZONE): boolean {
+  if (!due.dateOnly && due.instant) {
+    const ms = Date.parse(due.instant);
+    if (Number.isFinite(ms)) return ms < now.getTime();
+  }
   const localNow = getLocalParts(now, due.tz || tz);
   const targetDate = dueCalendarDate(due);
   const days = diffCalendarDays(localNow.date, targetDate);
-  if (days < 0) return true;
-  if (days > 0) return false;
-  if (!due.dateOnly && due.instant) {
-    const ms = Date.parse(due.instant);
-    return Number.isFinite(ms) && ms < now.getTime();
-  }
-  return false;
+  return days < 0;
 }
 
 /**
@@ -184,7 +182,12 @@ export function selectToday(
   const coursesById = new Map(semester.courses.map((c) => [c.id, c]));
 
   const todayMeetings: TodayMeeting[] = semester.meetings
-    .filter((m) => m.day === local.weekday)
+    .filter(
+      (m) =>
+        m.day === local.weekday &&
+        (!m.startDate || local.date >= m.startDate) &&
+        (!m.endDate || local.date <= m.endDate),
+    )
     .sort((a, b) => clockToMinutes(a.startTime) - clockToMinutes(b.startTime))
     .map((meeting) => {
       const start = clockToMinutes(meeting.startTime);
@@ -224,7 +227,12 @@ export function selectToday(
 
   const missedAssessments = unfinishedAssessments
     .filter((item) => item.missed)
-    .sort((a, b) => dueSortKeyMs(b.assessment.due) - dueSortKeyMs(a.assessment.due));
+    .sort((a, b) => {
+      const aHasDue = Boolean(a.assessment.due);
+      const bHasDue = Boolean(b.assessment.due);
+      if (aHasDue !== bHasDue) return aHasDue ? -1 : 1;
+      return dueSortKeyMs(b.assessment.due) - dueSortKeyMs(a.assessment.due);
+    });
 
   const activeAssessments = unfinishedAssessments.filter((item) => !item.missed);
 

@@ -280,10 +280,13 @@ export function evaluateCourseGrades(
     }
   }
 
-  const exam = rules.minimumExam
+  const rawExam = rules.minimumExam
     ? assessments.find((a) => a.id === rules.minimumExam?.assessmentId)
     : undefined;
-  if (rules.minimumExam && !exam) {
+  const examExcused = rawExam?.state === "excused";
+  const exam = examExcused ? undefined : rawExam;
+  const activeMinimumExam = rules.minimumExam && !examExcused ? rules.minimumExam : undefined;
+  if (rules.minimumExam && !rawExam) {
     complete = false;
     notes.push("The minimum-exam rule refers to a missing assessment.");
   }
@@ -299,7 +302,7 @@ export function evaluateCourseGrades(
     return openScore;
   };
 
-  const evaluate = (openScore: number): number => {
+  const evaluateRawPoints = (openScore: number): number => {
     let points = 0;
     if (categoryMode) {
       for (const c of categories) {
@@ -329,8 +332,11 @@ export function evaluateCourseGrades(
         0,
       );
     }
-    return Math.min(100, points + (rules.bonusPoints ?? 0));
+    return points;
   };
+
+  const evaluate = (openScore: number): number =>
+    Math.min(100, evaluateRawPoints(openScore) + (rules.bonusPoints ?? 0));
 
   let gradedWeight = 0;
   let earned = 0;
@@ -375,19 +381,23 @@ export function evaluateCourseGrades(
   }
 
   const droppedSet = new Set<string>(droppedAssessmentIds);
-  const open = activeAssessments.filter((a) => isOpenAssessment(a, scenario));
+  const open = activeAssessments.filter((a) => {
+    if (!isOpenAssessment(a, scenario)) return false;
+    if (categoryMode) return true;
+    return (a.weight ?? 0) > 0;
+  });
   const minimumPossible = complete ? evaluate(0) : null;
   const maximumPossible = complete ? evaluate(100) : null;
   const examValue = exam
     ? (exam.score ?? scenario[exam.id] ?? (exam.state === "missed" ? 0 : null))
     : null;
   const examBlocked = Boolean(
-    rules.minimumExam && examValue !== null && examValue < rules.minimumExam.score,
+    activeMinimumExam && examValue !== null && examValue < activeMinimumExam.score,
   );
 
   const meets = (openScore: number) =>
     evaluate(openScore) >= target - 1e-9 &&
-    (!rules.minimumExam || (Boolean(exam) && valueOf(exam!, openScore) >= rules.minimumExam.score));
+    (!activeMinimumExam || (Boolean(exam) && valueOf(exam!, openScore) >= activeMinimumExam.score));
 
   let requiredOnOpen: number | null = null;
   if (complete && open.length > 0) {
@@ -407,13 +417,13 @@ export function evaluateCourseGrades(
     }
   }
 
-  if (examBlocked && rules.minimumExam && exam) {
+  if (examBlocked && activeMinimumExam && exam) {
     notes.push(
-      `The ${rules.minimumExam.score}% minimum on ${exam.title} is not met. Weighted totals alone do not satisfy the course rule.`,
+      `The ${activeMinimumExam.score}% minimum on ${exam.title} is not met. Weighted totals alone do not satisfy the course rule.`,
     );
-  } else if (rules.minimumExam) {
+  } else if (activeMinimumExam) {
     notes.push(
-      `At least ${rules.minimumExam.score}% on ${exam?.title ?? "the specified exam"} is required independently of the weighted total.`,
+      `At least ${activeMinimumExam.score}% on ${exam?.title ?? "the specified exam"} is required independently of the weighted total.`,
     );
   }
   if (rules.bonusPoints) {
@@ -446,10 +456,12 @@ export function evaluateCourseGrades(
       ).length
     : activeAssessments.filter((a) => a.score !== null && a.weight === null).length;
 
-  const baseRequired =
+  const baseEval =
     Object.keys(scenario).length === 0
-      ? requiredOnOpen
-      : evaluateCourseGrades(course, assessments, target, {}).simulation.requiredOnOpen;
+      ? null
+      : evaluateCourseGrades(course, assessments, target, {});
+  const baseRequired = baseEval ? baseEval.simulation.requiredOnOpen : requiredOnOpen;
+  const baseMaximumPossible = baseEval ? baseEval.summary.maximumPossible : maximumPossible;
 
   const summary: GradeSummary = {
     totalWeight,
@@ -459,18 +471,19 @@ export function evaluateCourseGrades(
     complete,
     remainingWeight: Math.max(0, 100 - gradedWeight),
     requiredForTarget: baseRequired,
-    maximumPossible: complete ? evaluate(100) : null,
+    maximumPossible: baseMaximumPossible,
     unweightedGradedCount,
   };
+
+  const uncappedOpenWeight = categoryMode
+    ? Math.max(0, evaluateRawPoints(100) - evaluateRawPoints(0))
+    : flatSimulate(assessments, target, scenario).openWeight;
 
   const simulation: GradeSimulation = {
     complete,
     target,
     earnedMinimum: minimumPossible ?? earned,
-    openWeight:
-      categoryMode && minimumPossible !== null && maximumPossible !== null
-        ? maximumPossible - minimumPossible
-        : flatSimulate(assessments, target, scenario).openWeight,
+    openWeight: uncappedOpenWeight,
     requiredOnOpen,
     projectedFinal: complete && open.length === 0 ? evaluate(0) : null,
     maximumPossible,
