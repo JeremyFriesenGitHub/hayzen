@@ -247,7 +247,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
     }
   };
 
-  // Allow microphone dictation strictly for our own renderer origin; deny everything else.
+  // Allow microphone dictation and reminder notifications strictly for our own renderer origin;
+  // deny everything else.
   win.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
     const reqUrl = details.requestingUrl || "";
     if (!isTrustedRendererUrl(reqUrl)) {
@@ -260,7 +261,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
       callback(audioOnly);
       return;
     }
-    callback(false);
+    // Opt-in reminders (Settings → Reminders) use web Notifications.
+    callback(permission === "notifications");
   });
 
   // Never allow untrusted navigation or popups inside the app renderer

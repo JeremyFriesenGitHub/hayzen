@@ -42,6 +42,7 @@ Hayzen is a local-first Electron desktop application running as the student's OS
 ## Where enforcement lives
 
 - **App protocol, CSP, window sandbox, external URL allowlist, & explicit LAN pairing opt-in (`HAYZEN_ALLOW_LAN=1` / `lan-pairing.enabled`):** [`apps/desktop/src/main.ts`](apps/desktop/src/main.ts)
+- **Main-window permissions:** only the trusted `app://hayzen` renderer may get audio-only microphone (dictation) and notifications (opt-in Settings → Reminders, computed locally from the semester). Every other permission and every other origin is denied in [`apps/desktop/src/main.ts`](apps/desktop/src/main.ts).
 - **Auto-update policy (feed, no auto-download, no downgrade, error redaction) & release pipeline:** [`apps/desktop/src/updates/`](apps/desktop/src/updates/) & [`.github/workflows/release.yml`](.github/workflows/release.yml)
 - **OS secret encryption:** [`apps/desktop/src/safe-storage.ts`](apps/desktop/src/safe-storage.ts)
 - **Isolated university browser partition, permission deny-list, & zero-window `hasSessionCookies` check:** [`apps/desktop/src/browser-session.ts`](apps/desktop/src/browser-session.ts)

@@ -75,7 +75,15 @@ Open **Settings → AI providers** and pick whichever option you prefer—you ca
 
 Every grade and CGPA number is calculated deterministically by code, every citation `[S:...]` links straight to the archived source, and every proposed edit lands in your **Inbox** for one-click Approve, Dismiss, or Undo.
 
-## 6. Privacy, Export & Wipe
+## 6. Make It Yours
+
+- **Themes.** Settings → Appearance has seven palettes (Hayzen, Paper, Grove, Ocean, Ember, Iris, Rosé), each in light and dark. Pick Light, Dark or System, then More contrast, a text size, and a 12- or 24-hour clock. The command palette (Ctrl/⌘+K) switches them too.
+- **Reminders.** Settings → Reminders turns on desktop notifications 10 minutes before a class, an hour before an exam, two hours before a timed deadline, and at 9 AM for anything due that day. They only fire while Hayzen is open.
+- **Your calendar app.** Schedule & Exams → **Add to calendar** saves an `.ics` file with your weekly classes, upcoming exams and open deadlines. Import it into Google Calendar (Settings → Import & export), Apple Calendar or Outlook. Importing a newer file updates the same events instead of duplicating them.
+- **Editing.** Click a task on Today to edit or delete it. On a course page, use the ⋯ next to an assessment to edit it, mark it submitted or excused, or delete one you added. The pencil next to the course title changes its name, colour and instructor. Most of these show an **Undo** for a few seconds.
+- **Keyboard.** Ctrl/⌘+1–6 jumps between pages, Ctrl/⌘+N starts a chat, Ctrl/⌘+, opens Settings, and Ctrl/⌘+/ lists every shortcut.
+
+## 7. Privacy, Export & Wipe
 
 - Everything is stored locally on your computer (`hayzen-data/`).
 - Demo mode runs in a separate `demo.db` file and never touches your real semester.
