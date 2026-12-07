@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleDashed,
   CircleDot,
+  ExternalLink,
   FlaskConical,
   GraduationCap,
   ListChecks,
@@ -21,6 +22,8 @@ import { useMemo, useState, type ReactNode } from "react";
 import { EmptyNote, PageHeader, Progress, Section, SourceChip, Stat } from "~/components/bits";
 import { Select } from "~/components/controls";
 import { Button, buttonVariants } from "~/components/ui/button";
+import { connectionOf } from "~/lib/connections";
+import { openExternal } from "~/lib/external";
 import { cx } from "~/lib/format";
 import { cgpaOf } from "~/lib/schedule";
 import { useHayzen, useSemester, useUi } from "~/state/store";
@@ -180,6 +183,9 @@ function Transcript() {
   const toggleTerm = (termCode: string, index: number) => setOpenOverride(new Map(openOverride).set(termCode, !isOpen(termCode, index)));
   const bulk = () => setOpenOverride(allOpen ? new Map() : new Map(summary.terms.map((t) => [t.termCode, true] as const)));
 
+  const gradesHold = (semester.holds ?? []).find((h) => /marks|transcript|grade/i.test(`${h.holdType} ${h.reason}`));
+  const sisConnected = connectionOf(semester.connections, "banner_sis")?.state === "connected";
+
   return (
     <Section
       title="Official transcript"
@@ -200,7 +206,13 @@ function Transcript() {
       }
     >
       {transcript.length === 0 ? (
-        <EmptyNote>Final grades from your SIS appear here after you connect and sync.</EmptyNote>
+        <EmptyNote>
+          {gradesHold
+            ? `Your university is holding official grades (${gradesHold.holdType}). Final grades will sync here once that hold clears.`
+            : sisConnected
+              ? "No posted final grades were returned by your SIS yet."
+              : "Final grades from your SIS appear here after you connect and sync."}
+        </EmptyNote>
       ) : (
         <div className="space-y-3">
           {summary.terms.map((term, index) => {
@@ -453,9 +465,24 @@ function DegreeAudit() {
   const [query, setQuery] = useState("");
   const [completedPref, setCompletedPref] = useState<boolean | null>(null);
   if (!audit) {
+    const auditConn = connectionOf(semester.connections, "uachieve_audit");
+    const uni = getUniversity(semester.universityId);
+    const auditUrl = uni.audit ? `${uni.audit.origin}${uni.audit.listPath}` : null;
     return (
       <Section title="Degree audit" icon={<ListChecks size={13} />}>
-        <EmptyNote>Your degree audit appears here once the audit platform is connected and synced.</EmptyNote>
+        <EmptyNote
+          action={
+            auditConn?.state === "connected" && auditUrl ? (
+              <Button size="sm" variant="outline" onClick={() => openExternal(auditUrl)}>
+                <ExternalLink size={12} /> Open degree audit
+              </Button>
+            ) : undefined
+          }
+        >
+          {auditConn?.state === "connected"
+            ? "Connected, but no completed audit was found on your account yet. Open your degree audit portal, run a declared-program audit, then sync again."
+            : "Your degree audit appears here once the audit platform is connected and synced."}
+        </EmptyNote>
       </Section>
     );
   }
