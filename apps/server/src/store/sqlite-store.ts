@@ -1,7 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { HayzenRpcError, type AnnotationOp, type SemesterOrigin } from "@hayzen/contracts";
 import { KeyedLock } from "@hayzen/core";
-import { SqliteEngine } from "../db/sqlite-engine.js";
+import type { SqliteEngine } from "../db/sqlite-engine.js";
 import type { SemesterStore } from "../interfaces.js";
 
 interface WorkerResponse {
@@ -92,8 +92,6 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
 
   if (options.workerScriptPath) {
     spawnWorker();
-  } else {
-    directEngine = new SqliteEngine(options.dataDir);
   }
 
   const call = <T>(op: string, ...args: unknown[]): Promise<T> => {
@@ -137,7 +135,11 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     }
     return lock.run("sqlite", async () => {
       if (!directEngine) {
-        throw new HayzenRpcError("Unavailable", "SQLite store is closed.");
+        if (closed) throw new HayzenRpcError("Unavailable", "SQLite store is closed.");
+        // Loaded on first use so a worker-backed store never pulls node:sqlite onto the main thread.
+        const { SqliteEngine } = await import("../db/sqlite-engine.js");
+        if (closed) throw new HayzenRpcError("Unavailable", "SQLite store is closed.");
+        directEngine = new SqliteEngine(options.dataDir);
       }
       const fn = (directEngine as unknown as Record<string, (...a: unknown[]) => unknown>)[op];
       if (typeof fn !== "function") {
@@ -337,7 +339,7 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
         worker = null;
         rejectAllPending(new HayzenRpcError("Unavailable", "SQLite store closed."));
         await w.terminate().catch(() => undefined);
-      } else if (directEngine) {
+      } else if (!options.workerScriptPath) {
         await lock.run("sqlite", async () => {
           directEngine?.close();
           directEngine = null;
