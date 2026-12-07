@@ -4,6 +4,7 @@ import {
   CourseIdSchema,
   DueAtSchema,
   SourceIdSchema,
+  type Source,
   type SourceId,
 } from "@hayzen/contracts";
 import {
@@ -39,6 +40,31 @@ function defineTool<Schema extends z.ZodObject<z.ZodRawShape>>(
   def: HayzenToolDef<Schema>,
 ): HayzenToolDef<Schema> {
   return def;
+}
+
+const MAX_SOURCE_QUOTE_SUMMARY_CHARS = 600;
+const MAX_SOURCE_QUOTE_FULL_CHARS = 2_000;
+const DEFAULT_SOURCE_FULLTEXT_CHARS = 12_000;
+const MAX_SOURCE_FULLTEXT_CHARS = 24_000;
+const MAX_COURSE_SOURCES = 25;
+const MAX_ASSESSMENT_SOURCES = 20;
+
+function truncateChars(text: string | undefined, maxChars: number): string {
+  if (!text) return "";
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+function compactSourceSummary(s: Source) {
+  return {
+    id: s.id,
+    title: s.title,
+    kind: s.kind,
+    quote: truncateChars(s.quote, MAX_SOURCE_QUOTE_SUMMARY_CHARS),
+    location: s.location,
+    authority: s.authority,
+    ...(s.fullText ? { hasFullText: true } : {}),
+  };
 }
 
 /**
@@ -172,14 +198,7 @@ const BASE_TOOLS = [
           })),
           exams,
           transcript,
-          sources: sources.map((s) => ({
-            id: s.id,
-            title: s.title,
-            kind: s.kind,
-            quote: s.quote,
-            location: s.location,
-            authority: s.authority,
-          })),
+          sources: sources.map(compactSourceSummary),
         },
         sourceIds: [...sourceIds],
         summary: `Found ${courses.length} courses, ${assessments.length} assessments, ${exams.length} exams, ${sources.length} sources`,
@@ -212,7 +231,8 @@ const BASE_TOOLS = [
       }
       const assessments = semester.assessments.filter((a) => a.courseId === course.id);
       const meetings = semester.meetings.filter((m) => m.courseId === course.id);
-      const sources = semester.sources.filter((s) => s.courseId === course.id);
+      const allSources = semester.sources.filter((s) => s.courseId === course.id);
+      const sources = allSources.slice(0, MAX_COURSE_SOURCES);
       const grades = evaluateCourseGrades(course, assessments, 85);
 
       return {
@@ -227,17 +247,11 @@ const BASE_TOOLS = [
             effectiveWeights: grades.effectiveWeights,
             notes: grades.notes,
           },
-          sources: sources.map((s) => ({
-            id: s.id,
-            title: s.title,
-            kind: s.kind,
-            quote: s.quote,
-            location: s.location,
-            authority: s.authority,
-          })),
+          sources: sources.map(compactSourceSummary),
+          ...(allSources.length > sources.length ? { totalSources: allSources.length } : {}),
         },
         sourceIds: sources.map((s) => s.id),
-        summary: `${course.code} (${assessments.length} assessments, ${sources.length} sources)`,
+        summary: `${course.code} (${assessments.length} assessments, ${allSources.length} sources)`,
       };
     },
   }),
@@ -260,33 +274,55 @@ const BASE_TOOLS = [
         };
       }
       const course = semester.courses.find((c) => c.id === assessment.courseId);
-      const sources = semester.sources.filter((s) => assessment.sourceIds.includes(s.id));
+      const allSources = semester.sources.filter((s) => assessment.sourceIds.includes(s.id));
+      const sources = allSources.slice(0, MAX_ASSESSMENT_SOURCES);
       return {
         data: {
           course: course ? { id: course.id, code: course.code, name: course.name } : null,
           assessment,
-          sources,
+          sources: sources.map(compactSourceSummary),
+          ...(allSources.length > sources.length ? { totalSources: allSources.length } : {}),
         },
         sourceIds: sources.map((s) => s.id),
-        summary: `${assessment.title} (${sources.length} sources)`,
+        summary: `${assessment.title} (${allSources.length} sources)`,
       };
     },
   }),
 
   defineTool({
     name: "get_source",
-    description: "Read the exact archived text, quote, location, and authority of a source by ID.",
+    description:
+      "Read the archived text, quote, location, and authority of a source by ID. Large fullText payloads are capped (use offset/maxChars to read further).",
     readOnly: true,
     inputSchema: z.object({
       sourceId: SourceIdSchema,
+      offset: z.number().int().min(0).optional(),
+      maxChars: z.number().int().min(500).max(MAX_SOURCE_FULLTEXT_CHARS).optional(),
     }),
-    async execute({ sourceId }, store) {
+    async execute({ sourceId, offset = 0, maxChars = DEFAULT_SOURCE_FULLTEXT_CHARS }, store) {
       const source = await store.getSource(sourceId);
       if (!source) {
         return { data: { error: "Source not found" }, sourceIds: [], summary: "Source not found" };
       }
+      const fullText = source.fullText;
+      const slicedFullText = fullText !== undefined ? fullText.slice(offset, offset + maxChars) : undefined;
+      const fullTextTruncated = fullText !== undefined && offset + maxChars < fullText.length;
       return {
-        data: source,
+        data: {
+          id: source.id,
+          ...(source.courseId ? { courseId: source.courseId } : {}),
+          kind: source.kind,
+          title: source.title,
+          quote: truncateChars(source.quote, MAX_SOURCE_QUOTE_FULL_CHARS),
+          ...(slicedFullText !== undefined ? { fullText: slicedFullText } : {}),
+          ...(fullTextTruncated
+            ? { fullTextTruncated: true, fullTextOffset: offset, fullTextTotalChars: fullText.length }
+            : {}),
+          location: source.location,
+          ...(source.url ? { url: source.url } : {}),
+          observedAt: source.observedAt,
+          authority: source.authority,
+        },
         sourceIds: [source.id],
         summary: source.title,
       };

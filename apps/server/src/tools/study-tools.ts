@@ -18,6 +18,9 @@ function defineStudyTool<Schema extends z.ZodObject<z.ZodRawShape>>(
   return def;
 }
 
+const MAX_MATERIAL_PAGE_CHARS = 6_000;
+const MAX_MATERIAL_READ_TOTAL_CHARS = 24_000;
+
 /**
  * Extended student tools covering course materials, live annotations (Desktop + iPad),
  * FSRS spaced-repetition flashcards, study ROI optimization, workload heatmaps, exam conflict
@@ -131,7 +134,20 @@ export const STUDY_TOOLS = [
       const mat = await store.getMaterial(materialId);
       if (!mat) return { data: { error: "Material not found." }, sourceIds: [], summary: "Material not found" };
       const cappedEnd = Math.max(startPage, Math.min(startPage + 4, endPage ?? startPage + 2));
-      const pages = await store.readMaterialPages(materialId, startPage, cappedEnd);
+      const rawPages = await store.readMaterialPages(materialId, startPage, cappedEnd);
+      let remainingChars = MAX_MATERIAL_READ_TOTAL_CHARS;
+      const pages = rawPages.map((p) => {
+        const budget = Math.min(MAX_MATERIAL_PAGE_CHARS, Math.max(0, remainingChars));
+        const truncated = p.textContent.length > budget;
+        const textContent = truncated ? p.textContent.slice(0, budget) : p.textContent;
+        remainingChars -= textContent.length;
+        return {
+          pageNumber: p.pageNumber,
+          ...(p.heading ? { heading: p.heading } : {}),
+          textContent,
+          ...(truncated ? { truncated: true, totalChars: p.textContent.length } : {}),
+        };
+      });
       const anns = (await store.listAnnotations({ materialId })).filter(
         (a) => a.pageNumber >= startPage && a.pageNumber <= cappedEnd,
       );
@@ -385,7 +401,18 @@ export const STUDY_TOOLS = [
         data: {
           course: course ? { id: course.id, code: course.code, name: course.name } : null,
           materialCount: materials.length,
-          annotations: annotations.slice(0, 40),
+          annotations: annotations.slice(0, 40).map((a) => ({
+            id: a.id,
+            materialId: a.materialId,
+            pageNumber: a.pageNumber,
+            kind: a.kind,
+            layer: a.layer,
+            color: a.color,
+            tag: a.tag,
+            ...(a.quote ? { quote: a.quote.slice(0, 500) } : {}),
+            ...(a.comment ? { comment: a.comment.slice(0, 1000) } : {}),
+            ...(a.ocrText ? { ocrText: a.ocrText.slice(0, 1000) } : {}),
+          })),
           existingFlashcardCount: cards.length,
           excerpts,
         },

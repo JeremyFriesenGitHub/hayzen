@@ -275,4 +275,133 @@ describe("tool_call executes deferred tools against a real SQLite store", () => 
       await store.close();
     }
   });
+
+  it("caps source fullText, long quotes, ink strokes, and oversized material pages in tool outputs", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const getAssessment = HAYZEN_TOOLS.find((t) => t.name === "get_assessment")!;
+    const getCourse = HAYZEN_TOOLS.find((t) => t.name === "get_course")!;
+    const getSource = HAYZEN_TOOLS.find((t) => t.name === "get_source")!;
+    const compileSheet = HAYZEN_TOOLS.find((t) => t.name === "compile_study_sheet")!;
+    const readPages = HAYZEN_TOOLS.find((t) => t.name === "material_read_pages")!;
+
+    try {
+      const semester = await store.getSemester();
+      const course = semester.courses[0]!;
+      const hugeFullText = "SYLLABUS_BODY ".repeat(4_000); // ~56k chars
+      const hugeQuote = "QUOTE_TEXT ".repeat(600); // ~6.6k chars
+
+      const bigSources = Array.from({ length: 4 }, (_, i) => ({
+        id: `src_huge_${i}` as never,
+        courseId: course.id,
+        kind: "syllabus" as const,
+        title: `Huge Syllabus ${i}`,
+        quote: hugeQuote,
+        fullText: hugeFullText,
+        location: `Section ${i}`,
+        observedAt: new Date().toISOString(),
+        authority: "official" as const,
+      }));
+      const bigSourceIds = bigSources.map((s) => s.id);
+      const assessmentId = "asmt_huge_project" as never;
+      await store.applyBrightspaceSync({
+        universityId: semester.universityId,
+        courses: [course],
+        assessments: [
+          {
+            id: assessmentId,
+            courseId: course.id,
+            title: "Final Project",
+            kind: "Project",
+            weight: 30,
+            score: null,
+            state: "upcoming",
+            sourceIds: bigSourceIds,
+          },
+        ],
+        sources: bigSources,
+        proposedChanges: [],
+        syncedAt: new Date().toISOString(),
+      });
+
+      const asmtRes = (await getAssessment.execute({ assessmentId }, store)) as ToolExecutionResult & {
+        data: { sources: Array<{ id: string; quote: string; fullText?: string }> };
+      };
+      expect(asmtRes.data.sources).toHaveLength(4);
+      for (const s of asmtRes.data.sources) {
+        expect(s).not.toHaveProperty("fullText");
+        expect(s.quote.length).toBeLessThanOrEqual(700);
+      }
+      expect(JSON.stringify(asmtRes.data).length).toBeLessThan(12_000);
+
+      const courseRes = (await getCourse.execute({ courseId: course.id }, store)) as ToolExecutionResult & {
+        data: { sources: Array<{ quote: string; fullText?: string }> };
+      };
+      for (const s of courseRes.data.sources) {
+        expect(s).not.toHaveProperty("fullText");
+        expect(s.quote.length).toBeLessThanOrEqual(700);
+      }
+
+      const srcRes = (await getSource.execute({ sourceId: bigSourceIds[0]! }, store)) as ToolExecutionResult & {
+        data: { fullText?: string; fullTextTruncated?: boolean; fullTextTotalChars?: number };
+      };
+      expect(srcRes.data.fullText!.length).toBeLessThanOrEqual(12_000);
+      expect(srcRes.data.fullTextTruncated).toBe(true);
+      expect(srcRes.data.fullTextTotalChars).toBe(hugeFullText.length);
+
+      // Ink annotation with thousands of points must not dump strokes into compile_study_sheet
+      const nowIso = new Date().toISOString();
+      const denseMat = await store.upsertMaterial(
+        {
+          id: "mat_dense_test" as never,
+          courseId: course.id,
+          sourceKind: "local_import",
+          modulePath: "Lectures",
+          title: "Dense Lecture Slides",
+          fileName: "dense.pdf",
+          mimeType: "application/pdf",
+          byteSize: 1024,
+          pageCount: 1,
+          downloadState: "indexed",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        [{ pageNumber: 1, heading: "Dense page", textContent: "X".repeat(30_000) }],
+      );
+      const bigStrokePoints: Array<[number, number]> = Array.from({ length: 1_500 }, (_, i) => [i / 1500, 0.5]);
+      await store.upsertAnnotation({
+        materialId: denseMat.id,
+        courseId: course.id,
+        pageNumber: 1,
+        kind: "ink",
+        layer: "student",
+        color: "blue",
+        tag: "formula",
+        comment: "Tree height formula",
+        strokes: [{ width: 2, color: "#00f", points: bigStrokePoints }],
+        deviceId: "ipad-test",
+      });
+
+      const sheetRes = (await compileSheet.execute({ courseId: course.id }, store)) as ToolExecutionResult & {
+        data: { annotations: Array<Record<string, unknown>> };
+      };
+      for (const ann of sheetRes.data.annotations) {
+        expect(ann).not.toHaveProperty("strokes");
+        expect(ann).not.toHaveProperty("rects");
+      }
+      expect(JSON.stringify(sheetRes.data).length).toBeLessThan(32_000);
+
+      // Oversized material pages must be capped in material_read_pages
+      const pagesRes = (await readPages.execute(
+        { materialId: denseMat.id, startPage: 1, endPage: 1 },
+        store,
+      )) as ToolExecutionResult & {
+        data: { pages: Array<{ textContent: string; truncated?: boolean }> };
+      };
+      expect(pagesRes.data.pages[0]!.textContent.length).toBeLessThanOrEqual(6_000);
+      expect(pagesRes.data.pages[0]!.truncated).toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
 });
