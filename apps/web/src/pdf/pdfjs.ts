@@ -90,15 +90,32 @@ export async function pageTextRuns(page: PDFPageProxy): Promise<PdfTextRun[]> {
   const runs: PdfTextRun[] = [];
   for (const item of content.items) {
     if (!("str" in item) || !item.str.trim()) continue;
-    const [, , , d, e, f] = item.transform as [number, number, number, number, number, number];
-    const [x0, y0] = viewport.convertToViewportPoint(e, f) as [number, number];
-    const height = Math.abs(item.height || d) || 10;
+    const [a, b, c, d, e, f] = item.transform as [number, number, number, number, number, number];
+    // Box the run along its own baseline and up-vector, then map the corners through the viewport,
+    // so rotated pages (and rotated text) land where they're drawn.
+    const along = Math.hypot(a, b) || 1;
+    const upLen = Math.hypot(c, d) || 1;
+    const height = Math.abs(item.height || upLen) || 10;
+    const dx = (a / along) * item.width;
+    const dy = (b / along) * item.width;
+    const ux = (c / upLen) * height;
+    const uy = (d / upLen) * height;
+    const corners = [
+      [e, f],
+      [e + dx, f + dy],
+      [e + ux, f + uy],
+      [e + dx + ux, f + dy + uy],
+    ].map(([px, py]) => viewport.convertToViewportPoint(px!, py!) as [number, number]);
+    const xs = corners.map((p) => p[0]);
+    const ys = corners.map((p) => p[1]);
+    const left = Math.min(...xs);
+    const top = Math.min(...ys);
     runs.push({
       text: item.str,
-      x: x0 / viewport.width,
-      y: (y0 - height) / viewport.height,
-      w: item.width / viewport.width,
-      h: height / viewport.height,
+      x: left / viewport.width,
+      y: top / viewport.height,
+      w: (Math.max(...xs) - left) / viewport.width,
+      h: (Math.max(...ys) - top) / viewport.height,
     });
   }
   return runs;
