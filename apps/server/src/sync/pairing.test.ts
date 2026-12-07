@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeskView, MaterialId } from "@hayzen/contracts";
 import { importLocalMaterial } from "../materials/service.js";
-import { cleanupTempDirs, connectRpc, makeTempDir, startTestServer } from "../test-support.js";
+import { cleanupTempDirs, connectRpc, makeTempDir, startTestServer, stubAi } from "../test-support.js";
 import {
   CURSOR_STALE_MS,
   INSTALL_TICKET_TTL_MS,
@@ -341,7 +341,13 @@ describe("HTTP pairing → paired device access", () => {
       if (!foreign.ok) expect(foreign.error.code).toBe("Unauthorized");
       const stopForeign = await client.call("chat.cancel", { threadId: thread.id });
       expect(stopForeign.ok).toBe(false);
-      expect((await client.call("chat.send", { prompt: "What is a Mealy machine?" })).ok).toBe(true);
+      const streamChat = vi.spyOn(stubAi, "streamChat");
+      const asked = await client.call("chat.send", { prompt: "What is a Mealy machine?", providerId: "ollama", model: "anything" });
+      expect(asked.ok).toBe(true);
+      // The desktop picks the provider; a device can't reach a disabled one.
+      expect(streamChat.mock.calls[0]![0]).not.toHaveProperty("providerId");
+      expect(streamChat.mock.calls[0]![0]).not.toHaveProperty("model");
+      streamChat.mockRestore();
 
       // ── Revocation disconnects and locks the device out everywhere ──
       const revoke = await fetch(`${rpc.httpUrl}/devices/${paired.deviceId}`, { method: "DELETE", headers: desktop });

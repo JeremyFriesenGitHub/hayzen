@@ -723,8 +723,10 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           });
           return;
         }
-        // Editing history stays on the desktop.
+        // Editing history and choosing a provider stay on the desktop.
         delete input.replaceFromMessageId;
+        delete input.providerId;
+        delete input.model;
       }
       // Reuse `brightspace.connect` for per-platform sign-in without changing RPC_METHODS contracts:
       // if the caller supplies `platform: "brightspace" | "banner_sis" | "uachieve_audit"`, validate and forward it.
