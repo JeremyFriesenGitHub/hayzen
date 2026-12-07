@@ -208,8 +208,21 @@ jobs:
               # The unpacked tree has no SUID chrome-sandbox; installed .deb/AppImage builds keep the sandbox.
               cmd=(xvfb-run -a apps/desktop/release/linux-unpacked/hayzen --no-sandbox) ;;
           esac
-          output="$(timeout 120 "${cmd[@]}" 2>&1 || true)"
+          # Use Node for the 120s timeout (macOS runners do not ship GNU timeout).
+          output="$(node -e '
+            const { spawnSync } = require("node:child_process");
+            const [cmd, ...args] = process.argv.slice(1);
+            const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 120_000 });
+            if (res.stdout) process.stdout.write(res.stdout);
+            if (res.stderr) process.stderr.write(res.stderr);
+            if (res.error) console.error(res.error.message);
+            process.exit(res.status ?? 1);
+          ' "${cmd[@]}" 2>&1 || true)"
           echo "$output"
+          if grep -q 'Unauthorized IPC sender' <<<"$output"; then
+            echo "::error::Packaged app hit an IPC origin error during launch check."
+            exit 1
+          fi
           grep -q '"event":"hayzen-ready"' <<<"$output" || { echo "::error::Packaged app did not reach first paint."; exit 1; }
 
       - name: Collect release assets
