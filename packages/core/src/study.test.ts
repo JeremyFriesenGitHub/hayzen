@@ -109,6 +109,37 @@ describe("Study ROI, workload heatmap, and exam conflicts", () => {
     expect(findings.some((f) => f.kind === "direct_overlap")).toBe(true);
     expect(findings.some((f) => f.kind === "three_in_24h")).toBe(true);
   });
+
+  it("detects direct overlaps for late evening exams ending at midnight", () => {
+    const exams: ExamEvent[] = [
+      {
+        id: "ex_late_1" as ExamId,
+        courseCode: "COMP 3005",
+        title: "Database Systems",
+        examType: "Final",
+        date: "2026-12-14",
+        startTime: "21:00",
+        endTime: "00:00",
+        delivery: "online",
+        alternate: false,
+        sourceIds: [],
+      },
+      {
+        id: "ex_late_2" as ExamId,
+        courseCode: "STAT 2507",
+        title: "Stats",
+        examType: "Final",
+        date: "2026-12-14",
+        startTime: "22:00",
+        endTime: "23:30",
+        delivery: "online",
+        alternate: false,
+        sourceIds: [],
+      },
+    ];
+    const findings = checkExamConflicts(exams);
+    expect(findings.some((f) => f.kind === "direct_overlap")).toBe(true);
+  });
 });
 
 describe("Material segmentation & PDF text extraction", () => {

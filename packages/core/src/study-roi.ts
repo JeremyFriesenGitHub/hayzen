@@ -255,42 +255,51 @@ export function checkExamConflicts(exams: ReadonlyArray<ExamEvent>): ExamConflic
     endTime: e.endTime,
   });
 
-  // Pairwise overlap & tight back-to-back checks
+  if (sorted.length === 0) return findings;
+  const baseDate = sorted[0]!.date;
+  const spans = sorted.map((e) => {
+    const rawStart = clockToMinutes(e.startTime);
+    const rawEnd = clockToMinutes(e.endTime);
+    const start = diffCalendarDays(baseDate, e.date) * 1440 + rawStart;
+    const duration =
+      e.durationMinutes && e.durationMinutes > 0
+        ? e.durationMinutes
+        : rawEnd <= rawStart
+          ? rawEnd + 1440 - rawStart
+          : rawEnd - rawStart;
+    return { start, end: start + duration };
+  });
+
+  // Pairwise overlap & tight back-to-back checks (across midnight and multi-day spans too)
   for (let i = 0; i < sorted.length; i++) {
     const a = sorted[i]!;
+    const aSpan = spans[i]!;
     for (let j = i + 1; j < sorted.length; j++) {
       const b = sorted[j]!;
-      if (a.date !== b.date) break;
-      const aStart = clockToMinutes(a.startTime);
-      const aEnd = clockToMinutes(a.endTime);
-      const bStart = clockToMinutes(b.startTime);
-      if (bStart < aEnd && aStart < clockToMinutes(b.endTime)) {
+      const bSpan = spans[j]!;
+      if (bSpan.start - aSpan.end >= 60) break;
+      if (bSpan.start < aSpan.end && aSpan.start < bSpan.end) {
         findings.push({
           kind: "direct_overlap",
           severity: "high",
           exams: [toRef(a), toRef(b)],
           message: `Direct overlap on ${a.date}: ${a.courseCode} (${a.startTime}–${a.endTime}) overlaps ${b.courseCode} (${b.startTime}–${b.endTime}).`,
         });
-      } else if (bStart - aEnd >= 0 && bStart - aEnd < 60) {
+      } else if (bSpan.start - aSpan.end >= 0 && bSpan.start - aSpan.end < 60) {
         findings.push({
           kind: "back_to_back",
           severity: "medium",
           exams: [toRef(a), toRef(b)],
-          message: `Tight turnaround on ${a.date}: only ${bStart - aEnd} min between ${a.courseCode} and ${b.courseCode}.`,
+          message: `Tight turnaround on ${a.date}: only ${bSpan.start - aSpan.end} min between ${a.courseCode} and ${b.courseCode}.`,
         });
       }
     }
   }
 
   // 3-exams-in-24h overload check (standard Canadian university exam conflict policy)
-  const absMinute = (e: ExamEvent, baseDate: IsoDate) =>
-    diffCalendarDays(baseDate, e.date) * 1440 + clockToMinutes(e.startTime);
   if (sorted.length >= 3) {
-    const base = sorted[0]!.date;
     for (let i = 0; i <= sorted.length - 3; i++) {
-      const first = sorted[i]!;
-      const third = sorted[i + 2]!;
-      if (absMinute(third, base) - absMinute(first, base) <= 1440) {
+      if (spans[i + 2]!.start - spans[i]!.start <= 1440) {
         const trio = [sorted[i]!, sorted[i + 1]!, sorted[i + 2]!];
         findings.push({
           kind: "three_in_24h",
