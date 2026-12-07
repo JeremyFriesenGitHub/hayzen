@@ -704,7 +704,7 @@ export function parseBannerFinalGrades(
   termLabel: string,
 ): { readonly profile: Partial<StudentProfile>; readonly courses: TranscriptCourse[] } {
   const tables = extractTables(html);
-  const profile: Record<string, string> = {};
+  const profile: Record<string, string> = Object.create(null) as Record<string, string>;
   const courses: TranscriptCourse[] = [];
 
   for (const tbl of tables) {
@@ -758,10 +758,10 @@ export function parseBannerFinalGrades(
         ...(section ? { section } : {}),
         title,
         finalGrade,
-        attemptedCredits: Number.parseFloat(get(iAtt)) || 0,
-        earnedCredits: Number.parseFloat(get(iEarn)) || 0,
-        gpaHours: Number.parseFloat(get(iGpaH)) || 0,
-        qualityPoints: Number.parseFloat(get(iQp)) || 0,
+        attemptedCredits: Math.max(0, Number.parseFloat(get(iAtt)) || 0),
+        earnedCredits: Math.max(0, Number.parseFloat(get(iEarn)) || 0),
+        gpaHours: Math.max(0, Number.parseFloat(get(iGpaH)) || 0),
+        qualityPoints: Math.max(0, Number.parseFloat(get(iQp)) || 0),
       });
     }
   }
@@ -785,7 +785,7 @@ export function parseBannerFinalGrades(
 /** Parses Ellucian Banner `bwskrsta.P_RegsStatusDisp` (Time-Ticket + Curriculum). */
 export function parseBannerRegStatus(html: string): Partial<StudentProfile> {
   const tables = extractTables(html);
-  const kv: Record<string, string> = {};
+  const kv: Record<string, string> = Object.create(null) as Record<string, string>;
   const windows: Array<{ from: string; beginTime: string }> = [];
 
   for (const tbl of tables) {
@@ -844,15 +844,15 @@ export function parseBannerHolds(html: string): StudentHold[] {
 
     rows.slice(1).forEach((r, idx) => {
       const get = (i: number) => (i >= 0 ? (r[i]?.text ?? "").trim() : "");
-      const holdType = get(iType);
+      const holdType = get(iType).slice(0, 180);
       if (!holdType) return;
-      const reason = get(iReason);
-      const fromDate = get(iFrom) || undefined;
-      const toDate = get(iTo) || undefined;
-      const originator = get(iOrig) || undefined;
+      const reason = get(iReason).slice(0, 500);
+      const fromDate = get(iFrom).slice(0, 40) || undefined;
+      const toDate = get(iTo).slice(0, 40) || undefined;
+      const originator = get(iOrig).slice(0, 160) || undefined;
       const proc = get(iProc).toLowerCase();
       holds.push({
-        id: `hold_${idx}_${holdType.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+        id: `hold_${idx}_${holdType.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`.slice(0, 120),
         holdType,
         reason,
         ...(fromDate ? { fromDate } : {}),
@@ -880,14 +880,30 @@ export function parseUAchieveLatestAuditLink(html: string): string | null {
 export function parseUAchieveAuditHtml(html: string, sourceId?: SourceId): DegreeAuditSummary {
   const text = stripHtml(html);
   const programMatch = html.match(/class=["'][^"']*auditProgramName[^"']*["'][^>]*>([\s\S]*?)<\//i);
+  const program = programMatch ? stripHtml(programMatch[1]!).slice(0, 240) : "";
   const catMatch = text.match(/Catalog\s+Year[:\s]+([0-9A-Za-z -]{4,20})/i);
   const overallGpaMatch = text.match(/Overall\s+CGPA[:\s]+(\d+\.\d{1,3})/i) ?? text.match(/GPA[:\s]+(\d+\.\d{1,3})/i);
   const majorGpaMatch = text.match(/Major\s+CGPA[:\s]+(\d+\.\d{1,3})/i);
   const earnedMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:credits?\s+)?earned/i);
   const reqCreditsMatch = text.match(/(\d+(?:\.\d+)?)\s*credits?\s+required/i);
+  const parseBoundedGpa = (raw: string | undefined): number | undefined => {
+    if (!raw) return undefined;
+    const n = Number.parseFloat(raw);
+    return Number.isFinite(n) && n >= 0 && n <= 12 ? n : undefined;
+  };
+  const parseNonNegative = (raw: string | undefined): number | undefined => {
+    if (!raw) return undefined;
+    const n = Number.parseFloat(raw);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+  const overallGpa = parseBoundedGpa(overallGpaMatch?.[1]);
+  const majorGpa = parseBoundedGpa(majorGpaMatch?.[1]);
+  const earnedCredits = parseNonNegative(earnedMatch?.[1]);
+  const requiredCredits = parseNonNegative(reqCreditsMatch?.[1]);
 
   const requirements: DegreeAuditRequirement[] = [];
-  const reqRe = /<div\b[^>]*class=["'][^"']*requirement\b([^"']*)["'][^>]*>([\s\S]*?)(?=<div\b[^>]*class=["'][^"']*requirement\b|<\/body>|$)/gi;
+  const reqRe =
+    /<div\b[^>]*class=["']([^"']*\brequirement\b[^"']*)["'][^>]*>([\s\S]*?)(?=<div\b[^>]*class=["'][^"']*\brequirement\b|<\/body>|$)/gi;
   let m: RegExpExecArray | null;
   while ((m = reqRe.exec(html)) !== null && requirements.length < 40) {
     const cls = m[1]!.toLowerCase();
@@ -917,13 +933,13 @@ export function parseUAchieveAuditHtml(html: string, sourceId?: SourceId): Degre
   }
 
   return {
-    ...(programMatch ? { program: stripHtml(programMatch[1]!) } : {}),
+    ...(program ? { program } : {}),
     ...(catMatch ? { catalogYear: catMatch[1]!.trim() } : {}),
     runDate: new Date().toISOString().slice(0, 10),
-    ...(overallGpaMatch ? { overallGpa: Number.parseFloat(overallGpaMatch[1]!) } : {}),
-    ...(majorGpaMatch ? { majorGpa: Number.parseFloat(majorGpaMatch[1]!) } : {}),
-    ...(earnedMatch ? { earnedCredits: Number.parseFloat(earnedMatch[1]!) } : {}),
-    ...(reqCreditsMatch ? { requiredCredits: Number.parseFloat(reqCreditsMatch[1]!) } : {}),
+    ...(overallGpa !== undefined ? { overallGpa } : {}),
+    ...(majorGpa !== undefined ? { majorGpa } : {}),
+    ...(earnedCredits !== undefined ? { earnedCredits } : {}),
+    ...(requiredCredits !== undefined ? { requiredCredits } : {}),
     requirements,
     ...(sourceId ? { sourceId } : {}),
   };

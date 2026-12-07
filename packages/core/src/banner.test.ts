@@ -274,4 +274,33 @@ describe("Banner SSB & Carleton parsers", () => {
     ).toBe(true);
     expect(isBannerSessionExpired("<title>User Login</title>")).toBe(true);
   });
+
+  it("classifies uAchieve requirements regardless of class order and drops out-of-range GPAs", () => {
+    const auditHtml = `
+      <html><body>
+        <div class="auditProgramName">  B.C.S. Honours Computer Science  </div>
+        <p>Overall CGPA: 84.50</p>
+        <p>Major CGPA: 10.85</p>
+        <div class="statusOK requirement">
+          <div class="reqTitle">Core CS Courses</div>
+          <p>COMP 1405 COMP 1406</p>
+        </div>
+        <div class="statusIP requirement">
+          <div class="reqTitle">Upper-Year Electives</div>
+          <p>NEEDS: 1.5 credits</p>
+        </div>
+        <div class="requirement statusNO">
+          <div class="reqTitle">Breadth Requirement</div>
+          <p>NEEDS: 0.5 credits</p>
+        </div>
+      </body></html>
+    `;
+    const parsed = parseUAchieveAuditHtml(auditHtml);
+    expect(parsed.overallGpa).toBeUndefined();
+    expect(parsed.majorGpa).toBe(10.85);
+    expect(parsed.requirements).toHaveLength(3);
+    expect(parsed.requirements[0]).toMatchObject({ title: "Core CS Courses", status: "complete", remainingCourses: [] });
+    expect(parsed.requirements[1]).toMatchObject({ title: "Upper-Year Electives", status: "in_progress" });
+    expect(parsed.requirements[2]).toMatchObject({ title: "Breadth Requirement", status: "incomplete" });
+  });
 });
