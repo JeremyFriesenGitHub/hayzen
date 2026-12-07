@@ -46,6 +46,10 @@ import {
   CourseMaterialSchema,
   FlashcardIdSchema,
   FlashcardSchema,
+  FolderIdSchema,
+  NoteFolderSchema,
+  NotebookPageSchema,
+  NotebookPaperSchema,
   FsrsRatingSchema,
   InkStrokeSchema,
   MaterialAnnotationSchema,
@@ -583,6 +587,62 @@ export const RPC_METHODS = {
     name: "materials.delete",
     kind: "unary",
     input: z.object({ id: MaterialIdSchema }),
+    output: z.object({ deleted: z.boolean() }),
+  }),
+
+  // Handwritten notebooks and the folders that hold them
+  "notebooks.create": defineMethod({
+    name: "notebooks.create",
+    kind: "unary",
+    input: z.object({
+      title: z.string().trim().min(1).max(300),
+      courseId: CourseIdSchema.optional(),
+      folderId: FolderIdSchema.optional(),
+      paper: NotebookPaperSchema.default("lined"),
+    }),
+    output: CourseMaterialSchema,
+  }),
+  "notebooks.update": defineMethod({
+    name: "notebooks.update",
+    kind: "unary",
+    input: z.object({
+      id: MaterialIdSchema,
+      title: z.string().trim().min(1).max(300).optional(),
+      /** null takes the notebook out of its class or folder. */
+      courseId: CourseIdSchema.nullable().optional(),
+      folderId: FolderIdSchema.nullable().optional(),
+      /** Pages can be added or restyled, never removed, so ink stays on its page. */
+      pages: z.array(NotebookPageSchema).min(1).max(500).optional(),
+    }),
+    output: CourseMaterialSchema,
+  }),
+  "notebooks.delete": defineMethod({
+    name: "notebooks.delete",
+    kind: "unary",
+    input: z.object({ id: MaterialIdSchema }),
+    output: z.object({ deleted: z.boolean() }),
+  }),
+  "folders.list": defineMethod({
+    name: "folders.list",
+    kind: "unary",
+    input: EmptyInput,
+    output: z.array(NoteFolderSchema),
+  }),
+  "folders.save": defineMethod({
+    name: "folders.save",
+    kind: "unary",
+    input: z.object({
+      /** Omit to create a folder. */
+      id: FolderIdSchema.optional(),
+      name: z.string().trim().min(1).max(120),
+      courseId: CourseIdSchema.optional(),
+    }),
+    output: NoteFolderSchema,
+  }),
+  "folders.delete": defineMethod({
+    name: "folders.delete",
+    kind: "unary",
+    input: z.object({ id: FolderIdSchema }),
     output: z.object({ deleted: z.boolean() }),
   }),
   "annotations.list": defineMethod({

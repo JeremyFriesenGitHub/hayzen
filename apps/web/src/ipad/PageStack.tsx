@@ -21,6 +21,7 @@ export function PageStack({
   onVisiblePage,
   penDown,
   handleRef,
+  footer,
   maxWidth = 920,
 }: {
   readonly count: number;
@@ -31,6 +32,8 @@ export function PageStack({
   /** True while a stroke is in progress: touches can't scroll the page then. */
   readonly penDown: boolean;
   readonly handleRef?: ((handle: PageStackHandle | null) => void) | undefined;
+  /** Shown after the last page, at the page's width (a notebook's "add page"). */
+  readonly footer?: ((width: number) => ReactNode) | undefined;
   readonly maxWidth?: number;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -186,6 +189,7 @@ export function PageStack({
     <div ref={scroller} className="hz-desk relative min-h-0 flex-1 overflow-auto overscroll-contain">
       <div ref={column} className="mx-auto flex w-max min-w-full flex-col items-center" style={{ gap: GAP, padding: GAP }}>
         {pages}
+        {width > 0 && footer?.(width)}
       </div>
     </div>
   );

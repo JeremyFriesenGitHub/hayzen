@@ -1,4 +1,4 @@
-import type { Course, CourseMaterial } from "@hayzen/contracts";
+import type { Course, CourseMaterial, NoteFolder, NotebookPaper } from "@hayzen/contracts";
 import { BookOpen, PanelLeft } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { COURSE_COLOR, cx } from "~/lib/format";
@@ -8,7 +8,8 @@ import { useInkActions } from "./inkActions";
 import { DEFAULT_TOOL, type Tool } from "./InkSurface";
 import { PEN_COLORS, PEN_WIDTHS } from "./ink";
 import { isWritable, Library, needsDownload } from "./Library";
-import { MaterialDocument, Notice } from "./MaterialDocument";
+import { MaterialDocument, NotebookDocument, Notice } from "./MaterialDocument";
+import { NoteSheet, type NoteDraft } from "./NoteSheet";
 import type { PageStackHandle } from "./PageStack";
 import { Toolbar } from "./Toolbar";
 
@@ -45,12 +46,18 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
   // ── Semester + files ──
   const [courses, setCourses] = useState<ReadonlyArray<Course>>([]);
   const [materials, setMaterials] = useState<ReadonlyArray<CourseMaterial>>([]);
+  const [folders, setFolders] = useState<ReadonlyArray<NoteFolder>>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const reload = useCallback(async () => {
     try {
-      const [semester, list] = await Promise.all([transport.call("semester.get"), transport.call("materials.list", {})]);
+      const [semester, list, folderList] = await Promise.all([
+        transport.call("semester.get"),
+        transport.call("materials.list", {}),
+        transport.call("folders.list", {}),
+      ]);
       setCourses(semester.courses);
       setMaterials(list);
+      setFolders(folderList);
       setLoadError(null);
     } catch (err) {
       setLoadError(errorMessage(err));
@@ -96,6 +103,55 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
     setLibraryOpen(false);
   };
 
+  const replaceMaterial = (fresh: CourseMaterial) => setMaterials((list) => (list.some((x) => x.id === fresh.id) ? list.map((x) => (x.id === fresh.id ? fresh : x)) : [fresh, ...list]));
+
+  // ── Notebooks and folders ──
+  const [sheet, setSheet] = useState<NoteDraft | null>(null);
+  const saveDraft = async (d: NoteDraft) => {
+    if (d.kind === "folder") {
+      const saved = await transport.call("folders.save", { ...(d.id ? { id: d.id } : {}), name: d.name, ...(d.courseId ? { courseId: d.courseId } : {}) });
+      setFolders((list) => [saved, ...list.filter((f) => f.id !== saved.id)]);
+      return;
+    }
+    if (d.id) {
+      replaceMaterial(await transport.call("notebooks.update", { id: d.id, title: d.title, courseId: d.courseId ?? null, folderId: d.folderId ?? null }));
+      return;
+    }
+    const created = await transport.call("notebooks.create", {
+      title: d.title,
+      paper: d.paper,
+      ...(d.courseId ? { courseId: d.courseId } : {}),
+      ...(d.folderId ? { folderId: d.folderId } : {}),
+    });
+    replaceMaterial(created);
+    void open(created);
+  };
+  const deleteDraft = async (d: NoteDraft) => {
+    if (!d.id) return;
+    if (d.kind === "folder") {
+      await transport.call("folders.delete", { id: d.id });
+      setFolders((list) => list.filter((f) => f.id !== d.id));
+      await reload();
+      return;
+    }
+    await transport.call("notebooks.delete", { id: d.id });
+    setMaterials((list) => list.filter((m) => m.id !== d.id));
+    if (openId === d.id) {
+      setOpenId(null);
+      writePref(OPEN_KEY, null);
+    }
+  };
+  const addPage = async (notebook: CourseMaterial, paper: NotebookPaper) => {
+    setActionError(null);
+    const pages = [...(notebook.notebook?.pages ?? []), { paper }];
+    try {
+      replaceMaterial(await transport.call("notebooks.update", { id: notebook.id, pages }));
+      requestAnimationFrame(() => stack.current?.scrollToPage(pages.length));
+    } catch (err) {
+      setActionError(`Couldn't add a page: ${errorMessage(err)}`);
+    }
+  };
+
   // Follow-Me: the desktop's "Follow iPad" opens the same page.
   useEffect(() => {
     if (!material || status.kind !== "open") return;
@@ -127,6 +183,21 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
           {loadError ?? "Open a lecture or notebook from the library."}
         </span>
       </Notice>
+    );
+  } else if (material.sourceKind === "notebook" && material.notebook) {
+    body = (
+      <NotebookDocument
+        key={material.id}
+        pages={material.notebook.pages}
+        onAddPage={(paper) => void addPage(material, paper)}
+        annotations={annotations}
+        tool={tool}
+        fingerDraws={fingerDraws}
+        onStroke={(n, s) => ink.stroke(material, n, s)}
+        onErase={ink.erase}
+        onVisiblePage={setPage}
+        handleRef={handleRef}
+      />
     );
   } else if (!isWritable(material) || !fileUrl) {
     body = <Notice>{needsDownload(material) ? "This file isn't downloaded yet." : "Open this file on your computer."}</Notice>;
@@ -219,14 +290,23 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
           <Library
             courses={courses}
             materials={materials}
+            folders={folders}
             activeId={openId}
             downloading={downloading}
             onOpen={(m) => void open(m)}
             onClose={() => setLibraryOpen(false)}
+            onNewNotebook={(courseId, folderId) =>
+              setSheet({ kind: "notebook", title: `${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })} notes`, courseId, folderId, paper: "lined" })
+            }
+            onNewFolder={(courseId) => setSheet({ kind: "folder", name: "", courseId })}
+            onEditNotebook={(m) => setSheet({ kind: "notebook", id: m.id, title: m.title, courseId: m.courseId, folderId: m.folderId, paper: "lined" })}
+            onEditFolder={(f) => setSheet({ kind: "folder", id: f.id, name: f.name, courseId: f.courseId })}
           />
           <button type="button" aria-label="Close library" className="flex-1 cursor-default bg-black/25" onClick={() => setLibraryOpen(false)} />
         </div>
       )}
+
+      {sheet && <NoteSheet draft={sheet} courses={courses} folders={folders} onSave={saveDraft} onDelete={deleteDraft} onClose={() => setSheet(null)} />}
     </div>
   );
 }

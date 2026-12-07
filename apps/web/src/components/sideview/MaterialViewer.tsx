@@ -36,6 +36,7 @@ import {
   TAG_COLOR,
   TAG_LABEL,
 } from "~/lib/studyContext";
+import { NOTEBOOK_ASPECT, paperBackground } from "~/lib/paper";
 import { PdfPage, usePdfPage } from "~/pdf/PdfPage";
 import { usePdfDocument } from "~/pdf/usePdfDocument";
 import { errorMessage } from "~/rpc/client";
@@ -377,6 +378,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
 
   const isPdf = material?.mimeType === "application/pdf";
   const isImage = material?.mimeType.startsWith("image/") ?? false;
+  const notebook = material?.sourceKind === "notebook" ? material.notebook : undefined;
   const blobUrl = material?.sha256 ? fileUrl(material.sha256) : null;
   const hasDocument = Boolean(blobUrl) && (isPdf || isImage);
   const [view, setView] = useState<"document" | "text">("document");
@@ -393,7 +395,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   revisionRef.current = revision;
   const requested = useRef(new Set<string>());
   useEffect(() => setPages(new Map()), [revision]);
-  const canReadPages = Boolean(material) && !isImage && material?.downloadState !== "metadata" && material?.downloadState !== "downloading";
+  const canReadPages = Boolean(material) && !isImage && !notebook && material?.downloadState !== "metadata" && material?.downloadState !== "downloading";
   useEffect(() => {
     if (!material || !canReadPages) return;
     const key = `${revision}#${page}`;
@@ -786,6 +788,18 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
           </div>
         </div>
       );
+  } else if (notebook) {
+    const fit = Math.min(Math.max(0, docWidth - 32), 1000);
+    documentArea = (
+      <div className="flex min-h-full items-start justify-center p-4">
+        <div
+          className="relative rounded-sm bg-white shadow-md ring-1 ring-black/5"
+          style={{ width: fit, height: fit * NOTEBOOK_ASPECT, ...paperBackground(notebook.pages[page - 1]?.paper ?? "blank", fit) }}
+        >
+          <InkOverlay annotations={onPage} width={fit} />
+        </div>
+      </div>
+    );
   } else if (isImage && blobUrl) {
     documentArea = (
       <div className="flex min-h-full items-start justify-center p-4">

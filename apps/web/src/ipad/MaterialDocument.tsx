@@ -1,6 +1,8 @@
-import type { CourseMaterial, MaterialAnnotation } from "@hayzen/contracts";
+import type { CourseMaterial, MaterialAnnotation, NotebookPaper } from "@hayzen/contracts";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, Loader2, Plus } from "lucide-react";
+import { cx } from "~/lib/format";
+import { NOTEBOOK_ASPECT, PAPER_LABEL, paperBackground } from "~/lib/paper";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { pageAspect, PdfPage, usePdfPage } from "~/pdf/PdfPage";
 import { usePdfDocument } from "~/pdf/usePdfDocument";
@@ -31,6 +33,73 @@ function useByPage(annotations: ReadonlyArray<MaterialAnnotation>) {
 }
 
 const NONE: ReadonlyArray<MaterialAnnotation> = [];
+
+const PAPERS: ReadonlyArray<NotebookPaper> = ["blank", "lined", "grid", "dotted"];
+
+/** A handwritten notebook: ruled pages, plus a strip after the last one to add the next page. */
+export function NotebookDocument({
+  pages,
+  onAddPage,
+  ...writing
+}: WritingProps & { readonly pages: ReadonlyArray<{ readonly paper: NotebookPaper }>; readonly onAddPage: (paper: NotebookPaper) => void }) {
+  const [penDown, setPenDown] = useState(false);
+  const byPage = useByPage(writing.annotations);
+  const lastPaper = pages.at(-1)?.paper ?? "lined";
+  return (
+    <PageStack
+      count={pages.length}
+      aspectOf={() => NOTEBOOK_ASPECT}
+      penDown={penDown}
+      onVisiblePage={writing.onVisiblePage}
+      handleRef={writing.handleRef}
+      renderPage={(n, width, near) => {
+        const onPage = byPage.get(n) ?? NONE;
+        return (
+          <div className="relative size-full bg-white" style={paperBackground(pages[n - 1]?.paper ?? "blank", width)}>
+            {near && (
+              <InkSurface
+                annotations={onPage}
+                width={width}
+                height={Math.round(width * NOTEBOOK_ASPECT)}
+                tool={writing.tool}
+                fingerDraws={writing.fingerDraws}
+                onStroke={(s) => writing.onStroke(n, s)}
+                onErase={(p) => writing.onErase(onPage, p, NOTEBOOK_ASPECT)}
+                onPenDown={setPenDown}
+              />
+            )}
+          </div>
+        );
+      }}
+      footer={(width) => (
+        <div className="flex flex-col items-center gap-2 pb-[max(1.5rem,env(safe-area-inset-bottom))]" style={{ width }}>
+          <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Plus className="size-3.5" /> Add a page
+          </p>
+          <div className="flex gap-2.5">
+            {PAPERS.map((paper) => (
+              <button
+                key={paper}
+                type="button"
+                onClick={() => onAddPage(paper)}
+                className="group flex cursor-pointer flex-col items-center gap-1 text-[0.7rem] text-muted-foreground"
+              >
+                <span
+                  className={cx(
+                    "block h-[4.5rem] w-14 rounded-[3px] bg-white shadow-sm ring-1 transition-transform group-active:scale-95",
+                    paper === lastPaper ? "ring-2 ring-primary" : "ring-black/10",
+                  )}
+                  style={paperBackground(paper, 56)}
+                />
+                {PAPER_LABEL[paper]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    />
+  );
+}
 
 /** A lecture PDF or image as pages to write on, drawn by Hayzen's own renderer. */
 export function MaterialDocument({ material, fileUrl, ...writing }: WritingProps & { readonly material: CourseMaterial; readonly fileUrl: string }) {

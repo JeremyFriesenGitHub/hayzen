@@ -1389,6 +1389,9 @@ export class SqliteEngine {
   getMaterialBySha256(sha256: string, courseId?: CourseId) { return matOps.getMaterialBySha256Db(this.activeDb, sha256, courseId); }
   upsertMaterial(material: Parameters<typeof matOps.upsertMaterialDb>[2], pages?: Parameters<typeof matOps.upsertMaterialDb>[3]) { return matOps.upsertMaterialDb(this.activeDb, () => this.bumpRevision(), material, pages); }
   deleteMaterial(id: Parameters<typeof matOps.deleteMaterialDb>[3]) { return matOps.deleteMaterialDb(this.activeDb, () => this.bumpRevision(), () => this.getRevision(), id); }
+  listFolders() { return matOps.listFoldersDb(this.activeDb); }
+  upsertFolder(folder: Parameters<typeof matOps.upsertFolderDb>[2]) { return matOps.upsertFolderDb(this.activeDb, () => this.bumpRevision(), folder); }
+  deleteFolder(id: Parameters<typeof matOps.deleteFolderDb>[3]) { return matOps.deleteFolderDb(this.activeDb, () => this.bumpRevision(), () => this.getRevision(), id); }
   readMaterialPages(materialId: Parameters<typeof matOps.readMaterialPagesDb>[1], startPage?: number, endPage?: number) { return matOps.readMaterialPagesDb(this.activeDb, materialId, startPage, endPage); }
   searchMaterials(input: Parameters<typeof matOps.searchMaterialsDb>[1]) { return matOps.searchMaterialsDb(this.activeDb, input); }
   listAnnotations(filter?: Parameters<typeof matOps.listAnnotationsDb>[1]) { return matOps.listAnnotationsDb(this.activeDb, filter); }

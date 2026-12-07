@@ -34,6 +34,7 @@ import type {
   ExamEvent,
   Flashcard,
   FlashcardId,
+  FolderId,
   FsrsRating,
   InkStroke,
   MaterialAnnotation,
@@ -41,6 +42,7 @@ import type {
   MaterialPage,
   MessageId,
   MaterialSearchHit,
+  NoteFolder,
   NormalizedRect,
   ProviderConfig,
   Receipt,
@@ -293,6 +295,9 @@ export interface SemesterStore {
     pages?: ReadonlyArray<{ pageNumber: number; heading?: string | undefined; textContent: string }>,
   ) => Promise<CourseMaterial>;
   readonly deleteMaterial: (id: MaterialId) => Promise<boolean>;
+  readonly listFolders: () => Promise<ReadonlyArray<NoteFolder>>;
+  readonly upsertFolder: (folder: NoteFolder) => Promise<NoteFolder>;
+  readonly deleteFolder: (id: FolderId) => Promise<boolean>;
   readonly readMaterialPages: (
     materialId: MaterialId,
     startPage?: number,

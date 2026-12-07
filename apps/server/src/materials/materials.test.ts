@@ -3,11 +3,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { crc32, deflateRawSync, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnnotationOp, CourseId, MaterialId } from "@hayzen/contracts";
+import type { AnnotationOp, CourseId, FolderId, MaterialId } from "@hayzen/contracts";
 import { CURRENT_SCHEMA_VERSION } from "../db/schema.js";
 import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import { cleanupTempDirs, makeTempDir, startTestServer } from "../test-support.js";
 import { decodeXmlEntities, extractDocumentPages, resolveBlobPath } from "./blob-store.js";
+import { createNotebook, deleteFolder, deleteNotebook, saveFolder, updateNotebook } from "./notebooks.js";
 import { importLocalMaterial, parseBrightspaceContentToc } from "./service.js";
 
 afterEach(() => {
@@ -195,7 +196,7 @@ describe("SQLite v3 materials schema & demo study data", () => {
         const names = (db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table')").all() as Array<{ name: string }>).map(
           (r) => r.name,
         );
-        for (const table of ["materials", "material_pages", "material_chunks_fts", "annotations", "annotation_ops", "flashcards"]) {
+        for (const table of ["materials", "material_pages", "material_chunks_fts", "annotations", "annotation_ops", "flashcards", "note_folders"]) {
           expect(names).toContain(table);
         }
         const fts = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'material_chunks_fts'").get() as { sql: string };
@@ -426,6 +427,47 @@ describe("OOXML (.pptx / .docx) extraction", () => {
     expect(decodeXmlEntities("a &amp;lt; b &lt; c &gt; &quot;d&quot; &apos;e&apos; &#65;&#x42;&#X43; &#xD800; &bogus;")).toBe(
       "a &lt; b < c > \"d\" 'e' ABC  &bogus;",
     );
+  });
+});
+
+describe("notebooks & folders", () => {
+  it("creates notebooks in a folder's class, grows pages, and keeps notebooks when their folder goes", async () => {
+    const store = createSqliteSemesterStore({ dataDir: makeTempDir() });
+    try {
+      const course = "course_comp" as CourseId;
+      const folder = await saveFolder(store, { name: "Midterm prep", courseId: course });
+      const nb = await createNotebook(store, { title: "Week 5", folderId: folder.id, paper: "grid" });
+      expect(nb).toMatchObject({ sourceKind: "notebook", courseId: course, folderId: folder.id, pageCount: 1 });
+      expect(nb.notebook?.pages).toEqual([{ paper: "grid" }]);
+
+      const grown = await updateNotebook(store, { id: nb.id, pages: [{ paper: "grid" }, { paper: "lined" }] });
+      expect(grown.pageCount).toBe(2);
+      await expect(updateNotebook(store, { id: nb.id, pages: [{ paper: "blank" }] })).rejects.toMatchObject({ code: "Invalid" });
+
+      const unfiled = await updateNotebook(store, { id: nb.id, folderId: null, courseId: null, title: "Week 5 notes" });
+      expect(unfiled.folderId).toBeUndefined();
+      expect(unfiled.courseId).toBeUndefined();
+      expect(unfiled.title).toBe("Week 5 notes");
+
+      // Moving a folder to another class carries its notebooks along.
+      await updateNotebook(store, { id: nb.id, folderId: folder.id });
+      const other = "course_sysc" as CourseId;
+      await saveFolder(store, { id: folder.id, name: "Midterm prep", courseId: other });
+      expect((await store.getMaterial(nb.id))?.courseId).toBe(other);
+
+      expect(await deleteFolder(store, folder.id)).toBe(true);
+      expect(await store.listFolders()).toEqual([]);
+      const kept = await store.getMaterial(nb.id);
+      expect(kept?.folderId).toBeUndefined();
+      expect(kept?.courseId).toBe(other);
+
+      await expect(createNotebook(store, { title: "x", folderId: "fld_missing" as FolderId, paper: "blank" })).rejects.toMatchObject({ code: "NotFound" });
+      await expect(deleteNotebook(store, BPLUS)).rejects.toMatchObject({ code: "NotFound" });
+      expect(await deleteNotebook(store, nb.id)).toBe(true);
+      expect(await store.getMaterial(nb.id)).toBeNull();
+    } finally {
+      await store.close();
+    }
   });
 });
 

@@ -1,4 +1,4 @@
-import type { CourseId, CourseMaterial, MaterialId } from "@hayzen/contracts";
+import { NOTEBOOK_MIME_TYPE, type CourseId, type CourseMaterial, type MaterialId } from "@hayzen/contracts";
 import type { MaterialCategory, OrganizedMaterialGroup } from "@hayzen/core";
 import {
   BookOpen,
@@ -15,6 +15,7 @@ import {
   GraduationCap,
   Headphones,
   Loader2,
+  NotebookPen,
   Presentation,
   Search,
   Upload,
@@ -32,6 +33,7 @@ export function MaterialIcon({ material, className }: { readonly material: Pick<
   const cls = cx("size-3.5 shrink-0", className);
   if (material.mimeType.startsWith("image/")) return <FileImage className={cls} />;
   if (material.mimeType.startsWith("audio/")) return <Headphones className={cls} />;
+  if (material.mimeType === NOTEBOOK_MIME_TYPE) return <NotebookPen className={cls} />;
   return <FileText className={cls} />;
 }
 

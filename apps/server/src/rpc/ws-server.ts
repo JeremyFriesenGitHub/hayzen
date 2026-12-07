@@ -29,6 +29,7 @@ import type { BrightspaceService } from "../brightspace/sync.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-http.js";
 import { getMcpToolDescriptors } from "../tools/registry.js";
 import { resolveBlobPath, serveBlobHttpRange } from "../materials/blob-store.js";
+import { createNotebook, deleteFolder, deleteNotebook, saveFolder, updateNotebook } from "../materials/notebooks.js";
 import { downloadBrightspaceMaterial, importLocalMaterial } from "../materials/service.js";
 import {
   DEFAULT_LAN_PORT,
@@ -53,7 +54,7 @@ function safeEquals(a: string, b: string): boolean {
 type Principal = { readonly kind: "desktop" } | { readonly kind: "device"; readonly device: PairedDevice };
 
 /**
- * Least privilege for paired companions: study surfaces only (materials, annotations, flashcards, live semester).
+ * Least privilege for paired companions: study surfaces only (materials, notebooks and folders, annotations, flashcards, live semester).
  * Settings, AI providers, MCP config, sync, wipe/export and Inbox approvals stay desktop-only.
  */
 const PAIRED_DEVICE_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodName>([
@@ -65,6 +66,12 @@ const PAIRED_DEVICE_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodN
   "materials.download",
   "materials.readPages",
   "materials.search",
+  "notebooks.create",
+  "notebooks.update",
+  "notebooks.delete",
+  "folders.list",
+  "folders.save",
+  "folders.delete",
   "annotations.list",
   "annotations.upsert",
   "annotations.delete",
@@ -1150,6 +1157,19 @@ async function dispatchUnary(
       }
       return { deleted };
     }
+
+    case "notebooks.create":
+      return createNotebook(store, input as never);
+    case "notebooks.update":
+      return updateNotebook(store, input as never);
+    case "notebooks.delete":
+      return { deleted: await deleteNotebook(store, input.id as never) };
+    case "folders.list":
+      return store.listFolders();
+    case "folders.save":
+      return saveFolder(store, input as never);
+    case "folders.delete":
+      return { deleted: await deleteFolder(store, input.id as never) };
 
     case "annotations.list":
       return store.listAnnotations(input as never);
