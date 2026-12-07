@@ -3,15 +3,19 @@ import { errorMessage } from "~/rpc/client";
 import { cx } from "~/lib/format";
 import { dismissToast, holdToast, toast, useToasts } from "~/lib/toast";
 
-/** Bottom-centre stack of confirmations. Undo runs the toast's action and closes it. */
+/**
+ * Bottom-centre stack of confirmations. Undo runs the toast's action and closes it.
+ * The live region stays mounted even when empty: screen readers only announce changes
+ * to a region they already know about. Errors use role="alert" so they interrupt.
+ */
 export function Toaster() {
   const items = useToasts();
-  if (items.length === 0) return null;
   return (
     <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-4 z-[60] flex flex-col items-center gap-2 px-4">
       {items.map((t) => (
         <div
           key={t.id}
+          role={t.tone === "error" ? "alert" : undefined}
           onPointerEnter={() => holdToast(t.id, true)}
           onPointerLeave={() => holdToast(t.id, false)}
           onFocus={() => holdToast(t.id, true)}

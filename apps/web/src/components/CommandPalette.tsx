@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   BookOpen,
   CalendarClock,
@@ -66,6 +66,9 @@ export function CommandPalette() {
   const exportCalendar = useCalendarExportOptional();
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const activeThread = useRouterState({
+    select: (s) => (s.location.pathname === "/" ? (s.location.search as { thread?: string }).thread : undefined),
+  });
 
   // Global shortcuts (listed in the Keyboard shortcuts sheet, Ctrl/⌘+/).
   useEffect(() => {
@@ -96,6 +99,14 @@ export function CommandPalette() {
         e.preventDefault();
         setPaletteOpen(false);
         setShortcutsOpen((o) => !o);
+      } else if (e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight") && threads.length > 0) {
+        // Previous / next chat, in sidebar order (newest first).
+        e.preventDefault();
+        setPaletteOpen(false);
+        const at = threads.findIndex((t) => t.id === activeThread);
+        const next = e.code === "BracketLeft" ? (at <= 0 ? -1 : at - 1) : Math.min(threads.length - 1, at + 1);
+        const target = threads[next];
+        if (target && target.id !== activeThread) void navigate({ to: "/", search: { thread: target.id } });
       } else if (nav && !e.shiftKey) {
         e.preventDefault();
         setPaletteOpen(false);
@@ -104,7 +115,7 @@ export function CommandPalette() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, setPaletteOpen, toggleSidebar, toggleSideView, requestNewChat, navigate]);
+  }, [paletteOpen, setPaletteOpen, toggleSidebar, toggleSideView, requestNewChat, navigate, threads, activeThread]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -412,8 +423,12 @@ function ShortcutsDialog({ open, onOpenChange }: { readonly open: boolean; reado
     ["Settings", [MOD_KEY, ","]],
     ["Toggle sidebar", [MOD_KEY, "B"]],
     ["Toggle Side View", [MOD_KEY, "J"]],
+    ["Previous chat", [MOD_KEY, "Shift", "["]],
+    ["Next chat", [MOD_KEY, "Shift", "]"]],
     ["Send message", ["Enter"]],
     ["New line in a message", ["Shift", "Enter"]],
+    ["Earlier questions in this chat (empty composer)", ["↑", "↓"]],
+    ["Stop the answer", ["Esc"]],
     ["Flashcards: show answer, then rate 1–4", ["Space"]],
     ["This sheet", [MOD_KEY, "/"]],
   ];
