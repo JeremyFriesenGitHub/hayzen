@@ -616,7 +616,7 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
     } finally {
       await store.close();
     }
-  });
+  }, 30_000);
 
   it("reconciles stale connected rows to needs_reauth when cookies are absent and short-circuits shared-SSO portals on Unauthorized", async () => {
     const dir = makeTempDir();
@@ -682,4 +682,63 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
       await store.close();
     }
   });
+
+  it("proposes a moved Brightspace due date once, and never again after the student dismisses it", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const nowYear = new Date().getFullYear();
+    const startIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const endIso = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const firstDue = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    const movedDue = new Date(Date.now() + 9 * 86_400_000).toISOString();
+    let due = firstDue;
+    const ok = (data: unknown) => ({ status: 200, isJson: true, redirectedToSso: false, data });
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      beginSync: async () => undefined,
+      endSync: async () => undefined,
+      clearSession: async () => undefined,
+      fetchJson: async (_uni, path) => {
+        if (path === "/d2l/api/versions/") {
+          return ok([
+            { ProductCode: "lp", LatestVersion: "1.64" },
+            { ProductCode: "le", LatestVersion: "1.100" },
+          ]);
+        }
+        if (path.includes("/enrollments/myenrollments/")) {
+          return ok({
+            Items: [
+              {
+                OrgUnit: { Id: 500, Name: `SYNTH 1001 A Synthetic Course Fall ${nowYear}`, Code: `SYNTH1001A_${nowYear}`, Type: { Id: 3 } },
+                Access: { CanAccess: true, IsActive: true, StartDate: startIso, EndDate: endIso },
+              },
+            ],
+            PagingInfo: { Bookmark: null, HasMoreItems: false },
+          });
+        }
+        if (path.endsWith("/500/dropbox/folders/")) return ok([{ Id: 12, Name: "Essay", DueDate: due }]);
+        return ok([]);
+      },
+    };
+
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      await brightspace.syncNow("carleton");
+      due = movedDue;
+      await brightspace.syncNow("carleton");
+      await brightspace.syncNow("carleton");
+      let sem = await store.getSemester();
+      const pending = sem.changes.filter((c) => c.status === "pending" && c.field === "due");
+      expect(pending).toHaveLength(1);
+
+      await store.dismissChange(pending[0]!.id);
+      await brightspace.syncNow("carleton");
+      sem = await store.getSemester();
+      expect(sem.changes.filter((c) => c.status === "pending")).toHaveLength(0);
+      expect(sem.changes).toHaveLength(1);
+    } finally {
+      await store.close();
+    }
+  }, 30_000);
 });

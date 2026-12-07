@@ -911,7 +911,26 @@ export class SqliteEngine {
       const insChg = this.activeDb.prepare(
         "INSERT INTO changes (id, status, created_at, json) VALUES (?, ?, ?, ?)",
       );
+      // The stored value stays put until the student approves, so every later sync sees the same
+      // difference. Propose it once: skip it while it is pending, and after it was dismissed or undone.
+      const proposalKey = (entityId: string, field: string, newValue: unknown) =>
+        `${entityId}|${field}|${JSON.stringify(newValue ?? null)}`;
+      const alreadyProposed = new Set(
+        (
+          this.activeDb
+            .prepare("SELECT json FROM changes WHERE status IN ('pending', 'dismissed', 'undone')")
+            .all() as Array<{ json: string }>
+        ).map((r) => {
+          const c = JSON.parse(r.json) as Change;
+          return proposalKey(c.entityId, c.field, c.newValue);
+        }),
+      );
+      let changesProposed = 0;
       for (const p of payload.proposedChanges) {
+        const key = proposalKey(p.entityId, p.field, p.newValue);
+        if (alreadyProposed.has(key)) continue;
+        alreadyProposed.add(key);
+        changesProposed += 1;
         const chg: Change = {
           id: `chg_${randomUUID().slice(0, 12)}` as ChangeId,
           ...(p.courseId !== undefined ? { courseId: p.courseId } : {}),
@@ -955,7 +974,7 @@ export class SqliteEngine {
       const revision = this.bumpRevision();
       return {
         coursesSynced: payload.courses.length,
-        changesProposed: payload.proposedChanges.length,
+        changesProposed,
         revision,
       };
     });
