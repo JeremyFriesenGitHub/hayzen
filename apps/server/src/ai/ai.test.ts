@@ -89,6 +89,15 @@ function fakeStore() {
       t.messageCount++;
       return message;
     },
+    async truncateThread(id: ThreadId, fromMessageId: string) {
+      const t = threads.get(id);
+      const at = t?.messages.findIndex((m) => m.id === fromMessageId) ?? -1;
+      if (!t || at < 0) throw new Error("no message");
+      const removed = t.messages.length - at;
+      t.messages.splice(at);
+      t.messageCount = t.messages.length;
+      return removed;
+    },
   };
   return { store: store as unknown as SemesterStore, metas, threads, sources };
 }
@@ -257,4 +266,73 @@ describe("AiService chat", () => {
     const [thread] = [...threads.values()];
     expect(thread?.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
   });
+
+  it("regenerates or edits by replacing the last exchange instead of appending to it", async () => {
+    const { store, threads } = fakeStore();
+    const ai = createAiService({ store, secrets: memorySecrets(), modelFactory: textModel(["Answer one."]) });
+    await ai.saveProvider({ id: "anthropic", apiKey: "sk-test" });
+    const first = await collect(ai.streamChat({ prompt: "Whn is my midterm?" }, new AbortController().signal));
+    const threadId = first.at(-1)!.threadId;
+    const userMessage = threads.get(threadId)!.messages[0]!;
+
+    const again = await collect(
+      ai.streamChat({ threadId, prompt: "When is my midterm?", replaceFromMessageId: userMessage.id }, new AbortController().signal),
+    );
+    expect(again.at(-1)?.type).toBe("done");
+    const messages = threads.get(threadId)!.messages;
+    expect(messages.map((m) => [m.role, m.content])).toEqual([
+      ["user", "When is my midterm?"],
+      ["assistant", "Answer one."],
+    ]);
+  });
+
+  it("refuses to replace a message that isn't a user message in this thread", async () => {
+    const { store, threads } = fakeStore();
+    const ai = createAiService({ store, secrets: memorySecrets(), modelFactory: textModel(["Hi."]) });
+    await ai.saveProvider({ id: "anthropic", apiKey: "sk-test" });
+    const first = await collect(ai.streamChat({ prompt: "Hello" }, new AbortController().signal));
+    const threadId = first.at(-1)!.threadId;
+    const assistant = threads.get(threadId)!.messages[1]!;
+
+    const events = await collect(
+      ai.streamChat({ threadId, prompt: "Hello", replaceFromMessageId: assistant.id }, new AbortController().signal),
+    );
+    expect(events.map((e) => e.type)).toEqual(["error"]);
+    expect(threads.get(threadId)!.messages).toHaveLength(2);
+  });
+
+  it("keeps the part of an answer that arrived before the student stopped it", async () => {
+    const { store, threads } = fakeStore();
+    const ai = createAiService({ store, secrets: memorySecrets(), modelFactory: textModel(["Start by ", "reviewing", " chapter 3."]) });
+    await ai.saveProvider({ id: "anthropic", apiKey: "sk-test" });
+    const controller = new AbortController();
+    const events: ChatEvent[] = [];
+    for await (const e of ai.streamChat({ prompt: "How do I study?" }, controller.signal)) {
+      events.push(e);
+      if (e.type === "text-delta") controller.abort();
+    }
+    const done = events.at(-1);
+    expect(done?.type).toBe("done");
+    if (done?.type === "done") {
+      expect(done.message.stopped).toBe(true);
+      expect(done.message.content).toBe("Start by ");
+    }
+    expect(threads.get(done!.threadId)!.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
 });
+
+/** Streams the given text chunks as one plain answer, with no tool calls. */
+function textModel(chunks: ReadonlyArray<string>): ModelFactory {
+  return async () =>
+    new MockLanguageModelV1({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            ...chunks.map((textDelta): LanguageModelV1StreamPart => ({ type: "text-delta", textDelta })),
+            { type: "finish", finishReason: "stop", usage } as LanguageModelV1StreamPart,
+          ],
+        }),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    }) as unknown as LanguageModelV1;
+}

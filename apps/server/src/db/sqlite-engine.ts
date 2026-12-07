@@ -28,6 +28,7 @@ import {
   type DegreeAuditSummary,
   type DueAt,
   type ExamEvent,
+  type MessageId,
   type Receipt,
   type ReceiptId,
   type SemesterOrigin,
@@ -1298,6 +1299,20 @@ export class SqliteEngine {
       this.activeDb.exec("ROLLBACK;");
       throw err;
     }
+  }
+
+  truncateThread(threadId: ThreadId, fromMessageId: MessageId): number {
+    const target = this.activeDb
+      .prepare("SELECT rowid AS rid, created_at FROM chat_messages WHERE id = ? AND thread_id = ?")
+      .get(fromMessageId, threadId) as { rid: number; created_at: string } | undefined;
+    if (!target) throw new HayzenRpcError("NotFound", "That message is no longer in this conversation.");
+    // Same order getThread uses: created_at, then insertion order.
+    const res = this.activeDb
+      .prepare(
+        "DELETE FROM chat_messages WHERE thread_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))",
+      )
+      .run(threadId, target.created_at, target.created_at, target.rid);
+    return Number(res.changes);
   }
 
   listMaterials(courseId?: Parameters<typeof matOps.listMaterialsDb>[1]) { return matOps.listMaterialsDb(this.activeDb, courseId); }

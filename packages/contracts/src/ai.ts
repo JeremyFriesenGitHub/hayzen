@@ -76,6 +76,8 @@ export const ChatMessageSchema = z.object({
   contextItems: z.array(ChatContextItemSchema).default([]),
   providerId: AiProviderIdSchema.optional(),
   model: z.string().optional(),
+  /** The student stopped this answer part-way; `content` is what arrived before the stop. */
+  stopped: z.boolean().optional(),
   createdAt: z.string().datetime({ offset: true }),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;

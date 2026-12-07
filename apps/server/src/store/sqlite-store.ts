@@ -273,6 +273,7 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     renameThread: (threadId, title) => call("renameThread", threadId, title),
     deleteThread: (threadId) => call("deleteThread", threadId),
     appendMessage: (message) => call("appendMessage", message),
+    truncateThread: (threadId, fromMessageId) => call("truncateThread", threadId, fromMessageId),
 
     listMaterials: (courseId) => call("listMaterials", courseId),
     getMaterial: (id) => call("getMaterial", id),

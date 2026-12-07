@@ -340,6 +340,24 @@ export function createAiService(deps: AiServiceDeps): AiService {
       }
       threadId = existing.id;
       history = existing.messages;
+      if (input.replaceFromMessageId) {
+        // Regenerate / edit: drop the replaced user message and everything after it.
+        const at = history.findIndex((m) => m.id === input.replaceFromMessageId);
+        if (at < 0 || history[at]?.role !== "user") {
+          yield { type: "error", threadId, code: "NotFound", message: "That message is no longer in this conversation." };
+          return;
+        }
+        await store.truncateThread(threadId, input.replaceFromMessageId);
+        history = history.slice(0, at);
+      }
+    } else if (input.replaceFromMessageId) {
+      yield {
+        type: "error",
+        threadId: `thr_unsaved_${randomUUID()}` as ThreadId,
+        code: "Invalid",
+        message: "Replacing a message needs its conversation.",
+      };
+      return;
     } else {
       const title = input.prompt.replace(/\s+/g, " ").trim().slice(0, 60) || "New chat";
       threadId = (await store.createThread(title)).id;
@@ -372,6 +390,40 @@ export function createAiService(deps: AiServiceDeps): AiService {
     const proposedChangeIds: string[] = [];
     let text = "";
     let model = "";
+
+    /** Verifies citations against this turn's tool results and saves the answer. */
+    async function* finish(wasStopped: boolean): AsyncGenerator<ChatEvent> {
+      const { verifiedSourceIds, invalidSourceIds } = verifyCitations(text, allowedSourceIds);
+      const invalid = new Set(invalidSourceIds);
+      const content = invalid.size
+        ? text.replace(/\s?\[S:([A-Za-z0-9_.:-]+)\]/g, (m, id: string) => (invalid.has(id) ? "" : m))
+        : text;
+      for (const sourceId of verifiedSourceIds) {
+        yield { type: "citation", threadId, sourceId };
+      }
+      const message = await store.appendMessage({
+        id: assistantId,
+        threadId,
+        role: "assistant",
+        content,
+        verifiedSourceIds: [...verifiedSourceIds],
+        unverifiedClaims: invalid.size > 0,
+        toolCalls,
+        proposedChangeIds,
+        contextItems: [],
+        providerId: providerId as AiProviderId,
+        model,
+        ...(wasStopped ? { stopped: true } : {}),
+        createdAt: new Date().toISOString(),
+      });
+      yield { type: "done", threadId, message };
+    }
+
+    /** A stop keeps whatever already arrived; with nothing yet, the turn just ends. */
+    async function* stopped(): AsyncGenerator<ChatEvent> {
+      if (text.trim()) yield* finish(true);
+      else yield { type: "error", threadId, code: "Cancelled", message: "Stopped." };
+    }
 
     try {
       const spec = await resolveSpec(providerId, input.model);
@@ -476,37 +528,13 @@ export function createAiService(deps: AiServiceDeps): AiService {
       }
 
       if (controller.signal.aborted) {
-        yield { type: "error", threadId, code: "Cancelled", message: "Stopped." };
+        yield* stopped();
         return;
       }
-
-      const { verifiedSourceIds, invalidSourceIds } = verifyCitations(text, allowedSourceIds);
-      const invalid = new Set(invalidSourceIds);
-      const content = invalid.size
-        ? text.replace(/\s?\[S:([A-Za-z0-9_.:-]+)\]/g, (m, id: string) => (invalid.has(id) ? "" : m))
-        : text;
-      for (const sourceId of verifiedSourceIds) {
-        yield { type: "citation", threadId, sourceId };
-      }
-
-      const message = await store.appendMessage({
-        id: assistantId,
-        threadId,
-        role: "assistant",
-        content,
-        verifiedSourceIds: [...verifiedSourceIds],
-        unverifiedClaims: invalid.size > 0,
-        toolCalls,
-        proposedChangeIds,
-        contextItems: [],
-        providerId,
-        model,
-        createdAt: new Date().toISOString(),
-      });
-      yield { type: "done", threadId, message };
+      yield* finish(false);
     } catch (err) {
       if (controller.signal.aborted) {
-        yield { type: "error", threadId, code: "Cancelled", message: "Stopped." };
+        yield* stopped();
       } else if (err instanceof HayzenRpcError) {
         yield { type: "error", threadId, code: err.code, message: safeErrorMessage(err) };
       } else {

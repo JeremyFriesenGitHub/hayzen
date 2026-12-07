@@ -22,6 +22,7 @@ import {
   CourseIdSchema,
   CourseSchema,
   DueAtSchema,
+  MessageIdSchema,
   ReceiptSchema,
   SemesterOriginSchema,
   SemesterViewSchema,
@@ -409,6 +410,11 @@ export const RPC_METHODS = {
       providerId: AiProviderIdSchema.optional(),
       model: z.string().min(1).max(160).optional(),
       contextItems: z.array(ChatContextItemSchema).max(12).optional(),
+      /**
+       * Regenerate / edit: this user message and everything after it are removed from the
+       * thread before `prompt` is sent in its place. Requires `threadId`.
+       */
+      replaceFromMessageId: MessageIdSchema.optional(),
     }),
     output: ChatEventSchema,
   }),

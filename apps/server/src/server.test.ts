@@ -70,6 +70,18 @@ describe("SqliteSemesterStore", () => {
       expect(renamed.title).toBe("Midterm plan");
       await expect(store.renameThread(thread.id, "   ")).rejects.toThrow();
 
+      // Regenerate / edit: truncating from a message removes it and everything after it.
+      const at = (s: number) => new Date(Date.UTC(2026, 9, 1, 12, 0, s)).toISOString();
+      const msg = (id: string, role: "user" | "assistant", s: number) =>
+        store.appendMessage({ id: id as never, threadId: thread.id, role, content: id, verifiedSourceIds: [], unverifiedClaims: false, toolCalls: [], proposedChangeIds: [], contextItems: [], createdAt: at(s) });
+      await msg("m1", "user", 1);
+      await msg("m2", "assistant", 2);
+      await msg("m3", "user", 3);
+      await msg("m4", "assistant", 3);
+      expect(await store.truncateThread(thread.id, "m3" as never)).toBe(2);
+      expect((await store.getThread(thread.id))?.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
+      await expect(store.truncateThread(thread.id, "m3" as never)).rejects.toThrow(/no longer/);
+
       const settings = await store.updateSettings({ themeId: "grove", contrast: "more", textSize: "large", clock: "24h", reminders: true });
       expect(settings).toMatchObject({ themeId: "grove", contrast: "more", textSize: "large", clock: "24h", reminders: true });
       expect((await store.getSettings()).themeId).toBe("grove");

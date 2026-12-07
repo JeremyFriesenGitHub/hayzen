@@ -38,6 +38,7 @@ import type {
   MaterialAnnotation,
   MaterialId,
   MaterialPage,
+  MessageId,
   MaterialSearchHit,
   NormalizedRect,
   ProviderConfig,
@@ -277,6 +278,8 @@ export interface SemesterStore {
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<ChatThread>;
   readonly deleteThread: (threadId: ThreadId) => Promise<boolean>;
   readonly appendMessage: (message: ChatMessage) => Promise<ChatMessage>;
+  /** Removes `fromMessageId` and every later message in the thread; returns how many went. */
+  readonly truncateThread: (threadId: ThreadId, fromMessageId: MessageId) => Promise<number>;
 
   // Course Materials, Live Annotations & Flashcards
   readonly listMaterials: (courseId?: CourseId) => Promise<ReadonlyArray<CourseMaterial>>;
@@ -369,6 +372,8 @@ export interface AiService {
       providerId?: AiProviderId | undefined;
       model?: string | undefined;
       contextItems?: ReadonlyArray<ChatContextItem> | undefined;
+      /** Regenerate / edit: replace this user message and everything after it. */
+      replaceFromMessageId?: MessageId | undefined;
     },
     signal: AbortSignal,
   ) => AsyncIterable<ChatEvent>;
