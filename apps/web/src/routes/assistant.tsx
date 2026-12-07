@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { InlineError, Stat } from "~/components/bits";
 import { Button } from "~/components/ui/button";
+import { Skeleton } from "~/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { ChatMarkdown, type ChatMarkdownRenderers } from "~/components/chat/ChatMarkdown";
 import { SendButton, StopButton } from "~/components/chat/ComposerActions";
@@ -466,6 +467,40 @@ function EmptyState({ onStarter, blocked }: { readonly onStarter: (prompt: strin
   );
 }
 
+function ThreadSkeleton({ visible }: { readonly visible: boolean }) {
+  if (!visible) return <div className="h-full" aria-busy="true" />;
+  return (
+    <div
+      role="status"
+      aria-label="Loading conversation"
+      aria-busy="true"
+      className="enter mx-auto w-full max-w-(--chat-content-max-width) space-y-6 px-(--workspace-gutter-start) pb-6 pt-6"
+    >
+      <div className="flex justify-end">
+        <Skeleton shape="card" className="h-11 w-56 rounded-2xl" />
+      </div>
+      <div className="flex gap-3">
+        <Skeleton shape="block" className="mt-0.5 size-5 flex-none rounded-[5px]" />
+        <div className="min-w-0 flex-1 space-y-2.5 pt-0.5">
+          <Skeleton className="h-3.5 w-3/4" />
+          <Skeleton className="h-3.5 w-full" />
+          <Skeleton className="h-3.5 w-2/3" />
+        </div>
+      </div>
+      <div className="flex justify-end">
+        <Skeleton shape="card" className="h-10 w-44 rounded-2xl" />
+      </div>
+      <div className="flex gap-3">
+        <Skeleton shape="block" className="mt-0.5 size-5 flex-none rounded-[5px]" />
+        <div className="min-w-0 flex-1 space-y-2.5 pt-0.5">
+          <Skeleton className="h-3.5 w-5/6" />
+          <Skeleton className="h-3.5 w-1/2" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // Page
 // ═════════════════════════════════════════════════════════════════════════════
@@ -489,6 +524,8 @@ interface SendOptions {
 
 /** How long a stop waits for the server to hand back the partial answer before giving up on it. */
 const STOP_GRACE_MS = 4000;
+/** Wait briefly before painting a skeleton so fast local SQLite reads never flicker. */
+const THREAD_SKELETON_DELAY_MS = 120;
 
 export default function AssistantPage() {
   const { transport, mode, reloadThreads } = useHayzen();
@@ -501,6 +538,9 @@ export default function AssistantPage() {
   const providerState = useProviders();
 
   const [messages, setMessages] = useState<ReadonlyArray<ChatMessage>>([]);
+  const [loadedThreadId, setLoadedThreadId] = useState<ThreadId | null>(null);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [turn, setTurn] = useState<Turn | null>(null);
   const [draft, setDraft] = useState(search.send ? "" : (search.q ?? ""));
@@ -518,11 +558,24 @@ export default function AssistantPage() {
 
   const providerReady = providerState.providers === null ? null : providerState.selected !== null;
   const running = turn?.running ?? false;
+  const loadingThread =
+    threadId !== null &&
+    loadedThreadId !== threadId &&
+    loadError === null &&
+    !(turn?.running && turnThread.current === threadId);
 
   const { showPill, scrollToEnd } = useTimelineFollow(
     scroller,
     `${threadId}:${messages.length}:${turn?.text.length}:${turn?.tools.length}:${turn?.proposed.length}:${turn?.error}`,
   );
+
+  /** Focus the composer without stealing focus from sidebar rename/filter or open modals (t3code pattern, MIT). */
+  const focusComposerIfSafe = useCallback(() => {
+    const active = document.activeElement;
+    if (active?.matches("[data-sidebar-row] input, [data-sidebar-filter]")) return;
+    if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]:not(#composer-slash-menu)')) return;
+    inputRef.current?.focus();
+  }, []);
 
   /** Drops the in-flight stream on this client without waiting for the server. */
   const detach = useCallback(() => {
@@ -532,14 +585,28 @@ export default function AssistantPage() {
   }, []);
 
   useEffect(() => {
+    if (!loadingThread) {
+      setShowSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSkeleton(true), THREAD_SKELETON_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [loadingThread]);
+
+  useEffect(() => {
     setEditing(null);
     setHistory(PROMPT_HISTORY_IDLE);
     scrollToEnd();
     if (!threadId) {
       if (!turn?.running) setMessages([]);
+      setLoadedThreadId(null);
+      setLoadError(null);
       return;
     }
-    if (turn?.running && turnThread.current === threadId) return;
+    if (turn?.running && turnThread.current === threadId) {
+      setLoadedThreadId(threadId);
+      return;
+    }
     // Switching away from another thread while it streams: detach its UI turn state so streams never cross-pollinate.
     if (turn && turnThread.current !== threadId) {
       detach();
@@ -547,16 +614,31 @@ export default function AssistantPage() {
       turnThread.current = null;
     }
     let alive = true;
+    setMessages([]);
     setLoadError(null);
     transport.call("chat.thread.get", { threadId }).then(
-      (t) => alive && setMessages(t.messages),
-      (e) => alive && setLoadError(errorMessage(e)),
+      (t) => {
+        if (!alive) return;
+        setMessages(t.messages);
+        setLoadedThreadId(threadId);
+      },
+      (e) => {
+        if (!alive) return;
+        setLoadError(errorMessage(e));
+        setLoadedThreadId(null);
+      },
     );
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId, transport]);
+  }, [threadId, transport, reloadNonce]);
+
+  // Focus the composer whenever the student switches threads or opens a fresh chat.
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(focusComposerIfSafe);
+    return () => window.cancelAnimationFrame(frame);
+  }, [threadId, focusComposerIfSafe]);
 
   useEffect(() => detach, [detach]);
 
@@ -573,6 +655,7 @@ export default function AssistantPage() {
     };
     if (!tid || !cancelRef.current) {
       giveUp();
+      inputRef.current?.focus();
       return;
     }
     setTurn((t) => (t ? { ...t, stopping: true } : t));
@@ -584,6 +667,7 @@ export default function AssistantPage() {
     );
     window.clearTimeout(stopTimer.current);
     stopTimer.current = window.setTimeout(giveUp, STOP_GRACE_MS);
+    inputRef.current?.focus();
   }, [transport, detach, reloadThreads]);
 
   // "New chat" from the sidebar / palette.
@@ -594,6 +678,8 @@ export default function AssistantPage() {
     detach();
     setTurn(null);
     setMessages([]);
+    setLoadedThreadId(null);
+    setLoadError(null);
     setDraft("");
     setEditing(null);
     turnThread.current = null;
@@ -641,6 +727,7 @@ export default function AssistantPage() {
               streamThreadId = evt.threadId;
               turnThread.current = evt.threadId;
               activeThreadRef.current = evt.threadId;
+              setLoadedThreadId(evt.threadId);
               void navigate({ search: { thread: evt.threadId }, replace: true });
             }
             // Ignore late events if the user navigated to a different thread.
@@ -738,14 +825,22 @@ export default function AssistantPage() {
     if (!search.send) autoSent.current = false;
   }, [search.send]);
 
-  // Esc stops an answer from anywhere on the page, unless a dialog or menu wants it.
+  // Esc stops an answer when streaming, or returns focus to the composer when idle on the page.
   useEffect(() => {
-    if (!running) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
       if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
-      e.preventDefault();
-      stop();
+      if (running) {
+        e.preventDefault();
+        stop();
+        return;
+      }
+      const active = document.activeElement;
+      if (active?.matches("input, textarea, select, [contenteditable='true']")) return;
+      if (active !== inputRef.current) {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -774,6 +869,7 @@ export default function AssistantPage() {
   const cancelEdit = () => {
     setEditing(null);
     setDraft("");
+    inputRef.current?.focus();
   };
   const regenerate = (answerIndex: number) => {
     const question = shown[answerIndex - 1];
@@ -786,7 +882,7 @@ export default function AssistantPage() {
 
   const recallable = useMemo(() => promptHistory(messages.filter((m) => m.role === "user").map((m) => m.content)), [messages]);
 
-  const empty = messages.length === 0 && !turn;
+  const empty = !loadingThread && loadError === null && messages.length === 0 && !turn;
 
   const blocked: ReactNode | null =
     providerReady === false ? (
@@ -821,7 +917,16 @@ export default function AssistantPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-          {empty ? (
+          {loadingThread ? (
+            <ThreadSkeleton visible={showSkeleton} />
+          ) : loadError && messages.length === 0 && !turn ? (
+            <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-start gap-2.5 px-(--workspace-gutter-start) pt-8">
+              <InlineError message={loadError} />
+              <Button size="xs" variant="outline" onClick={() => setReloadNonce((n) => n + 1)}>
+                <RotateCcw /> Try again
+              </Button>
+            </div>
+          ) : empty ? (
             <EmptyState onStarter={send} blocked={blocked} />
           ) : (
             <ol className="mx-auto w-full max-w-(--chat-content-max-width) space-y-6 px-(--workspace-gutter-start) pb-6 pt-6">
@@ -886,7 +991,7 @@ export default function AssistantPage() {
             </ol>
           )}
         </div>
-        {showPill && !empty && <ScrollToEndButton onClick={() => scrollToEnd(true)} />}
+        {showPill && !empty && !loadingThread && <ScrollToEndButton onClick={() => scrollToEnd(true)} />}
       </div>
 
       <div className="flex-none px-(--workspace-gutter-start) pb-3 sm:pb-4">

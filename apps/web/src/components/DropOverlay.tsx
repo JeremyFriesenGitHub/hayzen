@@ -80,15 +80,23 @@ export function DropOverlay() {
         })
         .finally(() => setPhase({ kind: "idle" }));
     };
+    const onReset = () => {
+      depth.current = 0;
+      if (!latest.current.busy) setPhase({ kind: "idle" });
+    };
     window.addEventListener("dragenter", onEnter);
     window.addEventListener("dragover", onOver);
     window.addEventListener("dragleave", onLeave);
     window.addEventListener("drop", onDrop);
+    window.addEventListener("dragend", onReset);
+    window.addEventListener("blur", onReset);
     return () => {
       window.removeEventListener("dragenter", onEnter);
       window.removeEventListener("dragover", onOver);
       window.removeEventListener("dragleave", onLeave);
       window.removeEventListener("drop", onDrop);
+      window.removeEventListener("dragend", onReset);
+      window.removeEventListener("blur", onReset);
     };
   }, []);
 
