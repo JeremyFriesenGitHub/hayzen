@@ -3,6 +3,7 @@ import { createBrightspaceService } from "./brightspace/sync.js";
 import { createDevFileSecretStore } from "./secrets/file-secret-store.js";
 import { createSqliteSemesterStore } from "./store/sqlite-store.js";
 import { startRpcServer, type StartedRpcServer } from "./rpc/ws-server.js";
+import { createNotificationScheduler, type DesktopNotifier } from "./notifications/scheduler.js";
 
 export interface CreateServerOptions {
   readonly dataDir: string;
@@ -16,6 +17,8 @@ export interface CreateServerOptions {
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
   /** Bind address; loopback by default. `0.0.0.0` only when iPad pairing over Wi-Fi is enabled. */
   readonly host?: string | undefined;
+  /** Desktop notifications (Electron main). Without one, nothing is scheduled. */
+  readonly notifier?: DesktopNotifier | undefined;
 }
 
 export interface HayzenServerInstance extends StartedRpcServer {
@@ -81,6 +84,10 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     };
   }
 
+  const notifications = options.notifier
+    ? createNotificationScheduler({ store, notifier: options.notifier, dataDir: options.dataDir })
+    : undefined;
+
   const rpc = await startRpcServer({
     version: "2.0.0-alpha.1",
     dataDir: options.dataDir,
@@ -93,6 +100,7 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     token: options.token,
     allowedOrigins: options.allowedOrigins,
     host: options.host,
+    notifications,
   });
 
   return {
@@ -100,6 +108,7 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     store,
     async close() {
       ai.close?.();
+      notifications?.close();
       await rpc.close();
       await store.close();
     },

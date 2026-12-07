@@ -245,6 +245,13 @@ function examUid(e: ExamEvent, used: Set<string>): string {
   return uid;
 }
 
+/** The downloadable file: `hayzen-fall-2026.ics`, its text and how many events it holds. */
+export function semesterCalendarFile(semester: SemesterView, opts: IcsOptions): { filename: string; ics: string; eventCount: number } {
+  const ics = buildSemesterIcs(semester, opts);
+  const slug = (semester.termLabel || "semester").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+  return { filename: `hayzen-${slug || "semester"}.ics`, ics, eventCount: icsEventCount(ics) };
+}
+
 /** Number of events in an ICS string (for "N events saved"). */
 export function icsEventCount(ics: string): number {
   return ics.split("\r\nBEGIN:VEVENT\r\n").length - 1;

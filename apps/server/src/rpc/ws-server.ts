@@ -21,7 +21,7 @@ import {
   type RpcServerFrame,
 } from "@hayzen/contracts";
 import type { AiService, BrightspaceBridge, SemesterStore, SecretStore } from "../interfaces.js";
-import { listUniversitySummaries } from "@hayzen/core";
+import { listUniversitySummaries, semesterCalendarFile } from "@hayzen/core";
 import { syncUniversityAll } from "../connectors/university-sync.js";
 import type { BrightspaceService } from "../brightspace/sync.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-http.js";
@@ -35,6 +35,7 @@ import {
   type PairingService,
 } from "../sync/pairing.js";
 import { IPAD_MANIFEST_JSON, IPAD_PWA_HTML } from "../sync/ipad-pwa.js";
+import type { NotificationScheduler } from "../notifications/scheduler.js";
 
 function safeEquals(a: string, b: string): boolean {
   const ba = Buffer.from(a, "utf8");
@@ -124,6 +125,8 @@ export interface RpcServerDeps {
    */
   readonly host?: string | undefined;
   readonly pairing?: PairingService | undefined;
+  /** Present only when the desktop attached a notifier. */
+  readonly notifications?: NotificationScheduler | undefined;
 }
 
 export interface StartedRpcServer {
@@ -833,6 +836,7 @@ async function dispatchUnary(
       };
     case "data.wipeAll": {
       await store.wipeAll();
+      ctx.deps.notifications?.reset();
       // Revoke all paired devices and close their sockets.
       for (const dev of ctx.pairing.listDevices()) {
         ctx.pairing.revokeDevice(dev.deviceId);
@@ -850,6 +854,13 @@ async function dispatchUnary(
       ]);
       return { wiped: true };
     }
+
+    case "calendar.exportIcs": {
+      const [semester, settings] = await Promise.all([store.getSemester(), store.getSettings()]);
+      return semesterCalendarFile(semester, { now: new Date(), tz: settings.timezone });
+    }
+    case "notifications.test":
+      return { shown: ctx.deps.notifications?.test() ?? false };
 
     case "mcp.status": {
       const settings = await store.getSettings();
