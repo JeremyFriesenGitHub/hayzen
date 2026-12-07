@@ -278,6 +278,7 @@ export interface SemesterStore {
   readonly getThread: (threadId: ThreadId) => Promise<ChatThreadDetail | null>;
   readonly createThread: (title: string) => Promise<ChatThread>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<ChatThread>;
+  readonly setThreadPinned: (threadId: ThreadId, pinned: boolean) => Promise<ChatThread>;
   readonly deleteThread: (threadId: ThreadId) => Promise<boolean>;
   readonly appendMessage: (message: ChatMessage) => Promise<ChatMessage>;
   /** Removes `fromMessageId` and every later message in the thread; returns how many went. */

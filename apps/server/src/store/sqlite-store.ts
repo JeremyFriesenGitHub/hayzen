@@ -271,6 +271,7 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     getThread: (threadId) => call("getThread", threadId),
     createThread: (title) => call("createThread", title),
     renameThread: (threadId, title) => call("renameThread", threadId, title),
+    setThreadPinned: (threadId, pinned) => call("setThreadPinned", threadId, pinned),
     deleteThread: (threadId) => call("deleteThread", threadId),
     appendMessage: (message) => call("appendMessage", message),
     truncateThread: (threadId, fromMessageId) => call("truncateThread", threadId, fromMessageId),

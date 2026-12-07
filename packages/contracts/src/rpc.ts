@@ -430,6 +430,12 @@ export const RPC_METHODS = {
     input: z.object({ threadId: ThreadIdSchema, title: z.string().trim().min(1).max(80) }),
     output: ChatThreadSchema,
   }),
+  "chat.thread.pin": defineMethod({
+    name: "chat.thread.pin",
+    kind: "unary",
+    input: z.object({ threadId: ThreadIdSchema, pinned: z.boolean() }),
+    output: ChatThreadSchema,
+  }),
   "chat.thread.delete": defineMethod({
     name: "chat.thread.delete",
     kind: "unary",

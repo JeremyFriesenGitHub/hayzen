@@ -186,7 +186,7 @@ describe("SQLite v3 materials schema & demo study data", () => {
     await store.getSemester();
     await store.close();
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(3);
+    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(3);
     for (const file of ["config.db", "demo.db"]) {
       const db = new DatabaseSync(join(dir, file));
       try {

@@ -820,6 +820,8 @@ async function dispatchUnary(
       return { cancelled: ai.cancelChat(input.threadId as never) };
     case "chat.thread.rename":
       return store.renameThread(input.threadId as never, input.title as string);
+    case "chat.thread.pin":
+      return store.setThreadPinned(input.threadId as never, Boolean(input.pinned));
     case "chat.thread.delete":
       return { deleted: await store.deleteThread(input.threadId as never) };
 

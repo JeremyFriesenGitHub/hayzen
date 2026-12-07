@@ -68,7 +68,18 @@ describe("SqliteSemesterStore", () => {
       const thread = await store.createThread("Exam prep");
       const renamed = await store.renameThread(thread.id, "  Midterm plan  ");
       expect(renamed.title).toBe("Midterm plan");
+      expect(renamed.pinnedAt).toBeNull();
       await expect(store.renameThread(thread.id, "   ")).rejects.toThrow();
+
+      // Pinning keeps important study threads above newer unpinned chats.
+      const newer = await store.createThread("Quick question");
+      const pinned = await store.setThreadPinned(thread.id, true);
+      expect(typeof pinned.pinnedAt).toBe("string");
+      expect((await store.listThreads()).map((t) => t.id)).toEqual([thread.id, newer.id]);
+      expect((await store.getThread(thread.id))?.pinnedAt).toBe(pinned.pinnedAt);
+      const unpinned = await store.setThreadPinned(thread.id, false);
+      expect(unpinned.pinnedAt).toBeNull();
+      await expect(store.setThreadPinned("thr_missing" as never, true)).rejects.toThrow(/not found/i);
 
       // Regenerate / edit: truncating from a message removes it and everything after it.
       const at = (s: number) => new Date(Date.UTC(2026, 9, 1, 12, 0, s)).toISOString();
@@ -85,6 +96,8 @@ describe("SqliteSemesterStore", () => {
       const settings = await store.updateSettings({ themeId: "grove", contrast: "more", textSize: "large", clock: "24h", reminders: true });
       expect(settings).toMatchObject({ themeId: "grove", contrast: "more", textSize: "large", clock: "24h", reminders: true });
       expect((await store.getSettings()).themeId).toBe("grove");
+      const afterPartial = await store.updateSettings({ theme: "light", themeId: undefined });
+      expect(afterPartial).toMatchObject({ theme: "light", themeId: "grove", contrast: "more", textSize: "large", clock: "24h", reminders: true });
     } finally {
       await store.close();
     }

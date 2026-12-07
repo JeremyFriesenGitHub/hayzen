@@ -87,6 +87,7 @@ export const ChatThreadSchema = z.object({
   title: z.string(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
+  pinnedAt: z.string().datetime({ offset: true }).nullable().optional(),
   messageCount: z.number().int().min(0),
 });
 export type ChatThread = z.infer<typeof ChatThreadSchema>;

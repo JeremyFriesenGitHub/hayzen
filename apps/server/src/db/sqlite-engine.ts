@@ -1264,17 +1264,18 @@ export class SqliteEngine {
   listThreads(): ChatThread[] {
     const rows = this.activeDb
       .prepare(
-        `SELECT t.id, t.title, t.created_at, t.updated_at, COUNT(m.id) AS message_count
+        `SELECT t.id, t.title, t.created_at, t.updated_at, t.pinned_at, COUNT(m.id) AS message_count
          FROM chat_threads t
          LEFT JOIN chat_messages m ON m.thread_id = t.id
          GROUP BY t.id
-         ORDER BY t.updated_at DESC`,
+         ORDER BY (t.pinned_at IS NOT NULL) DESC, t.pinned_at DESC, t.updated_at DESC`,
       )
       .all() as {
       id: string;
       title: string;
       created_at: string;
       updated_at: string;
+      pinned_at: string | null;
       message_count: number;
     }[];
     return rows.map((r) => ({
@@ -1282,15 +1283,16 @@ export class SqliteEngine {
       title: r.title,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
+      pinnedAt: r.pinned_at ?? null,
       messageCount: Number(r.message_count),
     }));
   }
 
   getThread(threadId: ThreadId): ChatThreadDetail | null {
     const t = this.activeDb
-      .prepare("SELECT id, title, created_at, updated_at FROM chat_threads WHERE id = ?")
+      .prepare("SELECT id, title, created_at, updated_at, pinned_at FROM chat_threads WHERE id = ?")
       .get(threadId) as
-      | { id: string; title: string; created_at: string; updated_at: string }
+      | { id: string; title: string; created_at: string; updated_at: string; pinned_at: string | null }
       | undefined;
     if (!t) return null;
     const msgRows = this.activeDb
@@ -1302,6 +1304,7 @@ export class SqliteEngine {
       title: t.title,
       createdAt: t.created_at,
       updatedAt: t.updated_at,
+      pinnedAt: t.pinned_at ?? null,
       messageCount: messages.length,
       messages,
     };
@@ -1314,13 +1317,22 @@ export class SqliteEngine {
     this.activeDb
       .prepare("INSERT INTO chat_threads (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
       .run(id, cleanTitle, now, now);
-    return { id, title: cleanTitle, createdAt: now, updatedAt: now, messageCount: 0 };
+    return { id, title: cleanTitle, createdAt: now, updatedAt: now, pinnedAt: null, messageCount: 0 };
   }
 
   renameThread(threadId: ThreadId, title: string): ChatThread {
     const clean = title.trim().slice(0, 80);
     if (!clean) throw new HayzenRpcError("Invalid", "A thread needs a title.");
     const res = this.activeDb.prepare("UPDATE chat_threads SET title = ? WHERE id = ?").run(clean, threadId);
+    if (Number(res.changes) === 0) throw new HayzenRpcError("NotFound", `Thread ${threadId} not found.`);
+    const thread = this.listThreads().find((t) => t.id === threadId);
+    if (!thread) throw new HayzenRpcError("NotFound", `Thread ${threadId} not found.`);
+    return thread;
+  }
+
+  setThreadPinned(threadId: ThreadId, pinned: boolean): ChatThread {
+    const pinnedAt = pinned ? new Date().toISOString() : null;
+    const res = this.activeDb.prepare("UPDATE chat_threads SET pinned_at = ? WHERE id = ?").run(pinnedAt, threadId);
     if (Number(res.changes) === 0) throw new HayzenRpcError("NotFound", `Thread ${threadId} not found.`);
     const thread = this.listThreads().find((t) => t.id === threadId);
     if (!thread) throw new HayzenRpcError("NotFound", `Thread ${threadId} not found.`);
