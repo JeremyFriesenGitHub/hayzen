@@ -43,4 +43,51 @@ parentPort.on("message", (msg) => {
       await store.close();
     }
   });
+
+  it("removes sourceIds added exclusively by an approved change when undone so manual assessments stay deletable", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    try {
+      const sem = await store.getSemester();
+      const course = sem.courses[0]!;
+      const source = sem.sources[0]!;
+
+      const manual = await store.createAssessment({
+        courseId: course.id,
+        title: "Self-study bonus problem set",
+        kind: "Assignment",
+        weight: 5,
+      });
+      expect(manual.sourceIds).toEqual([]);
+
+      const chg = await store.proposeChange({
+        courseId: course.id,
+        entityType: "assessment",
+        entityId: manual.id,
+        entityTitle: manual.title,
+        field: "weight",
+        oldValue: 5,
+        newValue: 10,
+        oldDisplay: "5%",
+        newDisplay: "10%",
+        reason: "Syllabus mention",
+        proposedBy: "ai_assistant",
+        sourceIds: [source.id],
+      });
+
+      await store.approveChange(chg.id);
+      const afterApprove = (await store.getSemester()).assessments.find((a) => a.id === manual.id)!;
+      expect(afterApprove.sourceIds).toContain(source.id);
+
+      await store.undoChange(chg.id);
+      const afterUndo = (await store.getSemester()).assessments.find((a) => a.id === manual.id)!;
+      expect(afterUndo.weight).toBe(5);
+      expect(afterUndo.sourceIds).toEqual([]);
+
+      // Student must still be able to delete their own manual assessment after undoing an AI proposal.
+      await expect(store.deleteAssessment(manual.id)).resolves.toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
 });

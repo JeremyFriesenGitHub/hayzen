@@ -749,6 +749,13 @@ export class SqliteEngine {
             if (prevAsmt.notes === undefined) delete (restored as { notes?: string }).notes;
             else restored.notes = prevAsmt.notes;
           }
+          if (change.sourceIds.length > 0) {
+            const prevSources = new Set(prevAsmt.sourceIds);
+            const addedByChange = new Set(change.sourceIds.filter((sid) => !prevSources.has(sid)));
+            if (addedByChange.size > 0) {
+              restored.sourceIds = currentAsmt.sourceIds.filter((sid) => !addedByChange.has(sid));
+            }
+          }
           restoredFrom = prevAsmt;
           const upd = this.activeDb
             .prepare("UPDATE assessments SET json = ? WHERE id = ?")
