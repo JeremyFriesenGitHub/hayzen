@@ -4,6 +4,9 @@ import { AlertCircle, FileUp, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cx } from "~/lib/format";
 import { materialContextItem, MAX_IMPORT_BYTES } from "~/lib/studyContext";
+import { isThemeFileName } from "~/lib/themePacks";
+import { toast } from "~/lib/toast";
+import { useThemeGallery } from "~/lib/useThemeGallery";
 import { useHayzen, useStudy } from "~/state/store";
 
 function hasFiles(e: DragEvent): boolean {
@@ -16,10 +19,12 @@ type Phase = { readonly kind: "idle" } | { readonly kind: "over" } | { readonly 
  * Window-level drop zone for files from Explorer / Finder. Dropping imports each file through
  * `materials.import`, opens the first one in the Side View, and attaches every import to the
  * AI composer as a context chip. Files dropped on a course page are filed under that course.
+ * `.hayzen-theme.json` files are theme packs instead: they're validated and installed, never imported.
  */
 export function DropOverlay() {
   const { semester } = useHayzen();
   const { importFiles, openMaterialTab, addContextItem } = useStudy();
+  const { importThemeFiles } = useThemeGallery();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [errors, setErrors] = useState<ReadonlyArray<string>>([]);
@@ -38,8 +43,8 @@ export function DropOverlay() {
   const course = courseIdParam ? semester?.courses.find((c) => c.id === courseIdParam) : undefined;
 
   // Latest values for the window listeners without re-binding them on every render.
-  const latest = useRef({ course, semester, importFiles, openMaterialTab, addContextItem, busy: false });
-  latest.current = { course, semester, importFiles, openMaterialTab, addContextItem, busy: phase.kind === "importing" };
+  const latest = useRef({ course, semester, importFiles, importThemeFiles, openMaterialTab, addContextItem, busy: false });
+  latest.current = { course, semester, importFiles, importThemeFiles, openMaterialTab, addContextItem, busy: phase.kind === "importing" };
 
   useEffect(() => {
     const onEnter = (e: DragEvent) => {
@@ -62,7 +67,19 @@ export function DropOverlay() {
       if (!hasFiles(e)) return;
       e.preventDefault();
       depth.current = 0;
-      const files = Array.from(e.dataTransfer?.files ?? []);
+      const dropped = Array.from(e.dataTransfer?.files ?? []);
+      const themes = dropped.filter((f) => isThemeFileName(f.name));
+      const files = dropped.filter((f) => !isThemeFileName(f.name));
+      if (themes.length > 0) {
+        void latest.current.importThemeFiles(themes).then(
+          (res) => {
+            const last = res.installed.at(-1);
+            if (last) toast({ message: res.installed.length === 1 ? `Installed the ${last.name} theme` : `Installed ${res.installed.length} themes` });
+            for (const err of res.errors) toast({ message: err, tone: "error" });
+          },
+          (err: unknown) => toast({ message: err instanceof Error ? err.message : String(err), tone: "error" }),
+        );
+      }
       const { busy, importFiles: run, course: target, openMaterialTab: open, addContextItem: attach, semester: sem } = latest.current;
       if (busy || files.length === 0) {
         if (!busy) setPhase({ kind: "idle" });

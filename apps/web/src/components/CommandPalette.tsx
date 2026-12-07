@@ -33,6 +33,7 @@ import { MOD_KEY } from "~/components/bits";
 import { cx, relativeTime } from "~/lib/format";
 import { NAV_SHORTCUTS } from "~/lib/shortcuts";
 import { THEME_PRESETS } from "~/lib/themes";
+import { galleryEntries, installThemePatch, stockPalettePatch } from "~/lib/themePacks";
 import { useCalendarExportOptional } from "~/lib/calendarExport";
 import { useHayzen, useNow, useStudy, useUi } from "~/state/store";
 
@@ -300,14 +301,34 @@ export function CommandPalette() {
         id: `palette-${t.id}`,
         group: "Appearance",
         label: `${t.label} theme`,
-        hint: (settings?.themeId ?? "hayzen") === t.id ? "Current" : undefined,
+        hint: !settings?.themePackId && (settings?.themeId ?? "hayzen") === t.id ? "Current" : undefined,
         icon: <Palette className="size-4" />,
         keywords: "appearance palette colour color",
-        run: go(() => void updateSettings({ themeId: t.id }).catch(() => undefined)),
+        run: go(() => void updateSettings(stockPalettePatch(t.id)).catch(() => undefined)),
       });
     }
+    // Theme packs: gallery and imported themes. Choosing one installs it if needed and uses it.
+    if (settings) {
+      for (const e of galleryEntries(settings)) {
+        list.push({
+          id: `theme-pack-${e.pack.id}`,
+          group: "Appearance",
+          label: `${e.pack.name} theme`,
+          hint: e.active ? "Current" : e.installed ? undefined : "Install",
+          icon: <Palette className="size-4" />,
+          keywords: `appearance theme pack gallery ${(e.pack.tags ?? []).join(" ")}`,
+          run: go(() => {
+            try {
+              void updateSettings(installThemePatch(settings, e.pack)).catch(() => undefined);
+            } catch {
+              // the theme list is full: Settings → Appearance explains and offers Remove
+            }
+          }),
+        });
+      }
+    }
     return list;
-  }, [semester?.courses, threads, currentThread, pinThread, requestRenameThread, now, mode, anyConnected, settings?.theme, settings?.themeId, exportCalendar, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, toggleSideView, openFlashcardsTab, updateSettings]);
+  }, [semester?.courses, threads, currentThread, pinThread, requestRenameThread, now, mode, anyConnected, settings, exportCalendar, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, toggleSideView, openFlashcardsTab, updateSettings]);
 
   const results = useMemo(() => {
     const q = query.trim();

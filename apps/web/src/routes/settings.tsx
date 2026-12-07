@@ -81,7 +81,9 @@ import { useDesktopUpdate } from "~/lib/useDesktopUpdate";
 import { errorMessage } from "~/rpc/client";
 import { downloadText } from "~/lib/download";
 import { THEME_PRESETS, type ThemeSwatch } from "~/lib/themes";
-import { themePreference, useHayzen, useNow, useResolvedTheme, useStudy, useUi, type ThemePreference } from "~/state/store";
+import { ThemeGallery } from "~/components/ThemeGallery";
+import { useThemeGallery } from "~/lib/useThemeGallery";
+import { themePreference, useHayzen, useNow, useStudy, useUi, type ThemePreference } from "~/state/store";
 
 const SECTIONS = [
   ["appearance", "Appearance"],
@@ -231,21 +233,31 @@ function ThemePreview({ swatch }: { readonly swatch: ThemeSwatch }) {
   );
 }
 
+/** When the theme in use only comes in one appearance, the Mode row says so. */
+function activePackModes(settings: ReturnType<typeof useHayzen>["settings"]): string | null {
+  const pack = settings?.themePackId ? settings.installedThemes.find((p) => p.id === settings.themePackId) : undefined;
+  if (!pack || (pack.light && pack.dark)) return null;
+  return `${pack.name} only comes in ${pack.dark ? "dark" : "light"}. Your choice here returns with any other theme.`;
+}
+
 function Appearance({ onError }: { readonly onError: (m: string | null) => void }) {
   const { settings, updateSettings } = useHayzen();
   const mode = themePreference(settings?.theme);
-  const resolved = useResolvedTheme();
   const patch = (p: Parameters<typeof updateSettings>[0]) => {
     onError(null);
     updateSettings(p).catch((e) => onError(errorMessage(e)));
   };
   const themeId = settings?.themeId ?? "hayzen";
+  const { pickStockPalette } = useThemeGallery();
+  // Stock previews show the student's own preference, even while a one-mode theme pack forces the other.
+  const preferred: "light" | "dark" = mode === "system" ? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark") : mode;
+  const packInUse = Boolean(settings?.themePackId);
 
   return (
     <>
-      <div role="radiogroup" aria-label="Theme" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <div role="radiogroup" aria-label="Palette" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {THEME_PRESETS.map((t) => {
-          const active = themeId === t.id;
+          const active = !packInUse && themeId === t.id;
           return (
             <button
               key={t.id}
@@ -253,15 +265,18 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
               role="radio"
               aria-checked={active}
               disabled={!settings}
-              onClick={() => patch({ themeId: t.id })}
+              onClick={() => {
+                onError(null);
+                pickStockPalette(t.id).catch((e) => onError(errorMessage(e)));
+              }}
               className={cx(
                 "cursor-pointer overflow-hidden rounded-xl border bg-card/50 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 active ? "border-primary ring-1 ring-primary" : "border-border/60 hover:border-border",
               )}
             >
-              <ThemePreview swatch={resolved === "dark" ? t.dark : t.light} />
+              <ThemePreview swatch={preferred === "dark" ? t.dark : t.light} />
               <div className="flex items-center gap-1.5 border-t border-border/50 px-2.5 py-1.5 text-xs font-medium text-foreground">
-                <span aria-hidden className="size-2.5 rounded-full" style={{ background: (resolved === "dark" ? t.dark : t.light).accent }} />
+                <span aria-hidden className="size-2.5 rounded-full" style={{ background: (preferred === "dark" ? t.dark : t.light).accent }} />
                 {t.label}
                 {active && <Check className="ml-auto size-3.5 text-primary" />}
               </div>
@@ -273,7 +288,9 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
       <SettingsGroup>
         <SettingsRow
           title="Mode"
-          description="System follows your computer's light or dark setting as it changes."
+          description={
+            activePackModes(settings) ?? "System follows your computer's light or dark setting as it changes."
+          }
           control={<Segmented label="Mode" value={settings ? mode : undefined} options={MODES} disabled={!settings} onChange={(v) => patch({ theme: v })} />}
         />
         <SettingsRow
@@ -327,7 +344,7 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
         />
         <SettingsRow
           title="Calm mode"
-          description="Turns off animations and shimmer across the app."
+          description="Turns off animations and shimmer across the app, and a theme's textures and effects."
           control={
             <Switch
               aria-label="Calm mode"
@@ -338,6 +355,8 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
           }
         />
       </SettingsGroup>
+
+      <ThemeGallery preferred={preferred} onError={onError} />
     </>
   );
 }
@@ -1819,7 +1838,7 @@ export default function SettingsPage() {
         </Alert>
       )}
 
-      <SettingsSection id="appearance" title="Appearance" note="Palette, light or dark, contrast and size.">
+      <SettingsSection id="appearance" title="Appearance" note="Palette, themes, light or dark, contrast and size.">
         <Appearance onError={setError} />
       </SettingsSection>
 
