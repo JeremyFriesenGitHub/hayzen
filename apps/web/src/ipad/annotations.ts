@@ -32,6 +32,8 @@ export class AnnotationSync {
   private readonly docs = new Map<string, { items: Map<string, MaterialAnnotation>; snapshot: ReadonlyArray<MaterialAnnotation>; listeners: Set<() => void>; stop: (() => void) | null }>();
   private queue: QueueItem[] = loadQueue();
   private flushing = false;
+  /** The write the desktop is handling right now; it can't be taken back out of the queue. */
+  private inFlight: QueueItem | null = null;
   private readonly queueListeners = new Set<() => void>();
 
   constructor(private readonly transport: RpcTransport) {
@@ -143,9 +145,11 @@ export class AnnotationSync {
     if (!d.items.delete(id)) return;
     this.emit(materialId);
     // Never sent yet? Then nothing to delete on the desktop.
+    const unsent = (q: QueueItem) => q !== this.inFlight && q.op === "upsert" && q.params.id === id;
     const before = this.queue.length;
-    this.queue = this.queue.filter((q) => !(q.op === "upsert" && q.params.id === id));
-    if (this.queue.length === before) this.enqueue({ op: "delete", id, materialId });
+    this.queue = this.queue.filter((q) => !unsent(q));
+    const reachedDesktop = this.queue.length === before || (this.inFlight?.op === "upsert" && this.inFlight.params.id === id);
+    if (reachedDesktop) this.enqueue({ op: "delete", id, materialId });
     else this.persist();
   }
 
@@ -170,12 +174,15 @@ export class AnnotationSync {
     try {
       while (this.queue.length > 0 && this.transport.status.kind === "open") {
         const item = this.queue[0]!;
+        this.inFlight = item;
         try {
           if (item.op === "upsert") await this.transport.call("annotations.upsert", item.params);
           else await this.transport.call("annotations.delete", { id: item.id as AnnotationId });
         } catch (err) {
           if (isUnavailable(err)) break;
           // The desktop rejected it (e.g. the PDF was deleted): drop it rather than retry forever.
+        } finally {
+          this.inFlight = null;
         }
         if (this.queue[0] === item) this.queue.shift();
         this.persist();

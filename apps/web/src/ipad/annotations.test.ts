@@ -84,6 +84,21 @@ describe("AnnotationSync", () => {
     await flush();
     expect(fake.sent.filter((s) => s.method !== "annotations.list")).toEqual([]);
   });
+
+  it("deletes a stroke erased while the desktop is still saving it, so it doesn't come back", async () => {
+    const fake = fakeTransport();
+    fake.setOnline(true);
+    const sync = new AnnotationSync(fake.transport);
+    sync.watch(mat, () => undefined);
+    const a = sync.add({ materialId: mat, pageNumber: 1, kind: "ink", strokes: [stroke] });
+    // The upsert is on the wire now; erase before it lands.
+    sync.remove(mat, a.id);
+    await flush();
+    await flush();
+    const writes = fake.sent.filter((s) => s.method !== "annotations.list").map((s) => s.method);
+    expect(writes).toEqual(["annotations.upsert", "annotations.delete"]);
+    expect(sync.pending).toBe(0);
+  });
 });
 
 describe("eraserHits", () => {

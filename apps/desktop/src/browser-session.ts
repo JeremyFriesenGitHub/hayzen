@@ -11,6 +11,7 @@ import {
   KeyedLock,
 } from "@hayzen/core";
 import type { BrightspaceBridge, BrightspaceFetchResult, PortalFetchOptions, PortalFetchResult } from "@hayzen/server";
+import { pickSessionCookies, toCookieSetDetails, type SessionCookieVault } from "./session-cookie-vault.js";
 
 const PARTITION_PREFIX = "persist:hayzen-brightspace-";
 
@@ -174,15 +175,23 @@ interface OriginWindowSlot {
  * same-origin Chromium request without concurrent callers clobbering each other's navigation.
  * Destroying all hidden windows in `endSync()` keeps idle RAM overhead at 0 MB.
  */
-export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWindow | null): BrightspaceBridge {
+export function createElectronBrightspaceBridge(
+  getParentWindow: () => BrowserWindow | null,
+  cookieVault?: SessionCookieVault,
+): BrightspaceBridge {
   const configuredPartitions = new Map<string, Session>();
+  /** Resolves once the vault's saved session cookies are back in the partition. */
+  const restoredPartitions = new Map<string, Promise<void>>();
+  const saveSessionCookies = new Map<string, () => Promise<void>>();
   const windowSlots = new Map<string, OriginWindowSlot>();
   const slotLocks = new KeyedLock();
   let activeSignInWindow: BrowserWindow | null = null;
 
+  const partitionOf = (universityId: UniversityId) => `${PARTITION_PREFIX}${getUniversity(universityId).id}`;
+
   const getPersistentSession = (universityId: UniversityId): Session => {
     const safeUniId = getUniversity(universityId).id;
-    const partition = `${PARTITION_PREFIX}${safeUniId}`;
+    const partition = partitionOf(universityId);
     const cached = configuredPartitions.get(partition);
     if (cached) return cached;
 
@@ -216,6 +225,41 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     });
 
     configuredPartitions.set(partition, bsSession);
+    restoredPartitions.set(partition, restoreSessionCookies(bsSession, partition, safeUniId));
+    return bsSession;
+  };
+
+  const restoreSessionCookies = async (bsSession: Session, partition: string, key: string): Promise<void> => {
+    if (!cookieVault) return;
+    const vault = cookieVault;
+    try {
+      const saved = vault.load(key);
+      await Promise.all(saved.map((c) => bsSession.cookies.set(toCookieSetDetails(c)).catch(() => undefined)));
+    } catch {
+      // A broken snapshot only means signing in again.
+    }
+
+    const save = async () => {
+      try {
+        vault.save(key, pickSessionCookies(await bsSession.cookies.get({})));
+      } catch {
+        // Non-fatal: the next cookie change retries.
+      }
+    };
+    saveSessionCookies.set(partition, save);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    bsSession.cookies.on("changed", (_event, cookie) => {
+      // Cookies with an expiry already survive restarts in Chromium's own store.
+      if (cookie.expirationDate !== undefined) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void save(), 1_000);
+    });
+  };
+
+  /** Every caller that reads or sends cookies goes through here so a restore never races a request. */
+  const getReadySession = async (universityId: UniversityId): Promise<Session> => {
+    const bsSession = getPersistentSession(universityId);
+    await restoredPartitions.get(partitionOf(universityId));
     return bsSession;
   };
 
@@ -767,7 +811,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       }
 
       const gen = ++slot.generation;
-      const bsSession = getPersistentSession(universityId);
+      const bsSession = await getReadySession(universityId);
       const win = createHiddenWindow(bsSession);
       slot.win = win;
 
@@ -876,7 +920,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
 
   const hasSessionCookies = async (universityId: UniversityId): Promise<boolean> => {
     const uni = getUniversity(universityId);
-    const bsSession = getPersistentSession(universityId);
+    const bsSession = await getReadySession(universityId);
     const nowSec = Date.now() / 1000;
     const isLive = (c: Electron.Cookie) =>
       c.expirationDate === undefined || c.expirationDate > nowSec + 30;
@@ -938,7 +982,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       return;
     }
 
-    const bsSession = getPersistentSession(universityId);
+    const bsSession = await getReadySession(universityId);
     const uni = getUniversity(universityId);
     const parent = getParentWindow();
     const safeParent = parent && !parent.isDestroyed() ? parent : null;
@@ -1012,6 +1056,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         settled = true;
         try {
           await bsSession.cookies.flushStore();
+          await saveSessionCookies.get(partitionOf(universityId))?.();
         } catch {
           // Non-fatal flush error
         }
@@ -1097,10 +1142,11 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
 
   const clearSession = async (universityId: UniversityId): Promise<void> => {
     destroyAllSyncWindows(universityId);
-    const bsSession = getPersistentSession(universityId);
+    const bsSession = await getReadySession(universityId);
     await bsSession.clearStorageData({
       storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"],
     });
+    cookieVault?.clear(getUniversity(universityId).id);
   };
 
   const executePortalFetch = async (
@@ -1201,7 +1247,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         return { win: slot.win, redirectedToSso: false, landedUrl: slot.win.webContents.getURL() };
       }
 
-      const bsSession = getPersistentSession(universityId);
+      const bsSession = await getReadySession(universityId);
       if (opts.clearOriginCookiesBeforeEntry) {
         // Clear ONLY cookies on expectedOrigin (e.g. stale Banner SESSID on central.carleton.ca)
         // while keeping the shared SSO IdP session (e.g. cufed.carleton.ca) completely intact!
@@ -1361,7 +1407,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
 
   const fetchBinary = async (universityId: UniversityId, apiPath: string, signal?: AbortSignal) => {
     const uni = getUniversity(universityId);
-    const bsSession = getPersistentSession(universityId);
+    const bsSession = await getReadySession(universityId);
     const expectedOrigin = new URL(uni.brightspaceOrigin).origin;
 
     const resolveSafeUrl = (candidate: string, base: string): string | null => {

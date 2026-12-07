@@ -12,7 +12,8 @@ import {
 } from "@hayzen/contracts";
 import { createServer, type HayzenServerInstance } from "@hayzen/server";
 import { createElectronBrightspaceBridge } from "./browser-session.js";
-import { createElectronSafeStorage } from "./safe-storage.js";
+import { createElectronSafeStorage, electronSessionCookieCipher } from "./safe-storage.js";
+import { createSessionCookieVault } from "./session-cookie-vault.js";
 import {
   isTrustedRendererOrigin,
   parseWindowBounds,
@@ -378,7 +379,10 @@ if (!gotLock) {
     const workerCandidate = join(currentDir, "sqlite-worker.cjs");
     const workerScriptPath = existsSync(workerCandidate) ? workerCandidate : undefined;
     const secrets = createElectronSafeStorage(dataDir);
-    const bridge = createElectronBrightspaceBridge(() => mainWindow);
+    const bridge = createElectronBrightspaceBridge(
+      () => mainWindow,
+      createSessionCookieVault(dataDir, electronSessionCookieCipher),
+    );
 
     const allowedOrigins = ["app://hayzen"];
     if (isDev) {

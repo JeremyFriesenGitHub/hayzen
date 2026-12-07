@@ -97,7 +97,9 @@ const mockSession = {
   setPermissionRequestHandler: vi.fn(),
   setPermissionCheckHandler: vi.fn(),
   cookies: {
-    get: vi.fn(async () => []),
+    get: vi.fn(async (_filter?: unknown): Promise<unknown[]> => []),
+    set: vi.fn(async (_details: unknown) => undefined),
+    on: vi.fn(),
     remove: vi.fn(async () => undefined),
     flushStore: vi.fn(async () => undefined),
   },
@@ -249,5 +251,64 @@ describe("openSignInWindow load errors", () => {
 
     win.close();
     await signIn;
+  });
+});
+
+describe("session cookie vault", () => {
+  const saved = {
+    name: "d2lSessionVal",
+    value: "abc",
+    domain: "brightspace.carleton.ca",
+    hostOnly: true,
+    path: "/",
+    secure: true,
+    httpOnly: true,
+    sameSite: "lax" as const,
+  };
+
+  afterEach(() => {
+    mockSession.cookies.get.mockImplementation(async () => []);
+    mockSession.cookies.set.mockImplementation(async () => undefined);
+    mockSession.cookies.on.mockReset();
+  });
+
+  it("restores saved session cookies before the first session check reads the jar", async () => {
+    const jar: unknown[] = [];
+    mockSession.cookies.set.mockImplementation(async (details) => {
+      await new Promise((r) => setTimeout(r, 5));
+      const d = details as { name: string; value: string };
+      jar.push({ ...saved, name: d.name, value: d.value });
+    });
+    mockSession.cookies.get.mockImplementation(async () => jar);
+    const vault = { load: vi.fn(() => [saved]), save: vi.fn(), clear: vi.fn() };
+
+    const bridge = createElectronBrightspaceBridge(() => null, vault);
+    expect(await bridge.hasSessionCookies!("carleton")).toBe(true);
+    expect(vault.load).toHaveBeenCalledWith("carleton");
+  });
+
+  it("saves expiry-less cookies a second after they change, and ignores persistent ones", async () => {
+    vi.useFakeTimers();
+    const vault = { load: vi.fn(() => []), save: vi.fn(), clear: vi.fn() };
+    mockSession.cookies.get.mockImplementation(async () => [{ ...saved, session: true }]);
+    const bridge = createElectronBrightspaceBridge(() => null, vault);
+    await bridge.hasSessionCookies!("carleton");
+    const onChanged = mockSession.cookies.on.mock.calls[0]![1] as (e: unknown, c: { expirationDate?: number }) => void;
+
+    onChanged({}, { expirationDate: 2_000_000_000 });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(vault.save).not.toHaveBeenCalled();
+
+    onChanged({}, {});
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(vault.save).toHaveBeenCalledWith("carleton", [saved]);
+  });
+
+  it("wipes the saved session on disconnect", async () => {
+    const vault = { load: vi.fn(() => []), save: vi.fn(), clear: vi.fn() };
+    const bridge = createElectronBrightspaceBridge(() => null, vault);
+    await bridge.clearSession("carleton");
+    expect(mockSession.clearStorageData).toHaveBeenCalled();
+    expect(vault.clear).toHaveBeenCalledWith("carleton");
   });
 });
