@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { DesktopUpdateState, HayzenDesktopBridge } from "@hayzen/contracts";
 
+/** Same as NOTIFICATION_ROUTE_PATTERN in @hayzen/contracts, inlined to keep zod out of the preload. */
+const NOTIFICATION_ROUTE = /^\/(?:today|calendar|inbox|settings|courses(?:\/[A-Za-z0-9_.:%-]{1,200})?)$/;
+
 const bridge: HayzenDesktopBridge = {
   bootstrap: () => ipcRenderer.invoke("hayzen:bootstrap"),
   openBrightspace: (universityId) => ipcRenderer.invoke("hayzen:openBrightspace", universityId),
@@ -19,6 +22,15 @@ const bridge: HayzenDesktopBridge = {
     ipcRenderer.on("hayzen:updateState", handler);
     return () => {
       ipcRenderer.removeListener("hayzen:updateState", handler);
+    };
+  },
+  onNavigate: (listener) => {
+    const handler = (_evt: IpcRendererEvent, route: unknown) => {
+      if (typeof route === "string" && NOTIFICATION_ROUTE.test(route)) listener(route);
+    };
+    ipcRenderer.on("hayzen:navigate", handler);
+    return () => {
+      ipcRenderer.removeListener("hayzen:navigate", handler);
     };
   },
 };

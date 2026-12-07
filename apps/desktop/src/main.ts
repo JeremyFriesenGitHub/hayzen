@@ -2,8 +2,14 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, shell } from "electron";
-import { PROTOCOL_VERSION, type HayzenDesktopBootstrap, type UniversityId } from "@hayzen/contracts";
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, Notification, protocol, shell } from "electron";
+import {
+  NOTIFICATION_ROUTE_PATTERN,
+  PROTOCOL_VERSION,
+  type DesktopNotice,
+  type HayzenDesktopBootstrap,
+  type UniversityId,
+} from "@hayzen/contracts";
 import { createServer, type HayzenServerInstance } from "@hayzen/server";
 import { createElectronBrightspaceBridge } from "./browser-session.js";
 import { createElectronSafeStorage } from "./safe-storage.js";
@@ -88,6 +94,62 @@ const devUrl = process.env.HAYZEN_DEV_URL;
 
 let mainWindow: BrowserWindow | null = null;
 let serverInstance: HayzenServerInstance | null = null;
+
+// Windows attributes toasts to the AppUserModelId; installers register "ca.hayzen.desktop" (the
+// electron-builder appId) on the Start Menu shortcut. Dev runs use the exe path so toasts still show.
+// Same idea as t3code apps/desktop/src/app/DesktopAppIdentity.ts.
+if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "ca.hayzen.desktop" : process.execPath);
+
+/**
+ * Notifications still on screen. Electron drops click handlers of a garbage-collected
+ * Notification, so each one is held until it closes; capped so dismissed toasts can't pile up.
+ */
+const liveNotifications = new Set<Notification>();
+const MAX_LIVE_NOTIFICATIONS = 12;
+
+async function focusAndNavigate(route: string): Promise<void> {
+  if (!NOTIFICATION_ROUTE_PATTERN.test(route)) return;
+  let win = mainWindow;
+  if (!win || win.isDestroyed()) {
+    win = await createMainWindow();
+    mainWindow = win;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  const target = win;
+  const send = () => {
+    if (!target.isDestroyed()) target.webContents.send("hayzen:navigate", route);
+  };
+  if (target.webContents.isLoading()) target.webContents.once("did-finish-load", send);
+  else send();
+}
+
+/** Desktop notifier handed to the server's scheduler. Text arrives lock-screen safe from core. */
+function showNotice(notice: DesktopNotice): boolean {
+  if (!Notification.isSupported() || !NOTIFICATION_ROUTE_PATTERN.test(notice.route)) return false;
+  const icon = resolveIconPath();
+  const n = new Notification({
+    title: notice.title.slice(0, 120),
+    body: notice.body.slice(0, 240),
+    ...(icon ? { icon } : {}),
+  });
+  const release = () => liveNotifications.delete(n);
+  n.on("click", () => {
+    release();
+    void focusAndNavigate(notice.route);
+  });
+  n.on("close", release);
+  n.on("failed", release);
+  liveNotifications.add(n);
+  while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
+    const oldest = liveNotifications.values().next().value;
+    if (!oldest) break;
+    liveNotifications.delete(oldest);
+  }
+  n.show();
+  return true;
+}
 
 function getDataDir(): string {
   const dir = join(app.getPath("userData"), "hayzen-data");
@@ -247,8 +309,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
     }
   };
 
-  // Allow microphone dictation and reminder notifications strictly for our own renderer origin;
-  // deny everything else.
+  // Allow microphone dictation strictly for our own renderer origin; deny everything else.
+  // Notifications come from the main process (showNotice), so the renderer never needs that permission.
   win.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
     const reqUrl = details.requestingUrl || "";
     if (!isTrustedRendererUrl(reqUrl)) {
@@ -261,8 +323,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
       callback(audioOnly);
       return;
     }
-    // Opt-in reminders (Settings → Reminders) use web Notifications.
-    callback(permission === "notifications");
+    callback(false);
   });
 
   // Never allow untrusted navigation or popups inside the app renderer
@@ -388,6 +449,7 @@ if (!gotLock) {
           }
         },
         allowedOrigins,
+        notifier: { show: showNotice },
       });
     serverInstance = await startServer();
 
