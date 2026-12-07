@@ -1,15 +1,18 @@
 import type {
   AiProviderId,
   ChatGptAuthStatus,
+  ClockTime,
   ConnectionProvider,
   DesktopUpdateChannel,
   McpStatus,
+  NotificationPrefs,
   ProviderConfig,
   UniversityId,
 } from "@hayzen/contracts";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   AlertCircle,
+  Bell,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -62,18 +65,27 @@ import {
   PROVIDER_ORDER,
   stateDot,
 } from "~/lib/connections";
-import { cx, relativeTime } from "~/lib/format";
+import { clockLabel, cx, relativeTime } from "~/lib/format";
+import {
+  CLASS_LEAD_OPTIONS,
+  clockOptionsWith,
+  DEADLINE_LEAD_OPTIONS,
+  DEFAULT_NOTIFICATION_PREFS,
+  HOUR_CLOCK_OPTIONS,
+  MAX_DEADLINE_LEADS,
+  SUMMARY_CLOCK_OPTIONS,
+  toggleDeadlineLead,
+} from "~/lib/notifications";
 import { ACTION_LABEL, primaryUpdateAction, updateStatusLine } from "~/lib/updates";
 import { useDesktopUpdate } from "~/lib/useDesktopUpdate";
 import { errorMessage } from "~/rpc/client";
 import { downloadText } from "~/lib/download";
-import { CLASS_LEAD_MIN, enableNotifications } from "~/lib/reminders";
 import { THEME_PRESETS, type ThemeSwatch } from "~/lib/themes";
 import { themePreference, useHayzen, useNow, useResolvedTheme, useStudy, useUi, type ThemePreference } from "~/state/store";
 
 const SECTIONS = [
   ["appearance", "Appearance"],
-  ["reminders", "Reminders"],
+  ["notifications", "Notifications"],
   ["university", "University"],
   ["ai", "AI providers"],
   ["devices", "iPad & Tablets"],
@@ -330,37 +342,330 @@ function Appearance({ onError }: { readonly onError: (m: string | null) => void 
   );
 }
 
-// ── Reminders ────────────────────────────────────────────────────────────────
-function Reminders({ onError }: { readonly onError: (m: string | null) => void }) {
-  const { settings, updateSettings } = useHayzen();
-  const supported = typeof Notification !== "undefined";
-  const [permission, setPermission] = useState(supported ? Notification.permission : "denied");
-  const toggle = async (on: boolean) => {
+// ── Notifications ────────────────────────────────────────────────────────────
+function Notifications({ onError }: { readonly onError: (m: string | null) => void }) {
+  const { settings, updateSettings, transport, mode } = useHayzen();
+  const [testing, setTesting] = useState(false);
+  const [testSent, setTestSent] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const sentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (sentTimer.current) clearTimeout(sentTimer.current);
+    },
+    [],
+  );
+
+  const on = settings?.reminders ?? false;
+  const prefs: NotificationPrefs = settings?.notifications ?? DEFAULT_NOTIFICATION_PREFS;
+
+  const patchSettings = (p: Parameters<typeof updateSettings>[0]) => {
     onError(null);
-    if (on) {
-      const ok = await enableNotifications();
-      setPermission(supported ? Notification.permission : "denied");
-      if (!ok) {
-        onError("Notifications are blocked for Hayzen. Allow them in your system's notification settings, then try again.");
-        return;
-      }
-    }
-    updateSettings({ reminders: on }).catch((e) => onError(errorMessage(e)));
+    setLocalError(null);
+    updateSettings(p).catch((e) => onError(errorMessage(e)));
   };
-  const on = (settings?.reminders ?? false) && permission === "granted";
+
+  const patchPrefs = (sub: Partial<NotificationPrefs>) => {
+    patchSettings({ notifications: { ...prefs, ...sub } });
+  };
+
+  const sendTest = async () => {
+    setTesting(true);
+    setLocalError(null);
+    onError(null);
+    try {
+      const res = await transport.call("notifications.test");
+      if (res.shown) {
+        setTestSent(true);
+        if (sentTimer.current) clearTimeout(sentTimer.current);
+        sentTimer.current = setTimeout(() => setTestSent(false), 2400);
+      } else {
+        setLocalError("Your system didn't show the notification. Check that notifications are allowed for Hayzen in your OS settings.");
+      }
+    } catch (e) {
+      setLocalError(errorMessage(e));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const classLeadOptions = CLASS_LEAD_OPTIONS.includes(prefs.classLeadMin)
+    ? CLASS_LEAD_OPTIONS
+    : [...CLASS_LEAD_OPTIONS, prefs.classLeadMin].sort((a, b) => a - b);
+  const summaryClockOptions = clockOptionsWith(SUMMARY_CLOCK_OPTIONS, prefs.summaryTime);
+  const quietStartOptions = clockOptionsWith(HOUR_CLOCK_OPTIONS, prefs.quietStart);
+  const quietEndOptions = clockOptionsWith(HOUR_CLOCK_OPTIONS, prefs.quietEnd);
+  const atLeadLimit = prefs.deadlineLeads.length >= MAX_DEADLINE_LEADS;
+
   return (
-    <SettingsGroup>
-      <SettingsRow
-        title="Remind me before things start"
-        description={
-          <>
-            A notification {CLASS_LEAD_MIN} minutes before each class, an hour before an exam, two hours before a timed deadline, and at 9 AM for anything due that day.
-            Only while Hayzen is open; nothing leaves your computer.
-          </>
-        }
-        control={<Switch aria-label="Reminders" checked={on} disabled={!settings || !supported} onCheckedChange={(v) => void toggle(v)} />}
-      />
-    </SettingsGroup>
+    <div className="space-y-2.5">
+      <SettingsGroup>
+        <SettingsRow
+          title="Desktop notifications"
+          description="Native OS alerts while Hayzen is open. Computed locally on this computer; demo data never notifies."
+          control={
+            <>
+              {on && mode === "live" && (
+                <Button size="sm" variant="outline" disabled={testing} onClick={() => void sendTest()}>
+                  {testSent ? <Check className="text-success" /> : <Bell />}
+                  {testSent ? "Sent" : testing ? "Sending…" : "Send test"}
+                </Button>
+              )}
+              <Switch
+                aria-label="Desktop notifications"
+                checked={on}
+                disabled={!settings}
+                onCheckedChange={(v) => patchSettings({ reminders: v })}
+              />
+            </>
+          }
+        />
+      </SettingsGroup>
+
+      {localError && (
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertDescription>{localError}</AlertDescription>
+        </Alert>
+      )}
+
+      {on && (
+        <>
+          <SettingsGroup>
+            <SettingsRow
+              title="Deadlines"
+              description="Unsubmitted assessments and your dated tasks. Date-only work reminds at 9:00 AM."
+              control={
+                <Switch
+                  aria-label="Deadline reminders"
+                  checked={prefs.deadlines}
+                  disabled={!settings}
+                  onCheckedChange={(v) => patchPrefs({ deadlines: v })}
+                />
+              }
+            >
+              {prefs.deadlines && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 text-xs text-muted-foreground">Remind before:</span>
+                  {DEADLINE_LEAD_OPTIONS.map((opt) => {
+                    const active = prefs.deadlineLeads.includes(opt.minutes);
+                    const disabled = !settings || (!active && atLeadLimit);
+                    return (
+                      <button
+                        key={opt.minutes}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={disabled}
+                        onClick={() => patchPrefs({ deadlineLeads: toggleDeadlineLead(prefs.deadlineLeads, opt.minutes) })}
+                        className={cx(
+                          "nums cursor-pointer rounded-md border px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45",
+                          active
+                            ? "border-primary bg-primary/12 text-foreground"
+                            : "border-border/70 bg-card/60 text-muted-foreground hover:border-border hover:text-foreground",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  <span className="ml-1 text-[0.7rem] text-muted-foreground">Up to {MAX_DEADLINE_LEADS}</span>
+                </div>
+              )}
+            </SettingsRow>
+
+            <SettingsRow
+              title="Exams"
+              description="The evening before (6:00 PM) and an hour before an exam starts."
+              control={
+                <Switch
+                  aria-label="Exam reminders"
+                  checked={prefs.exams}
+                  disabled={!settings}
+                  onCheckedChange={(v) => patchPrefs({ exams: v })}
+                />
+              }
+            />
+
+            <SettingsRow
+              title="Classes"
+              description="Before each scheduled lecture, lab or tutorial."
+              control={
+                <>
+                  {prefs.classes && (
+                    <div className="w-28">
+                      <Select
+                        value={String(prefs.classLeadMin)}
+                        disabled={!settings}
+                        onValueChange={(v) => {
+                          const n = Number(v);
+                          if (Number.isInteger(n) && n >= 5 && n <= 60) patchPrefs({ classLeadMin: n });
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label="Class reminder lead time">
+                          <SelectValue className="nums">{prefs.classLeadMin} min</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {classLeadOptions.map((m) => (
+                            <SelectItem key={m} value={String(m)}>
+                              <span className="nums">{m} min</span>
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  )}
+                  <Switch
+                    aria-label="Class reminders"
+                    checked={prefs.classes}
+                    disabled={!settings}
+                    onCheckedChange={(v) => patchPrefs({ classes: v })}
+                  />
+                </>
+              }
+            />
+
+            <SettingsRow
+              title="New grades"
+              description="After a sync posts a grade in a course Hayzen already knows."
+              control={
+                <Switch
+                  aria-label="New grade notifications"
+                  checked={prefs.grades}
+                  disabled={!settings}
+                  onCheckedChange={(v) => patchPrefs({ grades: v })}
+                />
+              }
+            />
+
+            <SettingsRow
+              title="Instructor feedback"
+              description="After a sync finds new feedback on an assessment. Feedback text is never shown in the alert."
+              control={
+                <Switch
+                  aria-label="Instructor feedback notifications"
+                  checked={prefs.feedback}
+                  disabled={!settings}
+                  onCheckedChange={(v) => patchPrefs({ feedback: v })}
+                />
+              }
+            />
+
+            <SettingsRow
+              title="Morning summary"
+              description="One line listing what's due, exams and classes for the day."
+              control={
+                <>
+                  {prefs.summary && (
+                    <div className="w-28">
+                      <Select
+                        value={prefs.summaryTime}
+                        disabled={!settings}
+                        onValueChange={(v) => {
+                          if (v) patchPrefs({ summaryTime: v as ClockTime });
+                        }}
+                      >
+                        <SelectTrigger size="sm" aria-label="Morning summary time">
+                          <SelectValue className="nums">{clockLabel(prefs.summaryTime)}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {summaryClockOptions.map((t) => (
+                            <SelectItem key={t} value={t}>
+                              <span className="nums">{clockLabel(t)}</span>
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  )}
+                  <Switch
+                    aria-label="Morning summary"
+                    checked={prefs.summary}
+                    disabled={!settings}
+                    onCheckedChange={(v) => patchPrefs({ summary: v })}
+                  />
+                </>
+              }
+            />
+          </SettingsGroup>
+
+          <SettingsGroup>
+            <SettingsRow
+              title="Quiet hours"
+              description="Hold alerts during these hours; anything still relevant shows once they end."
+              control={
+                <>
+                  {prefs.quietHours && (
+                    <div className="flex items-center gap-1.5">
+                      <div className="w-28">
+                        <Select
+                          value={prefs.quietStart}
+                          disabled={!settings}
+                          onValueChange={(v) => {
+                            if (v) patchPrefs({ quietStart: v as ClockTime });
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label="Quiet hours start">
+                            <SelectValue className="nums">{clockLabel(prefs.quietStart)}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {quietStartOptions.map((t) => (
+                              <SelectItem key={t} value={t}>
+                                <span className="nums">{clockLabel(t)}</span>
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                      <span className="text-xs text-muted-foreground">to</span>
+                      <div className="w-28">
+                        <Select
+                          value={prefs.quietEnd}
+                          disabled={!settings}
+                          onValueChange={(v) => {
+                            if (v) patchPrefs({ quietEnd: v as ClockTime });
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label="Quiet hours end">
+                            <SelectValue className="nums">{clockLabel(prefs.quietEnd)}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {quietEndOptions.map((t) => (
+                              <SelectItem key={t} value={t}>
+                                <span className="nums">{clockLabel(t)}</span>
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    </div>
+                  )}
+                  <Switch
+                    aria-label="Quiet hours"
+                    checked={prefs.quietHours}
+                    disabled={!settings}
+                    onCheckedChange={(v) => patchPrefs({ quietHours: v })}
+                  />
+                </>
+              }
+            />
+
+            <SettingsRow
+              title="Show grades on lock screen"
+              description="Desktop notifications can appear on your lock screen. Off by default: alerts show only the course code and title. Turn on to include the score; instructor feedback text is never included."
+              control={
+                <Switch
+                  aria-label="Show grades on lock screen"
+                  checked={prefs.showGrades}
+                  disabled={!settings}
+                  onCheckedChange={(v) => patchPrefs({ showGrades: v })}
+                />
+              }
+            />
+          </SettingsGroup>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -1518,8 +1823,12 @@ export default function SettingsPage() {
         <Appearance onError={setError} />
       </SettingsSection>
 
-      <SettingsSection id="reminders" title="Reminders">
-        <Reminders onError={setError} />
+      <SettingsSection
+        id="notifications"
+        title="Notifications"
+        note="Lock-screen safe by default: course code and title only unless you opt in to scores."
+      >
+        <Notifications onError={setError} />
       </SettingsSection>
 
       <SettingsSection

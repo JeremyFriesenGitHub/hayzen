@@ -15,7 +15,7 @@ import { useMemo, useState } from "react";
 import { CourseTag, EmptyNote, HandInTag, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, meetingOccursOn, WEEK_ORDER, weekdayOf, clockLabel, dueLabel, submittedLabel } from "~/lib/format";
-import { useCalendarExportOptional } from "~/lib/calendarExport";
+import { useCalendarExport } from "~/lib/calendarExport";
 import { examCourse } from "~/lib/schedule";
 import { useHayzen, useNow, useSemester } from "~/state/store";
 import { ExamConflictList, SubmitButton, useUpcomingExamConflicts } from "./today";
@@ -437,7 +437,7 @@ export default function CalendarPage() {
   const weekPlan = usePlanner(start, 7);
   const end = addCalendarDays(start, view === "week" ? (hasWeekendItems(weekPlan) ? 6 : 4) : step - 1);
   const courses = useMemo(() => new Map<string, Course>(semester.courses.map((c) => [c.id, c])), [semester.courses]);
-  const exportCalendar = useCalendarExportOptional();
+  const { exportCalendar, exporting } = useCalendarExport();
 
   const setView = (v: "week" | "agenda") => {
     setOffset(0);
@@ -486,8 +486,8 @@ export default function CalendarPage() {
               </Button>
             </div>
             {exportCalendar && (
-              <Button size="sm" variant="outline" onClick={exportCalendar} title="Classes, exams and deadlines as an .ics file for Google, Apple or Outlook Calendar">
-                <CalendarPlus /> Add to calendar
+              <Button size="sm" variant="outline" disabled={exporting} onClick={exportCalendar} title="Classes, exams and open deadlines as an RFC 5545 .ics file for Google, Apple or Outlook Calendar">
+                <CalendarPlus /> {exporting ? "Exporting…" : "Add to calendar"}
               </Button>
             )}
           </>

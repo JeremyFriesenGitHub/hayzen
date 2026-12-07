@@ -11,7 +11,8 @@ import type {
   Task,
   TaskId,
 } from "@hayzen/contracts";
-import { createDemoSemester, listUniversitySummaries } from "@hayzen/core";
+import { createDemoSemester, listUniversitySummaries, semesterCalendarFile } from "@hayzen/core";
+import { DEFAULT_NOTIFICATION_PREFS } from "~/lib/notifications";
 import type { RpcTransport, StreamHandlers, StreamMethodName, TransportStatus, UnaryMethodName } from "./client";
 import { OfflineStudyData } from "./offline-study";
 
@@ -31,10 +32,13 @@ export class OfflinePreviewTransport implements RpcTransport {
     calmMode: false,
     theme: "dark",
     themeId: "hayzen",
+    installedThemes: [],
+    themePackId: null,
     contrast: "standard",
     textSize: "default",
     clock: "12h",
     reminders: false,
+    notifications: { ...DEFAULT_NOTIFICATION_PREFS },
     timezone: "America/Toronto",
     universityId: "carleton",
     mcpEnabled: false,
@@ -126,9 +130,17 @@ export class OfflinePreviewTransport implements RpcTransport {
         return this.semester;
       case "settings.get":
         return this.settings;
-      case "settings.update":
-        this.settings = { ...this.settings, ...(p as Partial<AppSettings>) };
+      case "settings.update": {
+        const patch = p as Partial<AppSettings>;
+        this.settings = {
+          ...this.settings,
+          ...patch,
+          ...(patch.notifications
+            ? { notifications: { ...this.settings.notifications, ...patch.notifications } }
+            : {}),
+        };
         return this.settings;
+      }
       case "source.get": {
         const src = this.semester.sources.find((s) => s.id === p.id);
         if (!src) throw new HayzenRpcError("NotFound", "Source not found.");
@@ -319,7 +331,12 @@ export class OfflinePreviewTransport implements RpcTransport {
         this.bump();
         return next;
       }
+      case "calendar.exportIcs":
+        return semesterCalendarFile(this.semester, { now: new Date(), tz: this.settings.timezone });
+      case "notifications.test":
+        return { shown: false };
       case "chat.thread.rename":
+      case "chat.thread.pin":
         throw new HayzenRpcError("NotFound", "The offline preview doesn't keep threads.");
     }
   }

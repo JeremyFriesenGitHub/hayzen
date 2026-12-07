@@ -15,8 +15,8 @@ import { Kbd, KbdGroup } from "./components/ui/kbd";
 import { useEffect, useRef, useState } from "react";
 import { PROVIDER_LABEL } from "./lib/connections";
 import { cx } from "./lib/format";
+import { parseNotificationRoute } from "./lib/notifications";
 import { resolveFirstRun, type FirstRunDecision } from "./lib/onboarding";
-import { useReminders } from "./lib/reminders";
 import { useHayzen, useStudy, useUi } from "./state/store";
 
 const FIRST_RUN_DECISION_TIMEOUT_MS = 4_000;
@@ -238,11 +238,17 @@ function SyncBanner() {
 }
 
 export function AppShell() {
-  const { semester, settings } = useHayzen();
-  useReminders(semester, settings?.reminders ?? false, settings?.timezone ?? "America/Toronto");
+  const { semester } = useHayzen();
   const { sideView } = useStudy();
   const location = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
+  // Clicking a native desktop notification asks the renderer to open the relevant page.
+  useEffect(() => {
+    return window.hayzen?.onNavigate?.((route) => {
+      const target = parseNotificationRoute(route);
+      if (target) void navigate(target);
+    });
+  }, [navigate]);
   const firstRun = useFirstRun();
   // Setup opens by itself only from home, so a deep link (Settings, a course) always opens as asked.
   const welcomeOwnsHome = firstRun === "welcome" && location === "/";
