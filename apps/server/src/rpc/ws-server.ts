@@ -574,6 +574,39 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 28 * 1024 * 1024 });
 
+  // One cancellable background PDF prefetch per server instance; stopped on disconnect, demo load, wipe, close, or re-sync.
+  let activePrefetch: { controller: AbortController; done: Promise<void> } | null = null;
+  const cancelPrefetch = (): Promise<void> => {
+    const cur = activePrefetch;
+    if (!cur) return Promise.resolve();
+    cur.controller.abort();
+    return cur.done;
+  };
+  const schedulePrefetch = (requested: UniversityId | undefined): void => {
+    const { store, bridge, dataDir } = deps;
+    if (!dataDir) return;
+    const prev = cancelPrefetch();
+    const controller = new AbortController();
+    const run: { controller: AbortController; done: Promise<void> } = {
+      controller,
+      done: Promise.resolve(),
+    };
+    run.done = (async () => {
+      await prev;
+      if (controller.signal.aborted) return;
+      try {
+        const universityId = requested ?? (await store.getSettings()).universityId;
+        if (controller.signal.aborted) return;
+        await prefetchBrightspacePdfs(dataDir, store, bridge, universityId, controller.signal);
+      } catch {
+        // Prefetch is a bonus; any file can still be downloaded on open.
+      } finally {
+        if (activePrefetch === run) activePrefetch = null;
+      }
+    })();
+    activePrefetch = run;
+  };
+
   const isOriginAllowed = (req: IncomingMessage): boolean => {
     const origin = req.headers.origin;
     if (!origin) return true; // Non-browser local clients (e.g. unit tests) that already hold the launch token
@@ -913,6 +946,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           getOrCreateMcpToken,
           pairing,
           deviceSockets,
+          cancelPrefetch,
+          schedulePrefetch,
         });
         sendFrame(ws, { type: "response", id: frame.id, ok: true, result });
       } catch (err) {
@@ -950,6 +985,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     getLanPort: () => activeLanPort() || null,
     isLanEnabled: lanActive,
     async close() {
+      await cancelPrefetch();
       await lanTransition;
       await stopLanListener(false);
       for (const client of wss.clients) client.close();
@@ -958,18 +994,6 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     },
   };
-}
-
-/** Fire-and-forget: the sync RPC returns immediately while PDFs download in the background. */
-async function prefetchAfterSync(ctx: { readonly deps: RpcServerDeps }, requested: UniversityId | undefined): Promise<void> {
-  const { store, bridge, dataDir } = ctx.deps;
-  if (!dataDir) return;
-  try {
-    const universityId = requested ?? (await store.getSettings()).universityId;
-    await prefetchBrightspacePdfs(dataDir, store, bridge, universityId);
-  } catch {
-    // Prefetch is a bonus; any file can still be downloaded on open.
-  }
 }
 
 async function dispatchUnary(
@@ -981,6 +1005,8 @@ async function dispatchUnary(
     readonly getOrCreateMcpToken: () => Promise<string>;
     readonly pairing: PairingService;
     readonly deviceSockets: Map<string, Set<WebSocket>>;
+    readonly cancelPrefetch: () => Promise<void>;
+    readonly schedulePrefetch: (requested: UniversityId | undefined) => void;
   },
 ): Promise<unknown> {
   const { store, secrets, brightspace, bridge, ai, version } = ctx.deps;
@@ -1035,6 +1061,7 @@ async function dispatchUnary(
     case "university.list":
       return listUniversitySummaries();
     case "university.syncAll": {
+      await ctx.cancelPrefetch();
       const result = await syncUniversityAll({
         store,
         bridge,
@@ -1042,7 +1069,7 @@ async function dispatchUnary(
         universityId: input.universityId as never,
         onProgress: brightspace.emitProgress,
       });
-      void prefetchAfterSync(ctx, input.universityId as UniversityId | undefined);
+      ctx.schedulePrefetch(input.universityId as UniversityId | undefined);
       return result;
     }
 
@@ -1054,14 +1081,17 @@ async function dispatchUnary(
         input.platform as ConnectionProvider | undefined,
       );
     case "brightspace.syncNow": {
+      await ctx.cancelPrefetch();
       const result = await brightspace.syncNow(input.universityId as never);
-      void prefetchAfterSync(ctx, input.universityId as UniversityId | undefined);
+      ctx.schedulePrefetch(input.universityId as UniversityId | undefined);
       return result;
     }
     case "brightspace.disconnect":
+      await ctx.cancelPrefetch();
       return brightspace.disconnect();
 
     case "demo.load":
+      await ctx.cancelPrefetch();
       return store.loadDemo();
     case "demo.clear":
       return store.clearDemo();
@@ -1109,9 +1139,16 @@ async function dispatchUnary(
         settings: await store.getSettings(),
       };
     case "data.wipeAll": {
-      // Sign out of the university too: wiping data must not leave a saved session behind.
-      const { universityId } = await store.getSettings();
-      await bridge?.clearSession(universityId).catch(() => undefined);
+      await ctx.cancelPrefetch();
+      // Sign out of every connected/configured university too: wiping data must not leave a saved session behind.
+      const [{ universityId }, semester] = await Promise.all([store.getSettings(), store.getSemester()]);
+      const universityIds = new Set<UniversityId>([
+        universityId,
+        ...semester.connections.map((c) => c.universityId),
+      ]);
+      for (const uid of universityIds) {
+        await bridge?.clearSession(uid).catch(() => undefined);
+      }
       await store.wipeAll();
       ctx.deps.notifications?.reset();
       // Revoke all paired devices and close their sockets.

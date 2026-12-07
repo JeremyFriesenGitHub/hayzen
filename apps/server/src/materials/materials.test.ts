@@ -11,7 +11,7 @@ import { decodeXmlEntities, extractDocumentPages, resolveBlobPath } from "./blob
 import { createNotebook, deleteFolder, deleteNotebook, saveFolder, updateNotebook } from "./notebooks.js";
 import type { CourseMaterial, SemesterOrigin } from "@hayzen/contracts";
 import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
-import { importLocalMaterial, parseBrightspaceContentToc, prefetchBrightspacePdfs } from "./service.js";
+import { downloadBrightspaceMaterial, importLocalMaterial, parseBrightspaceContentToc, prefetchBrightspacePdfs } from "./service.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -798,5 +798,157 @@ describe("prefetchBrightspacePdfs", () => {
     const { bridge, fetchBinary } = bridgeReturning({ status: 200, redirectedToSso: false });
     expect(await prefetchBrightspacePdfs(makeTempDir(), fakeStore([remote("mat_a")], "demo"), bridge, "carleton")).toBe(0);
     expect(fetchBinary).not.toHaveBeenCalled();
+  });
+
+  it("coalesces a manual download racing prefetchBrightspacePdfs for the same file", async () => {
+    const dir = makeTempDir();
+    const store = fakeStore([remote("mat_a")]);
+    let releaseFetch!: () => void;
+    let fetchStarted!: () => void;
+    const startedP = new Promise<void>((r) => { fetchStarted = r; });
+    const gate = new Promise<void>((r) => { releaseFetch = r; });
+    const pdfBytes = buildSyntheticPdf(["shared download"]);
+    const fetchBinary = vi.fn(async () => {
+      fetchStarted();
+      await gate;
+      return { status: 200, bytes: pdfBytes, contentType: "application/pdf", redirectedToSso: false };
+    });
+    const bridge = { fetchBinary } as unknown as BrightspaceBridge;
+
+    const prefetchP = prefetchBrightspacePdfs(dir, store, bridge, "carleton");
+    await startedP;
+    const manualP = downloadBrightspaceMaterial(dir, store, bridge, "carleton", "mat_a" as MaterialId);
+    releaseFetch();
+
+    const [prefetchedCount, manualRes] = await Promise.all([prefetchP, manualP]);
+    expect(fetchBinary).toHaveBeenCalledTimes(1);
+    expect(prefetchedCount).toBe(1);
+    expect(manualRes.downloadState).toBe("indexed");
+  });
+
+  it("does not write a real PDF into demo.db if demo mode loads mid-download", async () => {
+    const dir = makeTempDir();
+    let origin: SemesterOrigin = "real";
+    const byId = new Map<MaterialId, CourseMaterial>([["mat_a" as MaterialId, remote("mat_a")]]);
+    const upsertMaterial = vi.fn(async (m: CourseMaterial) => {
+      byId.set(m.id, m);
+      return m;
+    });
+    const store = {
+      getOrigin: async () => origin,
+      listMaterials: async () => [...byId.values()],
+      getMaterial: async (id: MaterialId) => byId.get(id) ?? null,
+      upsertMaterial,
+    } as unknown as SemesterStore;
+
+    let releaseFetch!: () => void;
+    let fetchStarted!: () => void;
+    const startedP = new Promise<void>((r) => { fetchStarted = r; });
+    const gate = new Promise<void>((r) => { releaseFetch = r; });
+    const pdfBytes = buildSyntheticPdf(["student private lecture"]);
+    const fetchBinary = vi.fn(async () => {
+      fetchStarted();
+      await gate;
+      return { status: 200, bytes: pdfBytes, contentType: "application/pdf", redirectedToSso: false };
+    });
+    const bridge = { fetchBinary } as unknown as BrightspaceBridge;
+
+    const prefetchP = prefetchBrightspacePdfs(dir, store, bridge, "carleton");
+    await startedP;
+    origin = "demo";
+    releaseFetch();
+
+    expect(await prefetchP).toBe(0);
+    expect(upsertMaterial).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, "blobs"))).toBe(false);
+  });
+
+  it("does not resurrect a material deleted or wiped mid-download", async () => {
+    const dir = makeTempDir();
+    const byId = new Map<MaterialId, CourseMaterial>([["mat_a" as MaterialId, remote("mat_a")]]);
+    const upsertMaterial = vi.fn(async (m: CourseMaterial) => {
+      byId.set(m.id, m);
+      return m;
+    });
+    const store = {
+      getOrigin: async () => "real" as SemesterOrigin,
+      listMaterials: async () => [...byId.values()],
+      getMaterial: async (id: MaterialId) => byId.get(id) ?? null,
+      upsertMaterial,
+    } as unknown as SemesterStore;
+
+    let releaseFetch!: () => void;
+    let fetchStarted!: () => void;
+    const startedP = new Promise<void>((r) => { fetchStarted = r; });
+    const gate = new Promise<void>((r) => { releaseFetch = r; });
+    const pdfBytes = buildSyntheticPdf(["wiped lecture"]);
+    const fetchBinary = vi.fn(async () => {
+      fetchStarted();
+      await gate;
+      return { status: 200, bytes: pdfBytes, contentType: "application/pdf", redirectedToSso: false };
+    });
+    const bridge = { fetchBinary } as unknown as BrightspaceBridge;
+
+    const prefetchP = prefetchBrightspacePdfs(dir, store, bridge, "carleton");
+    await startedP;
+    byId.clear();
+    releaseFetch();
+
+    expect(await prefetchP).toBe(0);
+    expect(upsertMaterial).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, "blobs"))).toBe(false);
+  });
+
+  it("stops on abort without marking the row error, while keeping a joined manual download alive", async () => {
+    const dir = makeTempDir();
+    const store = fakeStore([remote("mat_a"), remote("mat_bb"), remote("mat_ccc")]);
+    const pdfBytes = buildSyntheticPdf(["still needed"]);
+
+    // Case 1: aborted prefetch with no manual caller must leave the row in metadata state (not HTTP 0 error).
+    let abortOnFetch!: AbortController;
+    const bridge1 = {
+      fetchBinary: vi.fn(async (_uni: string, _path: string, signal?: AbortSignal) => {
+        abortOnFetch.abort();
+        if (signal?.aborted) {
+          // Matches Electron bridge.fetchBinary returning status 0 on AbortError.
+          return { status: 0, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: false };
+        }
+        return { status: 200, bytes: pdfBytes, contentType: "application/pdf", redirectedToSso: false };
+      }),
+    } as unknown as BrightspaceBridge;
+    abortOnFetch = new AbortController();
+    await prefetchBrightspacePdfs(dir, store, bridge1, "carleton", abortOnFetch.signal);
+    const afterAbort = Object.fromEntries((await store.listMaterials()).map((m) => [m.id, m.downloadState]));
+    expect(afterAbort.mat_a).toBe("metadata");
+    expect(afterAbort.mat_ccc).toBe("metadata");
+
+    // Case 2: manual caller joined before prefetch aborted -> manual download still succeeds.
+    const store2 = fakeStore([remote("mat_a")]);
+    let fetchStarted!: () => void;
+    let releaseFetch!: () => void;
+    const startedP = new Promise<void>((r) => { fetchStarted = r; });
+    const gate = new Promise<void>((r) => { releaseFetch = r; });
+    const bridge2 = {
+      fetchBinary: vi.fn(async (_uni: string, _path: string, signal?: AbortSignal) => {
+        fetchStarted();
+        await gate;
+        if (signal?.aborted) {
+          return { status: 0, bytes: Buffer.alloc(0), contentType: "application/octet-stream", redirectedToSso: false };
+        }
+        return { status: 200, bytes: pdfBytes, contentType: "application/pdf", redirectedToSso: false };
+      }),
+    } as unknown as BrightspaceBridge;
+
+    const ac = new AbortController();
+    const prefetchP = prefetchBrightspacePdfs(dir, store2, bridge2, "carleton", ac.signal);
+    await startedP;
+    const manualP = downloadBrightspaceMaterial(dir, store2, bridge2, "carleton", "mat_a" as MaterialId);
+    ac.abort();
+    releaseFetch();
+
+    await prefetchP;
+    const manualRes = await manualP;
+    expect(manualRes.downloadState).toBe("indexed");
+    expect(bridge2.fetchBinary).toHaveBeenCalledTimes(1);
   });
 });
