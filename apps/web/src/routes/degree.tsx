@@ -497,7 +497,7 @@ function DegreeAudit() {
           <Stat label="Credits" value={`${fmtCredits(audit.earnedCredits)} / ${fmtCredits(audit.requiredCredits)}`} sub={audit.inProgressCredits ? `+${fmtCredits(audit.inProgressCredits)} in progress` : undefined} />
         </div>
         <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5 border-b border-line px-3 py-1.5">
-          <div role="tablist" aria-label="Filter requirements" className="flex gap-1">
+          <div role="group" aria-label="Filter requirements" className="flex gap-1">
             {(
               [
                 ["all", `All ${audit.requirements.length}`],
@@ -509,8 +509,7 @@ function DegreeAudit() {
               <button
                 key={k}
                 type="button"
-                role="tab"
-                aria-selected={filter === k}
+                aria-pressed={filter === k}
                 onClick={() => setFilter(k)}
                 className={cx("nums rounded px-2 py-1 text-[0.72rem] font-medium transition-colors", filter === k ? "bg-surface-3 text-fg" : "text-fg-subtle hover:text-fg")}
               >
@@ -575,7 +574,6 @@ export default function DegreePage() {
     <div className="enter">
       <PageHeader
         title="Degree & Transcript"
-        note="Your program, official grades, CGPA and remaining requirements — computed on this computer."
         actions={
           <Link to="/" search={{ q: "Using my degree audit and transcript, what should I take next term to stay on track?", send: true }} className={buttonVariants({ size: "sm", variant: "outline" })}>
             <Sparkles size={13} /> Plan next term
