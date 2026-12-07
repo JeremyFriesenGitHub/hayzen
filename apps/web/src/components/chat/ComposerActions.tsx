@@ -1,5 +1,6 @@
 import type { MouseEventHandler } from "react";
 
+import { Kbd } from "~/components/ui/kbd";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -65,7 +66,15 @@ export function StopButton(props: { readonly onStop: () => void; readonly stoppi
           <rect x="2" y="2" width="8" height="8" rx="1.5" />
         </svg>
       </TooltipTrigger>
-      <TooltipPopup>{props.stopping ? "Stopping…" : "Stop"}</TooltipPopup>
+      <TooltipPopup>
+        {props.stopping ? (
+          "Stopping…"
+        ) : (
+          <span className="flex items-center gap-1.5">
+            Stop <Kbd>Esc</Kbd>
+          </span>
+        )}
+      </TooltipPopup>
     </Tooltip>
   );
 }
