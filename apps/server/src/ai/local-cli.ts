@@ -6,10 +6,12 @@ import { promisify } from "node:util";
 import type { ChatMessage, SourceId } from "@hayzen/contracts";
 import {
   computeCgpaSummary,
+  describeAvailabilityWindow,
   evaluateCourseGrades,
   findFreeStudySlots,
   formatDueLabel,
   resolveEffectiveAssessmentState,
+  selectRecentAnnouncements,
   selectToday,
   universityLetterGrade,
 } from "@hayzen/core";
@@ -202,17 +204,24 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
           ? "impossible (>100%)"
           : `${grades.summary.requiredForTarget.toFixed(1)}% needed on remaining ${grades.summary.remainingWeight.toFixed(0)}% for 85%`
         : "weights incomplete";
-    lines.push(`- ${c.code}: ${c.name} | Standing: ${cur} | Graded: ${grades.summary.gradedWeight.toFixed(0)}% | For 85%: ${req}`);
+    const updatesBits: string[] = [];
+    if ((c.lmsUpdates?.unreadFeedback ?? 0) > 0) updatesBits.push(`${c.lmsUpdates!.unreadFeedback} unread feedback`);
+    if ((c.lmsUpdates?.unreadDiscussions ?? 0) > 0) updatesBits.push(`${c.lmsUpdates!.unreadDiscussions} unread posts`);
+    if ((c.lmsUpdates?.unattemptedQuizzes ?? 0) > 0) updatesBits.push(`${c.lmsUpdates!.unattemptedQuizzes} unattempted quizzes`);
+    const updatesStr = updatesBits.length ? ` | LMS: ${updatesBits.join(", ")}` : "";
+    lines.push(`- ${c.code}: ${c.name} | Standing: ${cur} | Graded: ${grades.summary.gradedWeight.toFixed(0)}% | For 85%: ${req}${updatesStr}`);
     const droppedSet = new Set<string>(grades.droppedAssessmentIds);
     for (const a of asmt) {
       const dueStr = formatDueLabel(a.due, now, settings.timezone);
       const effectiveState = resolveEffectiveAssessmentState(a, now, settings.timezone);
       const scoreStr = a.score !== null ? `score=${a.score}%` : effectiveState;
+      const avail = describeAvailabilityWindow(a, now, settings.timezone);
+      const availStr = avail ? ` | ${avail.label}` : "";
       const droppedTag = droppedSet.has(a.id) ? " [DROPPED]" : "";
       const wStr = a.weight !== null ? `${a.weight}%` : "unweighted";
       for (const sid of a.sourceIds) includeSource(sid);
       const cites = a.sourceIds.length ? ` sources=[${a.sourceIds.map((s) => `S:${s}`).join(", ")}]` : "";
-      lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr} | weight: ${wStr} | ${scoreStr}${droppedTag}${cites}`);
+      lines.push(`    * ${a.title} (${a.kind}) | due: ${dueStr}${availStr} | weight: ${wStr} | ${scoreStr}${droppedTag}${cites}`);
     }
   }
 
@@ -290,6 +299,21 @@ export async function buildSemesterContext(store: SemesterStore): Promise<{
     lines.push("", "OPEN TASKS:");
     for (const t of today.openTasks.slice(0, 15)) {
       lines.push(`- ${t.title} (due: ${formatDueLabel(t.due, now, settings.timezone)})`);
+    }
+  }
+
+  const allAnnouncements = semester.announcements ?? [];
+  const recentAnnouncements = selectRecentAnnouncements(allAnnouncements, now, 14);
+  const shownAnnouncements = (recentAnnouncements.length > 0 ? recentAnnouncements : allAnnouncements.filter((a) => !a.dismissed)).slice(0, 12);
+  if (shownAnnouncements.length > 0) {
+    const courseById = new Map(semester.courses.map((c) => [c.id, c]));
+    lines.push("", "RECENT COURSE ANNOUNCEMENTS:");
+    for (const ann of shownAnnouncements) {
+      if (ann.sourceId) includeSource(ann.sourceId);
+      const code = courseById.get(ann.courseId)?.code ?? ann.courseId;
+      const cite = ann.sourceId && existingSourceIds.has(ann.sourceId) ? ` [S:${ann.sourceId}]` : "";
+      const snippet = ann.body.replace(/\s+/g, " ").slice(0, 260);
+      lines.push(`- ${ann.postedAt.slice(0, 10)} | ${code} | ${ann.title}${snippet ? `: "${snippet}"` : ""}${cite}`);
     }
   }
 

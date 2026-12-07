@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   HayzenRpcError,
+  type Announcement,
   type Assessment,
   type Connection,
   type ConnectionProvider,
@@ -21,6 +22,7 @@ import {
   KeyedLock,
   mapWithConcurrency,
   markConnectionSyncing,
+  MAX_ANNOUNCEMENTS_PER_COURSE,
   parseBrightspaceInstructors,
   parseBrightspaceMyItems,
   parseBrightspaceUpdates,
@@ -445,6 +447,7 @@ export function createBrightspaceService(deps: {
             ? new Map(existingSemester.assessments.map((a) => [a.id, a]))
             : new Map<string, Assessment>();
           const allAssessments: Assessment[] = [];
+          const allAnnouncements: Announcement[] = [];
           const allSources: Source[] = [];
           const allMaterials: CourseMaterial[] = [];
           const proposedChanges: ProposeChangeInput[] = [];
@@ -559,6 +562,7 @@ export function createBrightspaceService(deps: {
             const staff = await fetchInstructor(orgId);
             let unreadFeedback = parsed.updates?.unreadFeedback ?? 0;
             let unreadDiscussions = parsed.updates?.unreadDiscussions ?? 0;
+            let unattemptedQuizzes = parsed.updates?.unattemptedQuizzes ?? 0;
             courses[i] = {
               ...course,
               ...(parsed.grading ? { grading: parsed.grading } : {}),
@@ -566,6 +570,10 @@ export function createBrightspaceService(deps: {
               ...(staff.email ? { email: staff.email } : {}),
             };
             allSources.push(...parsed.sources);
+            const courseAnnouncements: Announcement[] = [...parsed.announcements];
+            const seenAnnSignatures = new Set(
+              courseAnnouncements.map((a) => `${a.title.trim().toLowerCase()}|${a.postedAt}`),
+            );
             const courseAssessments: Assessment[] = [...parsed.assessments];
             const primaryTitles = new Set(courseAssessments.map((a) => a.title.trim().toLowerCase()));
             const primaryWeightSum = courseAssessments.reduce((sum, a) => sum + (a.weight ?? 0), 0);
@@ -584,7 +592,14 @@ export function createBrightspaceService(deps: {
               const compParsed = await fetchShellPayload(course, comp.orgId);
               unreadFeedback += compParsed.updates?.unreadFeedback ?? 0;
               unreadDiscussions += compParsed.updates?.unreadDiscussions ?? 0;
+              unattemptedQuizzes += compParsed.updates?.unattemptedQuizzes ?? 0;
               allSources.push(...compParsed.sources);
+              for (const ann of compParsed.announcements) {
+                const sig = `${ann.title.trim().toLowerCase()}|${ann.postedAt}`;
+                if (seenAnnSignatures.has(sig)) continue;
+                seenAnnSignatures.add(sig);
+                courseAnnouncements.push(ann);
+              }
               const compWeightSum = compParsed.assessments.reduce((sum, a) => sum + (a.weight ?? 0), 0);
               // Only preserve companion weights if combining with parent does not inflate total weight past 105%
               const preserveWeights = primaryWeightSum + compWeightSum <= 105;
@@ -601,10 +616,13 @@ export function createBrightspaceService(deps: {
               }
             }
 
+            courseAnnouncements.sort((a, b) => Date.parse(b.postedAt) - Date.parse(a.postedAt));
+            allAnnouncements.push(...courseAnnouncements.slice(0, MAX_ANNOUNCEMENTS_PER_COURSE));
+
             if (parsed.updates || group.companions.length > 0) {
               courses[i] = {
                 ...courses[i]!,
-                lmsUpdates: { unreadFeedback, unreadDiscussions, observedAt },
+                lmsUpdates: { unreadFeedback, unreadDiscussions, unattemptedQuizzes, observedAt },
               };
             }
 
@@ -653,6 +671,7 @@ export function createBrightspaceService(deps: {
             universityId,
             courses,
             assessments: allAssessments,
+            announcements: allAnnouncements,
             sources: allSources,
             materials: allMaterials,
             proposedChanges,

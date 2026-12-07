@@ -402,4 +402,69 @@ describe("Brightspace D2L parser", () => {
     expect(byId("2").submissionTracked).toBeUndefined();
     expect(byId("3").submissionTracked).toBeUndefined();
   });
+
+  it("extracts availability windows for dropboxes and quizzes and structured announcements", () => {
+    const course = enrollmentToCourse(
+      { orgId: "730", code: "CS 220", name: "Synthetic Algorithms", term: "Fall 2026", canAccess: true },
+      0,
+      "carleton",
+    );
+    const payload = parseCourseBrightspacePayload({
+      course,
+      universityId: "carleton",
+      timezone: "America/Toronto",
+      observedAt: "2026-10-14T18:00:00.000Z",
+      announcementsRaw: [
+        {
+          Id: 501,
+          Title: "Quiz 2 window",
+          Body: { Html: "<p>Quiz 2 opens <strong>Thursday at 8:00 AM</strong>.</p>" },
+          StartDate: "2026-10-14T15:00:00Z",
+          CreatedBy: "student@example.edu",
+        },
+      ],
+      assignmentsRaw: [
+        {
+          Id: 10,
+          Name: "Assignment 2",
+          DueDate: "2026-10-18T03:59:00Z",
+          Availability: {
+            StartDate: "2026-10-15T12:00:00Z",
+            EndDate: "2026-10-20T03:59:00Z",
+          },
+        },
+      ],
+      quizzesRaw: [
+        {
+          QuizId: 20,
+          Name: "Quiz 2",
+          IsActive: true,
+          StartDate: "2026-10-15T12:00:00Z",
+          DueDate: "2026-10-16T03:59:00Z",
+          EndDate: "2026-10-16T03:59:00Z",
+        },
+      ],
+    });
+
+    expect(payload.announcements).toHaveLength(1);
+    expect(payload.announcements[0]).toMatchObject({
+      courseId: course.id,
+      title: "Quiz 2 window",
+      body: "Quiz 2 opens Thursday at 8:00 AM.",
+      postedAt: "2026-10-14T15:00:00.000Z",
+      externalId: "730:news:501",
+      sourceId: "src_bs_730_ann_501",
+    });
+    expect(JSON.stringify(payload.announcements[0])).not.toContain("student@example.edu");
+
+    const asmt = payload.assessments.find((a) => a.title === "Assignment 2")!;
+    expect(asmt.availableFrom?.date).toBe("2026-10-15");
+    expect(asmt.closesAt?.date).toBe("2026-10-19");
+    // Folder hasn't opened yet -> deep link falls back to folders_list.d2l to avoid 403
+    expect(asmt.url).toContain("folders_list.d2l?ou=730");
+
+    const quiz = payload.assessments.find((a) => a.title === "Quiz 2")!;
+    expect(quiz.availableFrom?.date).toBe("2026-10-15");
+    expect(quiz.closesAt?.date).toBe("2026-10-15");
+  });
 });

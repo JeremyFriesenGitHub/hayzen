@@ -1,5 +1,6 @@
 import type {
   AiProviderId,
+  Announcement,
   AnnotationColor,
   AnnotationId,
   AnnotationKind,
@@ -208,6 +209,7 @@ export interface SemesterStore {
     universityId: UniversityId;
     courses: ReadonlyArray<Course>;
     assessments: ReadonlyArray<Assessment>;
+    announcements?: ReadonlyArray<Announcement> | undefined;
     sources: ReadonlyArray<Source>;
     materials?: ReadonlyArray<CourseMaterial> | undefined;
     proposedChanges: ReadonlyArray<ProposeChangeInput>;

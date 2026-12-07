@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { ConnectionProvider, RpcServerFrame, SyncProgressEvent } from "@hayzen/contracts";
 import { createBrightspaceService } from "./brightspace/sync.js";
+import { buildSemesterContext } from "./ai/local-cli.js";
 import { syncUniversityAll } from "./connectors/university-sync.js";
 import type { AiService, BrightspaceBridge, PortalFetchOptions, PortalFetchResult } from "./interfaces.js";
 import { startRpcServer } from "./rpc/ws-server.js";
 import { createDevFileSecretStore } from "./secrets/file-secret-store.js";
 import { createSqliteSemesterStore } from "./store/sqlite-store.js";
+import { HAYZEN_TOOLS } from "./tools/registry.js";
 
 const tempDirs: string[] = [];
 
@@ -582,7 +584,7 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
       expect(sem.courses[0]).toMatchObject({
         instructor: "Ada Example",
         email: "ada@example.edu",
-        lmsUpdates: { unreadFeedback: 2, unreadDiscussions: 5 },
+        lmsUpdates: { unreadFeedback: 2, unreadDiscussions: 5, unattemptedQuizzes: 1 },
       });
       expect(JSON.stringify(sem)).not.toContain("classmate@example.edu");
 
@@ -795,6 +797,150 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
       expect(result.connection.state).toBe("connected");
     } finally {
       pacing.mockRestore();
+      await store.close();
+    }
+  }, 30_000);
+
+  it("persists Brightspace announcements and availability windows end to end and exposes them to AI context and tools", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const nowMs = Date.now();
+    const nowYear = new Date(nowMs).getFullYear();
+    const startIso = new Date(nowMs - 20 * 86_400_000).toISOString();
+    const endIso = new Date(nowMs + 20 * 86_400_000).toISOString();
+    const opensTomorrowIso = new Date(nowMs + 24 * 3_600_000).toISOString();
+    const dueInTwoDaysIso = new Date(nowMs + 48 * 3_600_000).toISOString();
+    const closesInFourDaysIso = new Date(nowMs + 96 * 3_600_000).toISOString();
+    const postedRecentIso = new Date(nowMs - 6 * 3_600_000).toISOString();
+    const ok = (data: unknown) => ({ status: 200, isJson: true, redirectedToSso: false, data });
+
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      beginSync: async () => undefined,
+      endSync: async () => undefined,
+      clearSession: async () => undefined,
+      fetchJson: async (_uni, path) => {
+        if (path === "/d2l/api/versions/") {
+          return ok([
+            { ProductCode: "lp", LatestVersion: "1.64" },
+            { ProductCode: "le", LatestVersion: "1.100" },
+          ]);
+        }
+        if (path.includes("/enrollments/myenrollments/")) {
+          return ok({
+            Items: [
+              {
+                OrgUnit: { Id: 610, Name: `SYNTH 2002 A Synthetic Lab Fall ${nowYear}`, Code: `SYNTH2002A_${nowYear}`, Type: { Id: 3 } },
+                Access: { CanAccess: true, IsActive: true, StartDate: startIso, EndDate: endIso },
+              },
+            ],
+            PagingInfo: { Bookmark: null, HasMoreItems: false },
+          });
+        }
+        if (path.endsWith("/610/news/")) {
+          return ok([
+            {
+              Id: 9001,
+              Title: "Quiz 3 opens tomorrow",
+              Body: { Html: "<p>Review <b>Lecture 4</b> before opening the quiz.</p><script>bad()</script>" },
+              StartDate: postedRecentIso,
+              CreatedBy: "classmate@example.edu",
+              IsHidden: false,
+              IsPublished: true,
+            },
+          ]);
+        }
+        if (path.endsWith("/610/dropbox/folders/")) {
+          return ok([
+            {
+              Id: 41,
+              Name: "Report 1",
+              DueDate: dueInTwoDaysIso,
+              Availability: { StartDate: startIso, EndDate: closesInFourDaysIso },
+            },
+          ]);
+        }
+        if (path.endsWith("/610/quizzes/")) {
+          return ok({
+            Objects: [
+              {
+                QuizId: 51,
+                Name: "Quiz 3",
+                IsActive: true,
+                StartDate: opensTomorrowIso,
+                DueDate: dueInTwoDaysIso,
+                EndDate: dueInTwoDaysIso,
+              },
+            ],
+          });
+        }
+        if (path.endsWith("/610/updates/myUpdates")) {
+          return ok({ UnreadAssignmentFeedback: 1, UnreadDiscussions: 0, UnattemptedQuizzes: 2 });
+        }
+        return ok([]);
+      },
+    };
+
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      await brightspace.syncNow("carleton");
+
+      const sem = await store.getSemester();
+      expect(sem.announcements).toHaveLength(1);
+      expect(sem.announcements[0]).toMatchObject({
+        courseId: "course_bs_610",
+        title: "Quiz 3 opens tomorrow",
+        body: "Review Lecture 4 before opening the quiz.",
+        externalId: "610:news:9001",
+        sourceId: "src_bs_610_ann_9001",
+      });
+      expect(JSON.stringify(sem.announcements)).not.toContain("classmate@example.edu");
+      expect(JSON.stringify(sem.announcements)).not.toContain("<script>");
+
+      const quiz = sem.assessments.find((a) => a.title === "Quiz 3")!;
+      expect(quiz.availableFrom?.instant).toBe(opensTomorrowIso);
+      expect(quiz.closesAt?.instant).toBe(dueInTwoDaysIso);
+
+      const report = sem.assessments.find((a) => a.title === "Report 1")!;
+      expect(report.closesAt?.instant).toBe(closesInFourDaysIso);
+
+      // Student adds a note and resyncs: note survives alongside availability window
+      await store.updateAssessment({ id: report.id, notes: "Include benchmark table" });
+      await brightspace.syncNow("carleton");
+      const resynced = await store.getSemester();
+      expect(resynced.assessments.find((a) => a.title === "Report 1")).toMatchObject({
+        notes: "Include benchmark table",
+        closesAt: { instant: closesInFourDaysIso },
+      });
+      expect(resynced.announcements).toHaveLength(1);
+
+      // AI local-cli context exposes announcements, availability windows, and unattempted quizzes
+      const ctx = await buildSemesterContext(store);
+      expect(ctx.contextText).toContain("RECENT COURSE ANNOUNCEMENTS:");
+      expect(ctx.contextText).toContain("Quiz 3 opens tomorrow");
+      expect(ctx.contextText).toContain("2 unattempted quizzes");
+      expect(ctx.contextText).toMatch(/Opens /);
+      expect(ctx.sourceIds).toContain("src_bs_610_ann_9001");
+
+      // Shared AI/MCP tools expose announcements & availability windows
+      const getTodayTool = HAYZEN_TOOLS.find((t) => t.name === "get_today")!;
+      const todayRes = await getTodayTool.execute({}, store);
+      const todayData = todayRes.data as {
+        recentAnnouncements: Array<{ title: string }>;
+        urgentAssessments: Array<{ title: string; availability?: string }>;
+      };
+      expect(todayData.recentAnnouncements.map((a) => a.title)).toContain("Quiz 3 opens tomorrow");
+      expect(todayData.urgentAssessments.find((a) => a.title === "Quiz 3")?.availability).toMatch(/^Opens /);
+
+      const getCourseTool = HAYZEN_TOOLS.find((t) => t.name === "get_course")!;
+      const courseRes = await getCourseTool.execute({ courseCode: "SYNTH 2002" }, store);
+      expect((courseRes.data as { announcements: Array<{ title: string }> }).announcements).toHaveLength(1);
+
+      const searchTool = HAYZEN_TOOLS.find((t) => t.name === "search_semester")!;
+      const searchRes = await searchTool.execute({ query: "Lecture 4" }, store);
+      expect((searchRes.data as { announcements: Array<{ title: string }> }).announcements).toHaveLength(1);
+    } finally {
       await store.close();
     }
   }, 30_000);

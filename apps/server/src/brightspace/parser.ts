@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type {
+  Announcement,
   Assessment,
   AssessmentId,
   CategoryId,
@@ -29,6 +30,7 @@ import {
   isDueAtInPast,
   normalizeActivityName,
   parseAcademicTerm,
+  parseBrightspaceAnnouncements,
   parseDueAt,
   parseSyllabusDropRules,
   selectCurrentTermCourses,
@@ -453,6 +455,7 @@ export function parseCourseBrightspacePayload(input: {
   readonly completions?: CompletionLookup;
 }): {
   readonly assessments: Assessment[];
+  readonly announcements: Announcement[];
   readonly sources: Source[];
   readonly grading?: CourseGradingRules;
 } {
@@ -484,26 +487,31 @@ export function parseCourseBrightspacePayload(input: {
     return isAssessmentMissed(draft, observedNow, input.timezone) ? "missed" : "upcoming";
   };
 
-  // Announcements -> official sources
-  for (const r of unwrapList(input.announcementsRaw)) {
-    if (r.IsHidden === true || r.IsPublished === false || r.Id == null) continue;
-    const rawTitle = typeof r.Title === "string" && r.Title.trim() ? r.Title.trim() : "Announcement";
-    const body = extractRichText(r.Body);
-    const quote = body.slice(0, 420) || rawTitle;
-    const srcId = `src_bs_${orgId}_ann_${String(r.Id)}` as SourceId;
+  // Announcements -> structured course announcements + official sources (HTML stripped, bounded, zero classmate data)
+  const parsedAnnouncements = parseBrightspaceAnnouncements(input.announcementsRaw, {
+    courseId: input.course.id,
+    orgId,
+    origin,
+    observedAt: input.observedAt,
+  });
+  const announcements: Announcement[] = [];
+  for (const { announcement, fullBody } of parsedAnnouncements) {
+    announcements.push(announcement);
+    const quote = announcement.body.slice(0, 420) || announcement.title;
+    const srcId = announcement.sourceId ?? (`src_bs_${orgId}_ann_${announcement.id}` as SourceId);
     sources.push({
       id: srcId,
       courseId: input.course.id,
       kind: "brightspace_announcement",
-      title: rawTitle.slice(0, 300),
+      title: announcement.title.slice(0, 300),
       quote,
-      fullText: body,
-      anchor: createQuoteAnchor(body, quote),
+      fullText: fullBody,
+      anchor: createQuoteAnchor(fullBody, quote),
       location: `Brightspace · ${input.course.code} · Announcements`,
-      url: courseHome,
-      observedAt: input.observedAt,
+      url: announcement.url ?? courseHome,
+      observedAt: announcement.postedAt,
       authority: "official",
-      contentHash: sha256(JSON.stringify({ rawTitle, body })),
+      contentHash: sha256(JSON.stringify({ title: announcement.title, fullBody, postedAt: announcement.postedAt })),
     });
   }
 
@@ -530,6 +538,7 @@ export function parseCourseBrightspacePayload(input: {
       r.Availability && typeof r.Availability === "object"
         ? (r.Availability as { EndDate?: unknown; StartDate?: unknown })
         : null;
+    const availableFrom = parseDueAt(availability?.StartDate ?? r.StartDate, input.timezone);
     const closesAt = parseDueAt(availability?.EndDate ?? r.EndDate, input.timezone);
     const isClosed =
       r.IsHidden === true ||
@@ -542,7 +551,7 @@ export function parseCourseBrightspacePayload(input: {
           : undefined;
     const body = extractRichText(r.CustomInstructions);
     const srcId = `src_bs_${orgId}_asmt_${idStr}` as SourceId;
-    const folderOpen = r.IsHidden !== true && !isClosed && !startsLater(availability?.StartDate);
+    const folderOpen = r.IsHidden !== true && !isClosed && !startsLater(availability?.StartDate ?? r.StartDate);
     const itemUrl = brightspaceDropboxUrl(origin, orgId, idStr, folderOpen);
     const completion = input.completions?.find(
       orgId,
@@ -572,6 +581,7 @@ export function parseCourseBrightspacePayload(input: {
       rawTitle: r.Name.slice(0, 300),
       kind: inferAssessmentKind(title),
       ...(due ? { due } : {}),
+      ...(availableFrom ? { availableFrom } : {}),
       ...(closesAt ? { closesAt } : {}),
       ...(submittable !== undefined ? { submittable } : {}),
       ...trackedFields(completion),
@@ -606,6 +616,7 @@ export function parseCourseBrightspacePayload(input: {
       r.Availability && typeof r.Availability === "object"
         ? (r.Availability as { EndDate?: unknown; StartDate?: unknown })
         : null;
+    const availableFrom = parseDueAt(r.StartDate ?? availability?.StartDate, input.timezone);
     const due = parseDueAt(r.DueDate ?? r.EndDate ?? availability?.EndDate, input.timezone);
     const closesAt = parseDueAt(r.EndDate ?? availability?.EndDate, input.timezone);
     const submittable =
@@ -641,6 +652,7 @@ export function parseCourseBrightspacePayload(input: {
       rawTitle: r.Name.slice(0, 300),
       kind: inferAssessmentKind(title),
       ...(due ? { due } : {}),
+      ...(availableFrom ? { availableFrom } : {}),
       ...(closesAt ? { closesAt } : {}),
       ...(submittable !== undefined ? { submittable } : {}),
       ...trackedFields(completion),
@@ -783,6 +795,7 @@ export function parseCourseBrightspacePayload(input: {
 
   return {
     assessments: finalAssessments,
+    announcements,
     sources,
     ...(finalGrading ? { grading: finalGrading } : {}),
   };

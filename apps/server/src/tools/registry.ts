@@ -9,10 +9,12 @@ import {
 } from "@hayzen/contracts";
 import {
   computeCgpaSummary,
+  describeAvailabilityWindow,
   evaluateCourseGrades,
   findFreeStudySlots,
   formatDueLabel,
   getLocalParts,
+  selectRecentAnnouncements,
   selectToday,
   simulateCgpa,
   universityLetterGrade,
@@ -84,12 +86,17 @@ const BASE_TOOLS = [
       const settings = await store.getSettings();
       const now = new Date();
       const today = selectToday(semester, now, settings.timezone);
+      const courseMap = new Map(semester.courses.map((c) => [c.id, c]));
+      const recentAnnouncements = selectRecentAnnouncements(semester.announcements ?? [], now).slice(0, 8);
       const sourceIds = new Set<SourceId>();
       for (const item of today.urgentAssessments) {
         for (const sid of item.assessment.sourceIds) sourceIds.add(sid);
       }
       for (const chg of today.pendingChanges) {
         for (const sid of chg.sourceIds) sourceIds.add(sid);
+      }
+      for (const ann of recentAnnouncements) {
+        if (ann.sourceId) sourceIds.add(ann.sourceId);
       }
       return {
         data: {
@@ -98,19 +105,23 @@ const BASE_TOOLS = [
           weekday: today.weekday,
           nextClass: today.nextClass,
           todayMeetings: today.todayMeetings,
-          urgentAssessments: today.urgentAssessments.map((u) => ({
-            id: u.assessment.id,
-            courseCode: u.course?.code,
-            title: u.assessment.title,
-            kind: u.assessment.kind,
-            dueLabel: formatDueLabel(u.assessment.due, now, settings.timezone),
-            weight: u.assessment.weight,
-            urgency: u.urgency,
-            status: u.status,
-            // True when Brightspace reports hand-ins: "not submitted" is then a fact, not a guess.
-            ...(u.assessment.submissionTracked ? { submissionTracked: true } : {}),
-            sourceIds: u.assessment.sourceIds,
-          })),
+          urgentAssessments: today.urgentAssessments.map((u) => {
+            const avail = describeAvailabilityWindow(u.assessment, now, settings.timezone);
+            return {
+              id: u.assessment.id,
+              courseCode: u.course?.code,
+              title: u.assessment.title,
+              kind: u.assessment.kind,
+              dueLabel: formatDueLabel(u.assessment.due, now, settings.timezone),
+              ...(avail ? { availability: avail.label } : {}),
+              weight: u.assessment.weight,
+              urgency: u.urgency,
+              status: u.status,
+              // True when Brightspace reports hand-ins: "not submitted" is then a fact, not a guess.
+              ...(u.assessment.submissionTracked ? { submissionTracked: true } : {}),
+              sourceIds: u.assessment.sourceIds,
+            };
+          }),
           missedAssessments: today.missedAssessments.map((m) => ({
             id: m.assessment.id,
             courseCode: m.course?.code,
@@ -120,6 +131,14 @@ const BASE_TOOLS = [
             weight: m.assessment.weight,
             status: m.status,
             sourceIds: m.assessment.sourceIds,
+          })),
+          recentAnnouncements: recentAnnouncements.map((ann) => ({
+            id: ann.id,
+            courseCode: courseMap.get(ann.courseId)?.code,
+            title: ann.title,
+            body: truncateChars(ann.body, 400),
+            postedAt: ann.postedAt,
+            ...(ann.sourceId ? { sourceId: ann.sourceId } : {}),
           })),
           pendingChanges: today.pendingChanges.map((c) => ({
             id: c.id,
@@ -168,6 +187,12 @@ const BASE_TOOLS = [
           return matches(`${c?.code ?? ""} ${s.title} ${s.quote} ${s.fullText ?? ""}`);
         })
         .slice(0, 10);
+      const announcements = (semester.announcements ?? [])
+        .filter((ann) => {
+          const c = courseMap.get(ann.courseId);
+          return matches(`${c?.code ?? ""} ${c?.name ?? ""} ${ann.title} ${ann.body}`);
+        })
+        .slice(0, 10);
       const exams = (semester.exams ?? []).filter((e) =>
         matches(`${e.courseCode} ${e.title} ${e.location ?? ""} ${e.date} ${e.examType}`),
       );
@@ -179,6 +204,9 @@ const BASE_TOOLS = [
       for (const a of assessments) a.sourceIds.forEach((id) => sourceIds.add(id));
       for (const e of exams) e.sourceIds.forEach((id) => sourceIds.add(id));
       for (const s of sources) sourceIds.add(s.id);
+      for (const ann of announcements) {
+        if (ann.sourceId) sourceIds.add(ann.sourceId);
+      }
 
       return {
         data: {
@@ -189,6 +217,8 @@ const BASE_TOOLS = [
             title: a.title,
             kind: a.kind,
             due: a.due,
+            ...(a.availableFrom ? { availableFrom: a.availableFrom } : {}),
+            ...(a.closesAt ? { closesAt: a.closesAt } : {}),
             weight: a.weight,
             score: a.score,
             state: a.state,
@@ -196,12 +226,20 @@ const BASE_TOOLS = [
             ...(a.feedback ? { feedback: a.feedback } : {}),
             sourceIds: a.sourceIds,
           })),
+          announcements: announcements.map((ann) => ({
+            id: ann.id,
+            courseCode: courseMap.get(ann.courseId)?.code,
+            title: ann.title,
+            body: truncateChars(ann.body, 400),
+            postedAt: ann.postedAt,
+            ...(ann.sourceId ? { sourceId: ann.sourceId } : {}),
+          })),
           exams,
           transcript,
           sources: sources.map(compactSourceSummary),
         },
         sourceIds: [...sourceIds],
-        summary: `Found ${courses.length} courses, ${assessments.length} assessments, ${exams.length} exams, ${sources.length} sources`,
+        summary: `Found ${courses.length} courses, ${assessments.length} assessments, ${announcements.length} announcements, ${exams.length} exams, ${sources.length} sources`,
       };
     },
   }),
@@ -231,15 +269,29 @@ const BASE_TOOLS = [
       }
       const assessments = semester.assessments.filter((a) => a.courseId === course.id);
       const meetings = semester.meetings.filter((m) => m.courseId === course.id);
+      const announcements = (semester.announcements ?? [])
+        .filter((ann) => ann.courseId === course.id)
+        .slice(0, 10);
       const allSources = semester.sources.filter((s) => s.courseId === course.id);
       const sources = allSources.slice(0, MAX_COURSE_SOURCES);
       const grades = evaluateCourseGrades(course, assessments, 85);
+      const sourceIdSet = new Set<SourceId>(sources.map((s) => s.id));
+      for (const ann of announcements) {
+        if (ann.sourceId) sourceIdSet.add(ann.sourceId);
+      }
 
       return {
         data: {
           course,
           meetings,
           assessments,
+          announcements: announcements.map((ann) => ({
+            id: ann.id,
+            title: ann.title,
+            body: truncateChars(ann.body, 500),
+            postedAt: ann.postedAt,
+            ...(ann.sourceId ? { sourceId: ann.sourceId } : {}),
+          })),
           gradeSummary: {
             ...grades.summary,
             currentLetter: universityLetterGrade(grades.summary.currentPercent, course.universityId),
@@ -250,8 +302,8 @@ const BASE_TOOLS = [
           sources: sources.map(compactSourceSummary),
           ...(allSources.length > sources.length ? { totalSources: allSources.length } : {}),
         },
-        sourceIds: sources.map((s) => s.id),
-        summary: `${course.code} (${assessments.length} assessments, ${allSources.length} sources)`,
+        sourceIds: [...sourceIdSet],
+        summary: `${course.code} (${assessments.length} assessments, ${announcements.length} announcements, ${allSources.length} sources)`,
       };
     },
   }),

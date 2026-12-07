@@ -7,6 +7,7 @@ import {
   AssessmentSchema,
   HayzenRpcError,
   type AiProviderId,
+  type Announcement,
   type AppSettings,
   type AppSettingsPatch,
   type Assessment,
@@ -189,6 +190,7 @@ export class SqliteEngine {
         "transcript",
         "holds",
         "tasks",
+        "announcements",
         "sources",
         "changes",
         "receipts",
@@ -222,6 +224,13 @@ export class SqliteEngine {
 
       const insTask = db.prepare("INSERT INTO tasks (id, done, json) VALUES (?, ?, ?)");
       for (const t of semester.tasks) insTask.run(t.id, t.done ? 1 : 0, JSON.stringify(t));
+
+      const insAnn = db.prepare(
+        "INSERT INTO announcements (id, course_id, external_id, posted_at, dismissed, json) VALUES (?, ?, ?, ?, ?, ?)",
+      );
+      for (const ann of semester.announcements ?? []) {
+        insAnn.run(ann.id, ann.courseId, ann.externalId, ann.postedAt, ann.dismissed ? 1 : 0, JSON.stringify(ann));
+      }
 
       const insSrc = db.prepare(
         "INSERT INTO sources (id, course_id, content_hash, json) VALUES (?, ?, ?, ?)",
@@ -289,6 +298,7 @@ export class SqliteEngine {
       ...(profile ? { profile } : {}),
       ...(degreeAudit ? { degreeAudit } : {}),
       tasks: this.readAllJson<Task>("tasks"),
+      announcements: this.readAllJson<Announcement>("announcements", "posted_at DESC"),
       changes: this.readAllJson<Change>("changes", "created_at DESC"),
       sources: this.readAllJson<Source>("sources"),
       connections:
@@ -810,6 +820,7 @@ export class SqliteEngine {
     universityId: UniversityId;
     courses: ReadonlyArray<Course>;
     assessments: ReadonlyArray<Assessment>;
+    announcements?: ReadonlyArray<Announcement> | undefined;
     sources: ReadonlyArray<Source>;
     materials?: ReadonlyArray<CourseMaterial> | undefined;
     proposedChanges: ReadonlyArray<ProposeChangeInput>;
@@ -835,12 +846,16 @@ export class SqliteEngine {
         const delCourseSources = this.activeDb.prepare(
           "DELETE FROM sources WHERE course_id = ? AND id LIKE 'src_bs_%'",
         );
+        const delCourseAnnouncements = this.activeDb.prepare(
+          "DELETE FROM announcements WHERE course_id = ? AND id LIKE 'ann_bs_%'",
+        );
         for (const [id] of existingCourses) {
           if (id.startsWith("course_bs_") && !keepIds.has(id)) {
             delCourseAsmts.run(id);
             delCourseMatsFts.run(id);
             delCourseMats.run(id);
             delCourseSources.run(id);
+            delCourseAnnouncements.run(id);
             delCourse.run(id);
           }
         }
@@ -878,6 +893,37 @@ export class SqliteEngine {
       );
       for (const s of payload.sources) {
         insSrc.run(s.id, s.courseId ?? null, s.contentHash ?? null, JSON.stringify(s));
+      }
+
+      if (payload.announcements !== undefined) {
+        const dismissedByExt = new Set(
+          (
+            this.activeDb
+              .prepare("SELECT external_id FROM announcements WHERE dismissed = 1")
+              .all() as Array<{ external_id: string }>
+          ).map((r) => r.external_id),
+        );
+        const delSyncedCourseAnns = this.activeDb.prepare(
+          "DELETE FROM announcements WHERE course_id = ? AND id LIKE 'ann_bs_%'",
+        );
+        for (const c of payload.courses) {
+          delSyncedCourseAnns.run(c.id);
+        }
+        const insAnn = this.activeDb.prepare(`
+          INSERT INTO announcements (id, course_id, external_id, posted_at, dismissed, json)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(external_id) DO UPDATE SET
+            id = excluded.id,
+            course_id = excluded.course_id,
+            posted_at = excluded.posted_at,
+            dismissed = CASE WHEN announcements.dismissed = 1 THEN 1 ELSE excluded.dismissed END,
+            json = excluded.json
+        `);
+        for (const rawAnn of payload.announcements) {
+          const wasDismissed = rawAnn.dismissed === true || dismissedByExt.has(rawAnn.externalId);
+          const ann: Announcement = wasDismissed ? { ...rawAnn, dismissed: true } : rawAnn;
+          insAnn.run(ann.id, ann.courseId, ann.externalId, ann.postedAt, wasDismissed ? 1 : 0, JSON.stringify(ann));
+        }
       }
 
       if (payload.materials && payload.materials.length > 0) {
@@ -1152,7 +1198,11 @@ export class SqliteEngine {
 
   updateSettings(patch: AppSettingsPatch): AppSettings {
     const current = this.getSettings();
-    const next = AppSettingsSchema.parse({ ...current, ...patch });
+    const defined: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) defined[k] = v;
+    }
+    const next = AppSettingsSchema.parse({ ...current, ...defined });
     this.setMeta(this.configDb, "settings_json", JSON.stringify(next));
     return next;
   }
