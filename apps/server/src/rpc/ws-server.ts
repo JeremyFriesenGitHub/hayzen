@@ -1090,6 +1090,9 @@ async function dispatchUnary(
         settings: await store.getSettings(),
       };
     case "data.wipeAll": {
+      // Sign out of the university too: wiping data must not leave a saved session behind.
+      const { universityId } = await store.getSettings();
+      await bridge?.clearSession(universityId).catch(() => undefined);
       await store.wipeAll();
       ctx.deps.notifications?.reset();
       // Revoke all paired devices and close their sockets.
