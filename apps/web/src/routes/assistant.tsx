@@ -113,6 +113,7 @@ function MessageBody({ content, verifiedIds, streaming }: { readonly content: st
     () => ({
       cite: (id) => <Citation id={id} index={order.indexOf(id) + 1} verified={verifiedIds === null ? null : verifiedIds.includes(id)} />,
       material: (materialId, page) => <MaterialCitation materialId={materialId} page={page} />,
+      copyCode: (code) => <MessageCopyButton text={code} label="Copy code" />,
     }),
     [order, verifiedIds],
   );

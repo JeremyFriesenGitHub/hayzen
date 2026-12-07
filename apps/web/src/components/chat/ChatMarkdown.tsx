@@ -2,7 +2,6 @@ import { Fragment, useMemo, type ReactNode } from "react";
 
 import { cx } from "~/lib/format";
 import { openExternal, safeHttpUrl } from "~/lib/external";
-import { MessageCopyButton } from "./MessageCopyButton";
 import { parseBlocks, parseInline, type Block, type Inline } from "./markdown";
 
 export interface ChatMarkdownRenderers {
@@ -10,6 +9,8 @@ export interface ChatMarkdownRenderers {
   readonly cite: (id: string) => ReactNode;
   /** `[M:id:pN]` material page pill. */
   readonly material: (materialId: string, page: number) => ReactNode;
+  /** Copy control on a finished code block. Optional so the iPad doesn't ship the desktop's tooltip kit. */
+  readonly copyCode?: ((code: string) => ReactNode) | undefined;
 }
 
 function InlineNodes({ nodes, r }: { readonly nodes: ReadonlyArray<Inline>; readonly r: ChatMarkdownRenderers }) {
@@ -75,12 +76,12 @@ function Text({ text, r }: { readonly text: string; readonly r: ChatMarkdownRend
 }
 
 /** Fenced code: language on the left, copy on the right. Styled after t3code MarkdownCodeBlock (MIT). */
-function CodeBlock({ lang, code, streaming }: { readonly lang: string; readonly code: string; readonly streaming: boolean }) {
+function CodeBlock({ lang, code, streaming, r }: { readonly lang: string; readonly code: string; readonly streaming: boolean; readonly r: ChatMarkdownRenderers }) {
   return (
     <div dir="ltr" className="overflow-hidden rounded-lg border border-line bg-surface-2" data-language={lang || undefined}>
       <div className="flex h-7 items-center justify-between gap-2 pl-3 pr-1 select-none">
         <span className="truncate font-mono text-2xs text-fg-subtle">{lang || "text"}</span>
-        {!streaming && <MessageCopyButton text={code} label="Copy code" />}
+        {!streaming && r.copyCode?.(code)}
       </div>
       <pre className="m-0! rounded-none! border-0! bg-transparent! px-3! pt-0! pb-2.5!">{code}</pre>
     </div>
@@ -102,7 +103,7 @@ function BlockNode({ block, r, streaming }: { readonly block: Block; readonly r:
         </p>
       );
     case "code":
-      return <CodeBlock lang={block.lang} code={block.code} streaming={streaming && !block.closed} />;
+      return <CodeBlock lang={block.lang} code={block.code} streaming={streaming && !block.closed} r={r} />;
     case "list": {
       const Tag = block.ordered ? "ol" : "ul";
       return (

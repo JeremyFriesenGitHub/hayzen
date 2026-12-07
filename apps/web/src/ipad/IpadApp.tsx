@@ -1,6 +1,5 @@
 import { Loader2, Share, SquarePlus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button } from "~/components/ui/button";
 import { LiveRpcClient } from "~/rpc/client";
 import { cleanUrl, clearToken, getToken, isStandalone, prepareInstall, redeem, shouldOfferInstall, skipInstall } from "./session";
 import { Workspace } from "./Workspace";
@@ -129,9 +128,13 @@ function PairScreen({ message, onPaired }: { readonly message?: string | undefin
               spellCheck={false}
               className="h-10 w-full rounded-lg border border-input bg-background px-3 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
-            <Button type="submit" className="w-full" disabled={busy || !code.trim()}>
-              {busy && <Loader2 className="animate-spin" />} Connect
-            </Button>
+            <button
+              type="submit"
+              disabled={busy || !code.trim()}
+              className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary text-sm font-medium text-primary-foreground disabled:opacity-60"
+            >
+              {busy && <Loader2 className="size-4 animate-spin" />} Connect
+            </button>
           </form>
         )}
         {error && <p className="mt-4 text-sm text-destructive-foreground">{error}</p>}
