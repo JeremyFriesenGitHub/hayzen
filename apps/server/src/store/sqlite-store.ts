@@ -41,11 +41,15 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     pending.clear();
   };
 
-  if (options.workerScriptPath) {
-    worker = new Worker(options.workerScriptPath, {
+  const MAX_RESPAWNS_IN_WINDOW = 3;
+  const RESPAWN_WINDOW_MS = 30_000;
+  const respawnTimestamps: number[] = [];
+
+  const spawnWorker = (): Worker => {
+    const w = new Worker(options.workerScriptPath!, {
       workerData: { dataDir: options.dataDir },
     });
-    worker.on("message", (msg: WorkerResponse) => {
+    w.on("message", (msg: WorkerResponse) => {
       const entry = pending.get(msg.id);
       if (!entry) return;
       pending.delete(msg.id);
@@ -61,21 +65,33 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
         );
       }
     });
-    worker.on("error", (err) => {
-      worker = null;
-      rejectAllPending(err);
-    });
-    worker.on("messageerror", (err) => {
-      rejectAllPending(err);
-    });
-    worker.on("exit", (code) => {
-      worker = null;
-      if (pending.size > 0) {
-        rejectAllPending(
-          new HayzenRpcError("Unavailable", `SQLite worker exited unexpectedly (code ${code}).`),
-        );
+    w.on("error", (err) => {
+      if (worker === w) {
+        worker = null;
+        rejectAllPending(err);
       }
     });
+    w.on("messageerror", (err) => {
+      if (worker === w) {
+        rejectAllPending(err);
+      }
+    });
+    w.on("exit", (code) => {
+      if (worker === w) {
+        worker = null;
+        if (pending.size > 0) {
+          rejectAllPending(
+            new HayzenRpcError("Unavailable", `SQLite worker exited unexpectedly (code ${code}).`),
+          );
+        }
+      }
+    });
+    worker = w;
+    return w;
+  };
+
+  if (options.workerScriptPath) {
+    spawnWorker();
   } else {
     directEngine = new SqliteEngine(options.dataDir);
   }
@@ -85,14 +101,34 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
       return Promise.reject(new HayzenRpcError("Unavailable", "SQLite store is closed."));
     }
     if (options.workerScriptPath) {
+      if (!worker && !closed && op !== "close") {
+        const now = Date.now();
+        while (respawnTimestamps.length > 0 && now - respawnTimestamps[0]! > RESPAWN_WINDOW_MS) {
+          respawnTimestamps.shift();
+        }
+        if (respawnTimestamps.length < MAX_RESPAWNS_IN_WINDOW) {
+          respawnTimestamps.push(now);
+          try {
+            spawnWorker();
+          } catch (err) {
+            return Promise.reject(
+              new HayzenRpcError(
+                "Unavailable",
+                err instanceof Error ? err.message : "Failed to restart SQLite worker.",
+              ),
+            );
+          }
+        }
+      }
       if (!worker) {
         return Promise.reject(new HayzenRpcError("Unavailable", "SQLite worker is not running."));
       }
+      const targetWorker = worker;
       return new Promise<T>((resolve, reject) => {
         const id = nextReqId++;
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
         try {
-          worker!.postMessage({ id, op, args });
+          targetWorker.postMessage({ id, op, args });
         } catch (err) {
           pending.delete(id);
           reject(err);
