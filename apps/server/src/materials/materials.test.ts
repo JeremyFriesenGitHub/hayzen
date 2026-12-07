@@ -7,7 +7,7 @@ import type { AnnotationOp, CourseId, FolderId, MaterialId } from "@hayzen/contr
 import { CURRENT_SCHEMA_VERSION } from "../db/schema.js";
 import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import { cleanupTempDirs, makeTempDir, startTestServer } from "../test-support.js";
-import { decodeXmlEntities, extractDocumentPages, resolveBlobPath, writeBlobAsync } from "./blob-store.js";
+import { decodeXmlEntities, extractDocumentPages, resolveBlobPath, writeBlob } from "./blob-store.js";
 import { createNotebook, deleteFolder, deleteNotebook, saveFolder, updateNotebook } from "./notebooks.js";
 import type { CourseMaterial, SemesterOrigin } from "@hayzen/contracts";
 import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
@@ -338,7 +338,7 @@ describe("OOXML (.pptx / .docx) extraction", () => {
     }
   });
 
-  it("falls back to numeric slide order and same-numbered notes when presentation.xml and .rels are absent", () => {
+  it("falls back to numeric slide order and same-numbered notes when presentation.xml and .rels are absent", async () => {
     const shape = (t: string) => pptPart("p:sld", pptShape([[t]]));
     const zip = buildZip([
       { name: "ppt/slides/slide11.xml", data: shape("Eleven") },
@@ -347,7 +347,7 @@ describe("OOXML (.pptx / .docx) extraction", () => {
       { name: "ppt/notesSlides/notesSlide2.xml", data: pptPart("p:notes", pptShape([["Say two"]], "body")) },
       { name: "ppt/media/image1.png", data: Buffer.alloc(64, 1), store: true },
     ]);
-    const { pageCount, pages } = extractDocumentPages(zip, "application/octet-stream", "deck.PPTX");
+    const { pageCount, pages } = await extractDocumentPages(zip, "application/octet-stream", "deck.PPTX");
     expect(pageCount).toBe(3);
     expect(pages).toEqual([
       { pageNumber: 1, heading: "Slide 1", textContent: "" },
@@ -392,37 +392,37 @@ describe("OOXML (.pptx / .docx) extraction", () => {
     }
   });
 
-  it("segments a long unbroken .docx with segmentTextDocument", () => {
+  it("segments a long unbroken .docx with segmentTextDocument", async () => {
     const paragraphs = Array.from({ length: 60 }, (_, i) => wordParagraph(`Paragraph ${i + 1}: ${"lorem ipsum ".repeat(10)}`)).join("");
-    const { pageCount, pages } = extractDocumentPages(buildSyntheticDocx(paragraphs), DOCX_MIME, "long.docx");
+    const { pageCount, pages } = await extractDocumentPages(buildSyntheticDocx(paragraphs), DOCX_MIME, "long.docx");
     expect(pageCount).toBeGreaterThan(1);
     expect(pages.every((p, i) => p.pageNumber === i + 1 && p.textContent.length <= 3600)).toBe(true);
     expect(pages.at(-1)!.textContent).toContain("Paragraph 60:");
   });
 
-  it("refuses zip bombs, lying headers, corrupt CRCs, and non-ZIP bytes without throwing", () => {
+  it("refuses zip bombs, lying headers, corrupt CRCs, and non-ZIP bytes without throwing", async () => {
     const empty = (bytes: Buffer, name = "x.docx") => extractDocumentPages(bytes, DOCX_MIME, name);
     const emptyResult = { pageCount: 1, pages: [{ pageNumber: 1, heading: "x.docx", textContent: "" }] };
 
     // 64 MiB of zeros deflates to ~64 KiB but exceeds the per-entry inflate cap.
     const bomb = buildZip([{ name: "word/document.xml", data: Buffer.alloc(64 * 1024 * 1024, 0x20) }]);
     expect(bomb.length).toBeLessThan(1024 * 1024);
-    expect(empty(bomb)).toEqual(emptyResult);
+    expect(await empty(bomb)).toEqual(emptyResult);
 
     // A header that understates the inflated size is caught by maxOutputLength, not trusted.
     const doc = buildSyntheticDocx(wordParagraph("Hello world") + wordParagraph("x".repeat(5000)));
     const lying = Buffer.from(doc);
     lying.writeUInt32LE(100, centralHeaderOffset(lying, "word/document.xml") + 24);
-    expect(empty(lying)).toEqual(emptyResult);
+    expect(await empty(lying)).toEqual(emptyResult);
 
     const corrupt = Buffer.from(doc);
     corrupt.writeUInt32LE(0xdeadbeef, centralHeaderOffset(corrupt, "word/document.xml") + 16);
-    expect(empty(corrupt)).toEqual(emptyResult);
+    expect(await empty(corrupt)).toEqual(emptyResult);
 
-    expect(empty(Buffer.from("PK\u0003\u0004 definitely not a zip"))).toEqual(emptyResult);
-    expect(empty(Buffer.alloc(0))).toEqual(emptyResult);
-    expect(empty(doc.subarray(0, doc.length - 5))).toEqual(emptyResult);
-    expect(extractDocumentPages(doc, DOCX_MIME, "x.docx").pages[0]!.textContent).toContain("Hello world");
+    expect(await empty(Buffer.from("PK\u0003\u0004 definitely not a zip"))).toEqual(emptyResult);
+    expect(await empty(Buffer.alloc(0))).toEqual(emptyResult);
+    expect(await empty(doc.subarray(0, doc.length - 5))).toEqual(emptyResult);
+    expect((await extractDocumentPages(doc, DOCX_MIME, "x.docx")).pages[0]!.textContent).toContain("Hello world");
   });
 
   it("decodes named and numeric XML entities exactly once", () => {
@@ -1019,10 +1019,10 @@ describe("prefetchBrightspacePdfs", () => {
     expect(eventLoopTurnsDuringWork).toBeGreaterThanOrEqual(2);
   });
 
-  it("handles concurrent writeBlobAsync calls for identical content-addressed blobs cleanly", async () => {
+  it("handles concurrent writeBlob calls for identical content-addressed blobs cleanly", async () => {
     const dir = makeTempDir("hayzen-concurrent-blob-");
     const payload = Buffer.from("identical-pdf-content-for-two-topics", "utf8");
-    const results = await Promise.all(Array.from({ length: 10 }, () => writeBlobAsync(dir, payload)));
+    const results = await Promise.all(Array.from({ length: 10 }, () => writeBlob(dir, payload)));
     const first = results[0]!;
     expect(results.every((r) => r.sha256 === first.sha256 && r.byteSize === payload.byteLength)).toBe(true);
     expect(readFileSync(first.path).equals(payload)).toBe(true);

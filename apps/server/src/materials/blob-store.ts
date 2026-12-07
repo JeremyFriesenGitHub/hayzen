@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, lstatSync, statSync } from "node:fs";
 import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream";
 import { promisify } from "node:util";
-import { crc32, inflate, inflateRaw, inflateRawSync, inflateSync } from "node:zlib";
+import { crc32, inflate, inflateRaw, inflateRawSync } from "node:zlib";
 import { extractTextFromPdfStream, segmentTextDocument, type ExtractedPageDraft } from "@hayzen/core";
 
 const inflateAsync = promisify(inflate);
@@ -44,26 +44,8 @@ export function resolveBlobPath(dataDir: string, sha256: string): string | null 
   }
 }
 
-export function writeBlob(dataDir: string, bytes: Buffer): { sha256: string; byteSize: number; path: string } {
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const dir = join(dataDir, "blobs", sha256.slice(0, 2));
-  mkdirSync(dir, { recursive: true });
-  const filePath = join(dir, sha256);
-  if (!existsSync(filePath)) {
-    const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-    try {
-      writeFileSync(tmp, bytes, { mode: 0o600 });
-      renameSync(tmp, filePath);
-    } catch (err) {
-      rmSync(tmp, { force: true });
-      throw err;
-    }
-  }
-  return { sha256, byteSize: bytes.byteLength, path: filePath };
-}
-
-/** Async counterpart to `writeBlob` so background downloads never stall Electron's main thread on disk I/O. */
-export async function writeBlobAsync(
+/** Async so downloads and imports never stall Electron's main thread on disk I/O. */
+export async function writeBlob(
   dataDir: string,
   bytes: Buffer,
 ): Promise<{ sha256: string; byteSize: number; path: string }> {
@@ -129,75 +111,11 @@ function groupPdfStreamTexts(
 }
 
 /**
- * Lightweight zero-native-dependency PDF text & page extractor.
- * Extracts text from uncompressed and FlateDecode PDF streams using Node's built-in `zlib`,
- * keeping Electron RAM low and avoiding native PDF binaries.
+ * Lightweight zero-native-dependency PDF text & page extractor using Node's built-in `zlib`.
+ * FlateDecode inflation runs on libuv's worker pool and the scan yields every few milliseconds,
+ * so a large PDF never freezes Electron's main thread (the server runs there).
  */
-function extractPdfPages(bytes: Buffer): { pageCount: number; pages: ExtractedPageDraft[] } {
-  const latin1 = bytes.toString("latin1");
-  // Estimate page count from PDF page dictionary objects (/Type /Page but not /Type /Pages)
-  const pageMarkers = latin1.match(/\/Type\s*\/Page\b(?!s)/g);
-  const detectedPages = pageMarkers?.length ?? 0;
-
-  const streamTexts: string[] = [];
-  let cursor = 0;
-  const maxStreams = 240;
-  let scannedStreams = 0;
-  let inflateBudget = PDF_MAX_TOTAL_INFLATE_BYTES;
-
-  while (streamTexts.length < maxStreams && scannedStreams < PDF_MAX_SCANNED_STREAMS) {
-    const startIdx = latin1.indexOf("stream", cursor);
-    if (startIdx === -1) break;
-    scannedStreams += 1;
-    let bodyStart = startIdx + 6;
-    if (latin1[bodyStart] === "\r" && latin1[bodyStart + 1] === "\n") bodyStart += 2;
-    else if (latin1[bodyStart] === "\n" || latin1[bodyStart] === "\r") bodyStart += 1;
-
-    const endIdx = latin1.indexOf("endstream", bodyStart);
-    if (endIdx === -1) break;
-    cursor = endIdx + 9;
-
-    const headerLookback = latin1.slice(Math.max(0, startIdx - 400), startIdx);
-    const isFlate = /\/FlateDecode\b/.test(headerLookback);
-    const isImage = /\/Subtype\s*\/Image\b/.test(headerLookback);
-    if (isImage) continue;
-
-    const rawSlice = bytes.subarray(bodyStart, endIdx);
-    let decodedText = "";
-    if (isFlate) {
-      if (inflateBudget <= 0) break;
-      const cap = Math.min(PDF_MAX_STREAM_BYTES, inflateBudget);
-      let inflated: Buffer;
-      try {
-        inflated = inflateSync(rawSlice, { maxOutputLength: cap });
-      } catch {
-        try {
-          inflated = inflateRawSync(rawSlice, { maxOutputLength: cap });
-        } catch {
-          continue;
-        }
-      }
-      inflateBudget -= inflated.byteLength;
-      decodedText = inflated.toString("latin1");
-    } else {
-      if (rawSlice.byteLength > PDF_MAX_STREAM_BYTES) continue;
-      decodedText = rawSlice.toString("latin1");
-    }
-
-    if (decodedText.includes("Tj") || decodedText.includes("TJ")) {
-      const extracted = extractTextFromPdfStream(decodedText);
-      if (extracted.length >= 2) streamTexts.push(extracted);
-    }
-  }
-
-  return groupPdfStreamTexts(detectedPages, streamTexts);
-}
-
-/**
- * Async PDF text extractor: offloads FlateDecode inflation to libuv's worker pool and yields
- * between slices so large PDFs do not freeze Electron's main thread during background prefetch.
- */
-async function extractPdfPagesAsync(
+async function extractPdfPages(
   bytes: Buffer,
   signal?: AbortSignal,
 ): Promise<{ pageCount: number; pages: ExtractedPageDraft[] }> {
@@ -559,16 +477,17 @@ function isDocx(mime: string, name: string): boolean {
   return mime.includes("wordprocessingml") || name.endsWith(".docx");
 }
 
-export function extractDocumentPages(
+export async function extractDocumentPages(
   bytes: Buffer,
   mimeType: string,
   fileName: string,
-): { pageCount: number; pages: ExtractedPageDraft[] } {
+  signal?: AbortSignal,
+): Promise<{ pageCount: number; pages: ExtractedPageDraft[] }> {
   const lowerMime = mimeType.toLowerCase();
   const lowerName = fileName.toLowerCase();
 
   if (lowerMime.includes("pdf") || lowerName.endsWith(".pdf")) {
-    return extractPdfPages(bytes);
+    return extractPdfPages(bytes, signal);
   }
 
   // OOXML must be matched before the generic text branch: "openxmlformats" contains "xml".
@@ -594,20 +513,6 @@ export function extractDocumentPages(
     pageCount: 1,
     pages: [{ pageNumber: 1, heading: fileName, textContent: "" }],
   };
-}
-
-export async function extractDocumentPagesAsync(
-  bytes: Buffer,
-  mimeType: string,
-  fileName: string,
-  signal?: AbortSignal,
-): Promise<{ pageCount: number; pages: ExtractedPageDraft[] }> {
-  const lowerMime = mimeType.toLowerCase();
-  const lowerName = fileName.toLowerCase();
-  if (lowerMime.includes("pdf") || lowerName.endsWith(".pdf")) {
-    return extractPdfPagesAsync(bytes, signal);
-  }
-  return extractDocumentPages(bytes, mimeType, fileName);
 }
 
 /**

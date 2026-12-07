@@ -9,7 +9,7 @@ import {
 } from "@hayzen/contracts";
 import { mapWithConcurrency } from "@hayzen/core";
 import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
-import { extractDocumentPages, extractDocumentPagesAsync, writeBlob, writeBlobAsync } from "./blob-store.js";
+import { extractDocumentPages, writeBlob } from "./blob-store.js";
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024; // 20 MiB per dropped or downloaded file
 const MAX_BASE64_CHARS = Math.ceil((MAX_IMPORT_BYTES * 4) / 3) + 1024;
@@ -94,8 +94,8 @@ export async function importLocalMaterial(
   }
 
   // Extract before writing blob so extraction failure doesn't orphan files on disk.
-  const { pageCount, pages } = extractDocumentPages(bytes, mimeType, safeFileName);
-  const { byteSize } = writeBlob(dataDir, bytes);
+  const { pageCount, pages } = await extractDocumentPages(bytes, mimeType, safeFileName);
+  const { byteSize } = await writeBlob(dataDir, bytes);
   const cleanTitle = (input.title?.trim() || safeFileName.replace(/\.[^.]+$/, "")).slice(0, 300);
 
   const material: CourseMaterial = {
@@ -286,7 +286,7 @@ async function runDownloadBrightspaceMaterial(
   }
 
   const mimeType = guessMimeType(latest.fileName, res.contentType);
-  const { pageCount, pages } = await extractDocumentPagesAsync(res.bytes, mimeType, latest.fileName, signal);
+  const { pageCount, pages } = await extractDocumentPages(res.bytes, mimeType, latest.fileName, signal);
   if (signal.aborted) {
     throw new HayzenRpcError("Unavailable", "Download cancelled.");
   }
@@ -298,7 +298,7 @@ async function runDownloadBrightspaceMaterial(
     throw new HayzenRpcError("NotFound", `Material ${id} not found.`);
   }
 
-  const { sha256, byteSize } = await writeBlobAsync(dataDir, res.bytes);
+  const { sha256, byteSize } = await writeBlob(dataDir, res.bytes);
   const indexed: CourseMaterial = {
     ...current,
     mimeType,
