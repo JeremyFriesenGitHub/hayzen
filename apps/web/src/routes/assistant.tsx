@@ -45,7 +45,7 @@ import { expandSlashCommand, filterSlashCommands, parseSlashQuery, type SlashCom
 import { ScrollToEndButton, useTimelineFollow } from "~/components/chat/TimelineFollow";
 import { ChangeCard } from "~/components/ChangeCard";
 import { countdownLabel, cx, formatDay, clockLabel } from "~/lib/format";
-import { cgpaOf, findNextClass, minutesLabel, upcomingExams } from "~/lib/schedule";
+import { findNextClass, minutesLabel, upcomingExams } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
 
@@ -397,7 +397,6 @@ function ContextStrip() {
   const next = useMemo(() => findNextClass(semester, now, tz), [semester, now, tz]);
   const exam = useMemo(() => upcomingExams(semester, localDate)[0], [semester, localDate]);
   const dueSoon = useMemo(() => selectToday(semester, now, tz).urgentAssessments.length, [semester, now, tz]);
-  const cgpa = useMemo(() => cgpaOf(semester), [semester]);
 
   const nextValue = next ? (next.course?.code ?? "Class") : "—";
   const nextSub = next
@@ -409,7 +408,7 @@ function ContextStrip() {
     : "No classes this week";
 
   return (
-    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-line bg-line sm:grid-cols-4">
+    <div className="grid grid-cols-1 gap-px overflow-hidden rounded-[10px] border border-line bg-line sm:grid-cols-3">
       <Link to="/today" className="bg-surface px-3.5 py-3 transition-colors hover:bg-surface-2">
         <Stat label="Next class" icon={<MapPin size={11} />} value={nextValue} sub={nextSub} tone={next?.status === "in_progress" ? "accent" : "default"} />
       </Link>
@@ -424,9 +423,6 @@ function ContextStrip() {
       </Link>
       <Link to="/today" className="bg-surface px-3.5 py-3 transition-colors hover:bg-surface-2">
         <Stat label="Due soon" icon={<Clock size={11} />} value={dueSoon === 0 ? "All clear" : `${dueSoon} item${dueSoon === 1 ? "" : "s"}`} sub="Next 3 days" tone={dueSoon > 0 ? "warn" : "ok"} />
-      </Link>
-      <Link to="/degree" className="bg-surface px-3.5 py-3 transition-colors hover:bg-surface-2">
-        <Stat label="CGPA" icon={<GraduationCap size={11} />} value={cgpa.value === null ? "—" : `${cgpa.value.toFixed(2)} / ${cgpa.scale}`} sub={semester.profile?.academicStanding ?? "From your transcript"} />
       </Link>
     </div>
   );
