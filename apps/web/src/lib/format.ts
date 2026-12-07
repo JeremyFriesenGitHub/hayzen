@@ -1,5 +1,5 @@
 import type { Assessment, ClassMeeting, CourseColor, DueAt, IsoDate, Weekday } from "@hayzen/contracts";
-import { DEFAULT_TIMEZONE, dueSortKeyMs, formatClock, formatDueLabel, getLocalParts, type AssessmentUrgencyStatus } from "@hayzen/core";
+import { DEFAULT_TIMEZONE, formatClock, formatDueLabel, getLocalParts, isSubmittedLate, type AssessmentUrgencyStatus } from "@hayzen/core";
 
 // ── Clock preference (Settings → Appearance). The store sets it while rendering, so every
 // time printed in the same render pass already follows the new setting. ─────────────────
@@ -22,9 +22,7 @@ export function submittedLabel(a: Pick<Assessment, "submittedAt" | "due">, tz = 
   const at = Date.parse(a.submittedAt);
   if (!Number.isFinite(at)) return null;
   const when = new Intl.DateTimeFormat("en-CA", { timeZone: tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12 }).format(at);
-  const due = dueSortKeyMs(a.due);
-  const late = due !== Number.MAX_SAFE_INTEGER && at > due + 60_000;
-  return `Submitted ${when}${late ? " · late" : ""}`;
+  return `Submitted ${when}${isSubmittedLate(a) ? " · late" : ""}`;
 }
 
 // ── Course colours: static class strings so Tailwind can see them ─────────────

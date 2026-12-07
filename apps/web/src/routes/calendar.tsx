@@ -12,9 +12,9 @@ import {
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Flame, MapPin, Timer } from "lucide-react";
 import { useMemo, useState } from "react";
-import { CourseTag, EmptyNote, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
+import { CourseTag, EmptyNote, HandInTag, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
-import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, meetingOccursOn, WEEK_ORDER, weekdayOf, clockLabel, dueLabel } from "~/lib/format";
+import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, meetingOccursOn, WEEK_ORDER, weekdayOf, clockLabel, dueLabel, submittedLabel } from "~/lib/format";
 import { useCalendarExportOptional } from "~/lib/calendarExport";
 import { examCourse } from "~/lib/schedule";
 import { useHayzen, useNow, useSemester } from "~/state/store";
@@ -54,6 +54,11 @@ function isDone(a: Assessment): boolean {
   return a.state === "submitted" || a.state === "graded" || a.score !== null;
 }
 
+/** Saturday/Sunday columns appear only when something happens then (classes, exams or deadlines). */
+function hasWeekendItems(plan: ReadonlyArray<DayPlan>): boolean {
+  return plan.slice(5).some((d) => d.meetings.length > 0 || d.exams.length > 0 || d.due.length > 0);
+}
+
 // ── Weekly timetable ─────────────────────────────────────────────────────────
 const HOUR_PX = 44;
 const DAY_START = 8;
@@ -68,13 +73,13 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
   const now = useNow();
   const semester = useSemester();
   const { settings } = useHayzen();
-  const local = getLocalParts(now, settings?.timezone ?? "America/Toronto");
+  const tz = settings?.timezone ?? "America/Toronto";
+  const local = getLocalParts(now, tz);
   const blocks = plan.flatMap((d) => [...d.meetings.map((m) => [m.startTime, m.endTime] as const), ...d.exams.map((e) => [e.startTime, e.endTime] as const)]);
   const firstHour = Math.min(DAY_START, ...blocks.map(([s]) => Math.floor(clockToMinutes(s) / 60)));
   const lastHour = Math.max(DAY_END, ...blocks.map(([, e]) => Math.ceil(clockToMinutes(e) / 60)));
   const hours = Array.from({ length: lastHour - firstHour }, (_, i) => firstHour + i);
-  const hasWeekend = plan.slice(5).some((d) => d.meetings.length > 0 || d.exams.length > 0);
-  const days = hasWeekend ? plan : plan.slice(0, 5);
+  const days = hasWeekendItems(plan) ? plan : plan.slice(0, 5);
   const anyDue = days.some((d) => d.due.length > 0);
 
   return (
@@ -95,13 +100,14 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
               <div key={d.date} className="min-h-8 space-y-1 border-b border-l border-line p-1">
                 {d.due.map((a) => {
                   const course = courses.get(a.courseId);
-                  const u = classifyUrgency(a, now);
+                  const u = classifyUrgency(a, now, tz);
+                  const handedIn = submittedLabel(a, tz);
                   return (
                     <Link
                       key={a.id}
                       to="/courses/$courseId"
                       params={{ courseId: a.courseId }}
-                      title={`${course?.code ?? ""} ${a.title} · ${dueLabel(a.due, now, a.due?.tz)}`}
+                      title={`${course?.code ?? ""} ${a.title} · ${dueLabel(a.due, now, a.due?.tz)}${handedIn ? ` · ${handedIn}` : ""}`}
                       className={cx(
                         "block truncate rounded border-l-2 px-1.5 py-0.5 text-[0.68rem] leading-tight",
                         isDone(a)
@@ -198,6 +204,9 @@ function Timetable({ start, today, courses }: { readonly start: IsoDate; readonl
 function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly today: IsoDate; readonly courses: ReadonlyMap<string, Course> }) {
   const plan = usePlanner(start, 14);
   const now = useNow();
+  const semester = useSemester();
+  const { settings } = useHayzen();
+  const tz = settings?.timezone ?? "America/Toronto";
   const busy = plan.filter((d) => d.meetings.length > 0 || d.due.length > 0 || d.exams.length > 0);
   if (busy.length === 0) return <EmptyNote>Nothing scheduled in these two weeks.</EmptyNote>;
   return (
@@ -215,11 +224,11 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
                 <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium">
                   {e.examType} exam <span className="text-fg-subtle">· {e.delivery === "online" ? "Online" : (e.location ?? "Room TBA")}{e.rows ? ` · Rows ${e.rows}` : ""}</span>
                 </span>
-                <CourseTag course={undefined} code={e.courseCode} />
+                <CourseTag course={examCourse(semester, e)} code={e.courseCode} />
               </li>
             ))}
             {day.due.map((a) => {
-              const u = classifyUrgency(a, now);
+              const u = classifyUrgency(a, now, tz);
               return (
                 <li key={a.id} className={cx("group flex items-center gap-3 px-3.5 py-2", (isDone(a) || u.missed || a.state === "missed") && "opacity-55")}>
                   <span className="nums w-[4.4rem] flex-none text-[0.75rem] font-medium">
@@ -229,7 +238,7 @@ function Agenda({ start, today, courses }: { readonly start: IsoDate; readonly t
                     {a.title}
                   </Link>
                   <CourseTag course={courses.get(a.courseId)} />
-                  {isDone(a) ? <span className="chip bg-ok-soft text-ok">Done</span> : <UrgencyTag urgency={u.status} daysUntil={u.daysUntil} />}
+                  {isDone(a) ? <HandInTag assessment={a} /> : <UrgencyTag urgency={u.status} daysUntil={u.daysUntil} />}
                   {!isDone(a) && !u.missed && a.state !== "missed" && a.submittable !== false && <SubmitButton assessment={a} />}
                 </li>
               );
@@ -425,7 +434,8 @@ export default function CalendarPage() {
   const [offset, setOffset] = useState(0);
   const step = view === "week" ? 7 : 14;
   const start = view === "week" ? addCalendarDays(monday, offset * 7) : addCalendarDays(today, offset * 14);
-  const end = addCalendarDays(start, view === "week" ? 4 : step - 1);
+  const weekPlan = usePlanner(start, 7);
+  const end = addCalendarDays(start, view === "week" ? (hasWeekendItems(weekPlan) ? 6 : 4) : step - 1);
   const courses = useMemo(() => new Map<string, Course>(semester.courses.map((c) => [c.id, c])), [semester.courses]);
   const exportCalendar = useCalendarExportOptional();
 

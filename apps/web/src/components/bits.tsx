@@ -1,8 +1,8 @@
-import type { Course, SourceAuthority, SourceId } from "@hayzen/contracts";
-import type { AssessmentUrgencyStatus } from "@hayzen/core";
+import type { Assessment, Course, SourceAuthority, SourceId } from "@hayzen/contracts";
+import { isSubmittedLate, type AssessmentUrgencyStatus } from "@hayzen/core";
 import { FileText } from "lucide-react";
 import type { ReactNode } from "react";
-import { COURSE_COLOR, cx, TONE_CLASS, urgencyLabel } from "~/lib/format";
+import { COURSE_COLOR, cx, submittedLabel, TONE_CLASS, urgencyLabel } from "~/lib/format";
 import { useHayzen, useUi } from "~/state/store";
 
 /** Course colour is never shown without the course code. */
@@ -20,6 +20,24 @@ export function CourseTag({ course, code, className }: { readonly course: Course
 export function UrgencyTag({ urgency, daysUntil }: { readonly urgency: AssessmentUrgencyStatus; readonly daysUntil: number | null }) {
   const { word, tone } = urgencyLabel(urgency, daysUntil);
   return <span className={cx("chip", TONE_CLASS[tone])}>{word}</span>;
+}
+
+/**
+ * Where finished work stands: "Graded", "Submitted" or "Submitted late" (LMS hand-in after the due
+ * time). The tooltip carries the exact hand-in time when Brightspace reported one.
+ */
+export function HandInTag({ assessment: a }: { readonly assessment: Assessment }) {
+  const { settings } = useHayzen();
+  const graded = a.score !== null || a.state === "graded";
+  const late = isSubmittedLate(a) === true;
+  const word = graded ? "Graded" : late ? "Submitted late" : "Submitted";
+  const title = submittedLabel(a, settings?.timezone) ?? undefined;
+  return (
+    <span className={cx("chip flex-none", late && !graded ? "bg-warn-soft text-warn" : "bg-ok-soft text-ok")} title={title}>
+      {word}
+      {graded && late && <span className="text-warn">· late</span>}
+    </span>
+  );
 }
 
 const AUTHORITY: Readonly<Record<SourceAuthority, { readonly label: string; readonly cls: string }>> = {
