@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import type { MaterialId } from "@hayzen/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DeskView, MaterialId } from "@hayzen/contracts";
 import { importLocalMaterial } from "../materials/service.js";
 import { cleanupTempDirs, connectRpc, makeTempDir, startTestServer } from "../test-support.js";
 import {
@@ -13,7 +13,6 @@ import {
   createPairingService,
   listLanAddresses,
   listRankedLanAddresses,
-  type DeviceCursor,
 } from "./pairing.js";
 
 afterEach(() => cleanupTempDirs());
@@ -176,41 +175,48 @@ describe("listLanAddresses", () => {
   });
 });
 
-describe("Follow-Me cursor presence", () => {
-  it("broadcasts cursor moves and prunes stale or revoked devices", () => {
+describe("desk link views", () => {
+  const pane = (pageNumber: number, offset = 0) => ({ materialId: "mat_demo_fsm", pageNumber, offset });
+
+  it("broadcasts view changes and prunes stale or revoked devices", () => {
     const clock = makeClock();
     const pairing = createPairingService({ now: clock.now });
     const ipad = pairing.redeemPairingGrant(pairing.createPairingGrant().code, "iPad", "ipados");
-    const seen: DeviceCursor[] = [];
-    const unsubscribe = pairing.subscribeCursors((c) => seen.push(c));
+    const seen: DeskView[] = [];
+    const unsubscribe = pairing.subscribeDeskViews((v) => seen.push(v));
 
-    pairing.updateCursor({ deviceId: ipad.deviceId, deviceName: ipad.deviceName, materialId: "mat_demo_fsm", pageNumber: 3 });
+    pairing.updateDeskView({ deviceId: ipad.deviceId, deviceName: ipad.deviceName, panes: [pane(3)] });
     clock.advance(1_000);
-    pairing.updateCursor({ deviceId: ipad.deviceId, deviceName: ipad.deviceName, materialId: "mat_demo_fsm", pageNumber: 4 });
-    expect(seen.map((c) => c.pageNumber)).toEqual([3, 4]);
-    expect(pairing.getCursors()).toEqual([
-      { deviceId: ipad.deviceId, deviceName: "iPad", materialId: "mat_demo_fsm", pageNumber: 4, updatedAt: new Date(T0 + 1_000).toISOString() },
+    pairing.updateDeskView({ deviceId: ipad.deviceId, deviceName: ipad.deviceName, panes: [pane(4, 0.5), { materialId: "nb_1", pageNumber: 2 }] });
+    expect(seen.map((v) => v.panes[0]!.pageNumber)).toEqual([3, 4]);
+    expect(pairing.getDeskViews()).toEqual([
+      {
+        deviceId: ipad.deviceId,
+        deviceName: "iPad",
+        panes: [pane(4, 0.5), { materialId: "nb_1", pageNumber: 2, offset: 0 }],
+        updatedAt: new Date(T0 + 1_000).toISOString(),
+      },
     ]);
 
-    expect(() => pairing.updateCursor({ deviceId: ipad.deviceId, deviceName: "iPad", materialId: "", pageNumber: 1 })).toThrow();
-    expect(() => pairing.updateCursor({ deviceId: ipad.deviceId, deviceName: "iPad", materialId: "m", pageNumber: 0 })).toThrow();
-    expect(() => pairing.updateCursor({ deviceId: ipad.deviceId, deviceName: "iPad", materialId: "m", pageNumber: 1.5 })).toThrow();
+    for (const panes of [[], [pane(1), pane(2), pane(3)], [{ materialId: "", pageNumber: 1 }], [pane(0)], [pane(1.5)], [pane(1, 2)], "nope"]) {
+      expect(() => pairing.updateDeskView({ deviceId: ipad.deviceId, deviceName: "iPad", panes })).toThrow();
+    }
 
     clock.advance(CURSOR_STALE_MS + 1);
-    expect(pairing.getCursors()).toEqual([]);
+    expect(pairing.getDeskViews()).toEqual([]);
 
-    pairing.updateCursor({ deviceId: ipad.deviceId, deviceName: "iPad", materialId: "mat_demo_fsm", pageNumber: 5 });
+    pairing.updateDeskView({ deviceId: ipad.deviceId, deviceName: "iPad", panes: [pane(5)] });
     pairing.revokeDevice(ipad.deviceId);
-    expect(pairing.getCursors()).toEqual([]);
+    expect(pairing.getDeskViews()).toEqual([]);
 
     unsubscribe();
-    pairing.updateCursor({ deviceId: "desktop", deviceName: "Desktop", materialId: "mat_demo_fsm", pageNumber: 1 });
+    pairing.updateDeskView({ deviceId: "desktop", deviceName: "Desktop", panes: [pane(1)] });
     expect(seen).toHaveLength(3);
   });
 });
 
 describe("HTTP pairing → paired device access", () => {
-  it("pairs over HTTP, then lets the device stream files, sync over /rpc, and share its cursor until revoked", async () => {
+  it("pairs over HTTP, then lets the device stream files, sync over /rpc, and share its desk view until revoked", async () => {
     const server = await startTestServer();
     const { rpc } = server;
     const desktop = { authorization: `Bearer ${rpc.token}` };
@@ -311,27 +317,22 @@ describe("HTTP pairing → paired device access", () => {
         expect(ops[0]!.deviceId).toBe(paired.deviceId);
       }
 
-      // ── Follow-Me cursors ──
-      const moved = await fetch(`${rpc.httpUrl}/cursors`, {
-        method: "POST",
-        headers: { ...device, ...json },
-        body: JSON.stringify({ materialId: "mat_demo_fsm", pageNumber: 2, deviceName: "Spoofed Name" }),
+      // ── Desk link: each side hears the other's view live, never its own ──
+      const desktopClient = await connectRpc(rpc.wsUrl, rpc.token, "app://hayzen");
+      expect((await desktopClient.call("desk.subscribe")).ok).toBe(true);
+      expect((await client.call("desk.subscribe")).ok).toBe(true);
+      const moved = await client.call("desk.update", { panes: [{ materialId: "mat_demo_fsm", pageNumber: 2, offset: 0.25 }], deviceName: "Spoofed" });
+      expect(moved.ok).toBe(true);
+      expect((await client.call("desk.update", { panes: [{ materialId: "mat_demo_fsm", pageNumber: -1 }] })).ok).toBe(false);
+      await vi.waitFor(() => expect(desktopClient.events).toHaveLength(1));
+      expect(desktopClient.events[0]!.event).toMatchObject({
+        deviceId: paired.deviceId,
+        deviceName: "Study iPad",
+        panes: [{ materialId: "mat_demo_fsm", pageNumber: 2, offset: 0.25 }],
       });
-      expect(moved.status).toBe(200);
-      const badCursor = await fetch(`${rpc.httpUrl}/cursors`, {
-        method: "POST",
-        headers: { ...device, ...json },
-        body: JSON.stringify({ materialId: "mat_demo_fsm", pageNumber: -1 }),
-      });
-      expect(badCursor.status).toBe(400);
-      await badCursor.arrayBuffer();
-      expect((await fetch(`${rpc.httpUrl}/cursors`)).status).toBe(401);
-      const cursors = (await (await fetch(`${rpc.httpUrl}/cursors`, { headers: desktop })).json()) as { cursors: DeviceCursor[] };
-      expect(cursors.cursors).toEqual([
-        expect.objectContaining({ deviceId: paired.deviceId, deviceName: "Study iPad", materialId: "mat_demo_fsm", pageNumber: 2 }),
-      ]);
-      const ownView = (await (await fetch(`${rpc.httpUrl}/cursors`, { headers: device })).json()) as { cursors: DeviceCursor[] };
-      expect(ownView.cursors).toHaveLength(1);
+      expect((await desktopClient.call("desk.update", { panes: [{ materialId: "mat_demo_fsm", pageNumber: 7 }] })).ok).toBe(true);
+      await vi.waitFor(() => expect(client.events).toHaveLength(1));
+      expect(client.events[0]!.event).toMatchObject({ deviceId: "desktop", panes: [{ pageNumber: 7 }] });
 
       // ── Revocation disconnects and locks the device out everywhere ──
       const revoke = await fetch(`${rpc.httpUrl}/devices/${paired.deviceId}`, { method: "DELETE", headers: desktop });
@@ -345,12 +346,8 @@ describe("HTTP pairing → paired device access", () => {
       expect(lockedFile.status).toBe(401);
       await lockedFile.arrayBuffer();
       await expect(connectRpc(rpc.wsUrl, paired.deviceToken)).rejects.toBe(401);
-      const lockedCursors = await fetch(`${rpc.httpUrl}/cursors`, { headers: device });
-      expect(lockedCursors.status).toBe(401);
-      await lockedCursors.arrayBuffer();
 
       // Desktop launch token keeps full access on the same socket path.
-      const desktopClient = await connectRpc(rpc.wsUrl, rpc.token, "app://hayzen");
       expect((await desktopClient.call("settings.get")).ok).toBe(true);
       desktopClient.close();
 
@@ -397,7 +394,6 @@ describe("HTTP pairing → paired device access", () => {
       expect((await fetch(`${lanBase}/pair/grant`, { method: "POST", headers: desktop })).status).toBe(403);
       expect((await fetch(`${lanBase}/pair/lan`, { method: "POST", headers: { ...desktop, ...json }, body: '{"enabled":false}' })).status).toBe(403);
       expect((await fetch(`${lanBase}/devices`, { headers: desktop })).status).toBe(403);
-      expect((await fetch(`${lanBase}/cursors`, { headers: desktop })).status).toBe(401);
       await expect(connectRpc(`ws://127.0.0.1:${enabled.lanPort}/rpc`, rpc.token)).rejects.toBe(401);
 
       // Mint grant on loopback, redeem + connect over the LAN listener.

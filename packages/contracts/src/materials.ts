@@ -89,6 +89,26 @@ export const NoteFolderSchema = z.object({
 });
 export type NoteFolder = z.infer<typeof NoteFolderSchema>;
 
+// ── Desk link: what each screen has open, live ───────────────────────────────
+
+export const DeskPaneSchema = z.object({
+  materialId: MaterialIdSchema,
+  pageNumber: z.number().int().min(1).max(100_000),
+  /** The reading line's position down that page, 0 (top) to 1 (bottom). */
+  offset: z.number().min(0).max(1).default(0),
+});
+export type DeskPane = z.infer<typeof DeskPaneSchema>;
+
+/** One screen's open document, or two side by side (lecture left, notes right). */
+export const DeskViewSchema = z.object({
+  /** "desktop" for the computer, else the paired device's id. */
+  deviceId: z.string().min(1).max(80),
+  deviceName: z.string().max(80),
+  panes: z.array(DeskPaneSchema).min(1).max(2),
+  updatedAt: z.string().datetime({ offset: true }),
+});
+export type DeskView = z.infer<typeof DeskViewSchema>;
+
 export const MaterialPageSchema = z.object({
   materialId: MaterialIdSchema,
   pageNumber: z.number().int().min(1),

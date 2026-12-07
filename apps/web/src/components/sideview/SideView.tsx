@@ -1,4 +1,4 @@
-import type { CourseMaterial, MaterialId, SourceId } from "@hayzen/contracts";
+import type { CourseMaterial, DeskPane, DeskView, MaterialId, SourceId } from "@hayzen/contracts";
 import { isFlashcardDue, naturalCompare, organizeCourseMaterials } from "@hayzen/core";
 import { ChevronRight, FileSearch, Layers, Library, Maximize2, Minimize2, PanelRightClose, Plus, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
@@ -298,120 +298,146 @@ function Launcher() {
   );
 }
 
-// ── Live iPad presence + Follow-Me ───────────────────────────────────────────
-/** Mirrors the server's `DeviceCursor` (`GET /cursors`): the page each paired device has open. */
-interface DeviceCursorView {
-  readonly deviceId: string;
-  readonly deviceName: string;
-  readonly materialId: string;
-  readonly pageNumber: number;
-  readonly updatedAt: string;
-}
-
-const CURSOR_POLL_MS = 3500;
-const CURSOR_FRESH_MS = 15 * 60 * 1000;
+// ── Desk link: the iPad's live view, and this screen's ────────────────────────
 const FOLLOW_KEY = "hayzen.sideView.followIpad";
+const FOLLOW_PANE_KEY = "hayzen.sideView.followPane";
+/** The iPad re-announces its view every minute, so a view this old means it went away. */
+const VIEW_STALE_MS = 150_000;
+const HEARTBEAT_MS = 60_000;
 
-function readFollow(): boolean {
+type FollowPane = "left" | "right" | "both";
+
+function readPref(key: string): string | null {
   try {
-    return localStorage.getItem(FOLLOW_KEY) === "1";
+    return localStorage.getItem(key);
   } catch {
-    return false;
+    return null;
+  }
+}
+function writePref(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore
   }
 }
 
 /**
- * The most recently active paired device's page, polled while the Side View is open in live mode
- * (and re-checked whenever an annotation op arrives). With Follow on, the Side View jumps to it.
+ * The most recently active paired device's view, pushed live over `desk.subscribe` while the Side
+ * View is open in live mode. With Follow on, the Side View opens the same document, page and spot
+ * on the page; when the iPad has lecture and notes side by side, it shows the left, right or both.
  */
 function useIpadFollow(active: boolean) {
   const { transport } = useHayzen();
-  const { onAnnotationOp, openMaterialTab } = useStudy();
-  const [cursor, setCursor] = useState<DeviceCursorView | null>(null);
-  const [follow, setFollowState] = useState(readFollow);
-  const lastApplied = useRef<string | null>(null);
+  const { openMaterialTab } = useStudy();
+  const [view, setView] = useState<DeskView | null>(null);
+  const [follow, setFollowState] = useState(() => readPref(FOLLOW_KEY) === "1");
+  const [pane, setPaneState] = useState<FollowPane>(() => {
+    const saved = readPref(FOLLOW_PANE_KEY);
+    return saved === "left" || saved === "right" ? saved : "both";
+  });
 
   useEffect(() => {
-    if (!active || !transport.httpJson) {
-      setCursor(null);
+    if (!active) {
+      setView(null);
       return;
     }
-    let alive = true;
-    let inFlight = false;
-    const poll = () => {
-      if (inFlight || document.hidden || !transport.httpJson) return;
-      inFlight = true;
-      transport
-        .httpJson<{ cursors?: ReadonlyArray<DeviceCursorView> }>("/cursors")
-        .then(
-          (res) => {
-            if (!alive) return;
-            const now = Date.now();
-            const fresh = (res.cursors ?? [])
-              .filter((c) => c.deviceId !== "desktop" && c.materialId && Number.isFinite(c.pageNumber) && now - Date.parse(c.updatedAt) < CURSOR_FRESH_MS)
-              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-            setCursor((prev) =>
-              prev && fresh && prev.deviceId === fresh.deviceId && prev.materialId === fresh.materialId && prev.pageNumber === fresh.pageNumber ? prev : (fresh ?? null),
-            );
-          },
-          () => alive && setCursor(null),
-        )
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    poll();
-    const timer = setInterval(poll, CURSOR_POLL_MS);
-    let opTimer: ReturnType<typeof setTimeout> | undefined;
-    const off = onAnnotationOp(() => {
-      clearTimeout(opTimer);
-      opTimer = setTimeout(poll, 250);
+    const off = transport.subscribe("desk.subscribe", {}, (next) => {
+      if (next.deviceId === "desktop") return;
+      setView((prev) => (prev && prev.deviceId !== next.deviceId && prev.updatedAt > next.updatedAt ? prev : next));
     });
+    const stale = setInterval(() => setView((prev) => (prev && Date.now() - Date.parse(prev.updatedAt) > VIEW_STALE_MS ? null : prev)), 30_000);
     return () => {
-      alive = false;
-      clearInterval(timer);
-      clearTimeout(opTimer);
       off();
+      clearInterval(stale);
     };
-  }, [active, transport, onAnnotationOp]);
+  }, [active, transport]);
+
+  const panes = view?.panes ?? [];
+  const shown: ReadonlyArray<DeskPane> = !follow ? [] : panes.length < 2 || pane === "both" ? panes : [panes[pane === "left" ? 0 : 1]!];
+  const shownKey = shown.map((p) => `${p.materialId}#${p.pageNumber}`).join("|");
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  useEffect(() => {
+    // Open the right-hand pane first so the left one ends up the active tab.
+    for (const p of [...shownRef.current].reverse()) openMaterialTab(p.materialId, p.pageNumber);
+  }, [shownKey, openMaterialTab]);
 
   const setFollow = useCallback((next: boolean) => {
     setFollowState(next);
-    if (!next) lastApplied.current = null;
-    try {
-      localStorage.setItem(FOLLOW_KEY, next ? "1" : "0");
-    } catch {
-      // ignore
-    }
+    writePref(FOLLOW_KEY, next ? "1" : "0");
+  }, []);
+  const setPane = useCallback((next: FollowPane) => {
+    setPaneState(next);
+    writePref(FOLLOW_PANE_KEY, next);
   }, []);
 
-  useEffect(() => {
-    if (!follow || !cursor) return;
-    const key = `${cursor.materialId}#${cursor.pageNumber}`;
-    if (lastApplied.current === key) return;
-    lastApplied.current = key;
-    openMaterialTab(cursor.materialId as MaterialId, Math.max(1, cursor.pageNumber || 1));
-  }, [follow, cursor, openMaterialTab]);
-
-  return { cursor, follow, setFollow };
+  return { view, follow, setFollow, pane, setPane, shown };
 }
 
-function LiveDeviceControl({ cursor, follow, onFollow }: { readonly cursor: DeviceCursorView; readonly follow: boolean; readonly onFollow: (next: boolean) => void }) {
+/** Tells the iPad what's open here, so "Open from computer" there lands on the same page. */
+function useAnnounceDesktopView(active: boolean, tab: SideTab | undefined) {
+  const { transport } = useHayzen();
+  const materialId = active && tab?.kind === "material" ? tab.materialId : undefined;
+  const pageNumber = Math.max(1, tab?.pageNumber ?? 1);
+  useEffect(() => {
+    if (!materialId) return;
+    const send = () => void transport.call("desk.update", { panes: [{ materialId: materialId as MaterialId, pageNumber }] }).catch(() => undefined);
+    const first = setTimeout(send, 300);
+    const beat = setInterval(send, HEARTBEAT_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(beat);
+    };
+  }, [materialId, pageNumber, transport]);
+}
+
+function LiveDeviceControl({
+  view,
+  follow,
+  onFollow,
+  pane,
+  onPane,
+}: {
+  readonly view: DeskView;
+  readonly follow: boolean;
+  readonly onFollow: (next: boolean) => void;
+  readonly pane: FollowPane;
+  readonly onPane: (next: FollowPane) => void;
+}) {
   const { materials } = useStudy();
-  const mat = materials.find((m) => m.id === cursor.materialId);
-  const where = `${mat?.title ?? "a material"} · p.${cursor.pageNumber}`;
+  const titleOf = (p: DeskPane | undefined) => (p ? `${materials.find((m) => m.id === p.materialId)?.title ?? "a material"} · p.${p.pageNumber}` : "");
+  const where = view.panes.map(titleOf).join(" and ");
+  const split = view.panes.length === 2;
   return (
-    <div className="flex shrink-0 items-center gap-1.5 pr-1" title={`${cursor.deviceName} is on ${where}`}>
+    <div className="flex shrink-0 items-center gap-1.5 pr-1" title={`${view.deviceName} is on ${where}`}>
       <span className="flex items-center gap-1 text-[0.68rem] font-medium text-success">
         <span aria-hidden className="relative flex size-1.5">
           <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60 motion-reduce:hidden" />
           <span className="relative inline-flex size-1.5 rounded-full bg-success" />
         </span>
-        <span className="max-w-24 truncate max-sm:hidden">Live on {cursor.deviceName || "iPad"}</span>
+        <span className="max-w-24 truncate max-sm:hidden">Live on {view.deviceName || "iPad"}</span>
       </span>
+      {follow && split && (
+        <div role="radiogroup" aria-label="Which iPad pane to show" className="flex items-center rounded-md bg-muted/70 p-0.5 text-[0.68rem]">
+          {(["left", "right", "both"] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              role="radio"
+              aria-checked={pane === p}
+              title={p === "both" ? where : titleOf(view.panes[p === "left" ? 0 : 1])}
+              onClick={() => onPane(p)}
+              className={cx("h-5 cursor-pointer rounded px-1.5 capitalize", pane === p ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      )}
       <label className="flex cursor-pointer items-center gap-1 text-[0.68rem] text-muted-foreground hover:text-foreground">
         Follow
-        <Switch size="sm" checked={follow} onCheckedChange={onFollow} aria-label={`Follow ${cursor.deviceName || "iPad"}`} />
+        <Switch size="sm" checked={follow} onCheckedChange={onFollow} aria-label={`Follow ${view.deviceName || "iPad"}`} />
       </label>
     </div>
   );
@@ -483,10 +509,10 @@ function ResizeHandle({ width, onLive, onCommit }: { readonly width: number; rea
   );
 }
 
-function TabContent({ tab, active }: { readonly tab: SideTab; readonly active: boolean }): ReactNode {
+function TabContent({ tab, active, followOffset }: { readonly tab: SideTab; readonly active: boolean; readonly followOffset?: number | undefined }): ReactNode {
   switch (tab.kind) {
     case "material":
-      return <MaterialViewer tab={tab} />;
+      return <MaterialViewer tab={tab} followOffset={followOffset} />;
     case "flashcards":
       return <FlashcardsTab tab={tab} active={active} />;
     case "evidence":
@@ -503,6 +529,8 @@ export function SideView() {
   const { mode } = useHayzen();
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const ipad = useIpadFollow(mode === "live" && sideView.open);
+  const activeTab = sideView.tabs.find((t) => t.id === sideView.activeTabId);
+  useAnnounceDesktopView(mode === "live" && sideView.open, activeTab);
   const stripRef = useRef<HTMLDivElement>(null);
   // "Browse all in library" shows the Launcher over the open tabs without closing them.
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -542,6 +570,12 @@ export function SideView() {
   const width = liveWidth ?? sideView.width;
   const maximized = sideView.maximized;
   const showLauncher = libraryOpen || !sideView.tabs.some((t) => t.id === sideView.activeTabId);
+  const offsetFor = (tab: SideTab) => ipad.shown.find((p) => tab.kind === "material" && p.materialId === tab.materialId)?.offset;
+  // Following an iPad with lecture and notes side by side: show both, the way the iPad does.
+  const splitTabs =
+    ipad.shown.length === 2 && !showLauncher
+      ? ipad.shown.map((p) => sideView.tabs.find((t) => t.kind === "material" && t.materialId === p.materialId)).filter((t): t is SideTab => Boolean(t))
+      : [];
 
   return (
     <aside
@@ -569,7 +603,7 @@ export function SideView() {
           <AddTabMenu onBrowseLibrary={() => setLibraryOpen(true)} />
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {ipad.cursor && <LiveDeviceControl cursor={ipad.cursor} follow={ipad.follow} onFollow={ipad.setFollow} />}
+          {ipad.view && <LiveDeviceControl view={ipad.view} follow={ipad.follow} onFollow={ipad.setFollow} pane={ipad.pane} onPane={ipad.setPane} />}
           <Button
             size="icon-xs"
             variant="ghost-muted"
@@ -589,13 +623,25 @@ export function SideView() {
       {liveWidth !== null && <div aria-hidden className="absolute inset-0 top-10 z-30 cursor-col-resize" />}
       <div className="flex min-h-0 flex-1 flex-col">
         {showLauncher && <Launcher />}
+        {splitTabs.length === 2 && (
+          <div className="@container flex min-h-0 flex-1 flex-col">
+            <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
+              {splitTabs.map((tab, i) => (
+                <div key={tab.id} className={cx("flex min-h-0 min-w-0 flex-1 flex-col", i === 1 && "border-t border-border @3xl:border-t-0 @3xl:border-l")}>
+                  <MaterialViewer tab={tab} followOffset={offsetFor(tab)} />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {/* Tabs stay mounted under the library so their viewer/review state survives a browse. */}
-        {(!showLauncher || libraryOpen) &&
+        {splitTabs.length !== 2 &&
+          (!showLauncher || libraryOpen) &&
           sideView.tabs.map((tab) => {
             const active = !showLauncher && tab.id === sideView.activeTabId;
             return (
               <div key={tab.id} role="tabpanel" hidden={!active} className={cx("min-h-0 flex-1 flex-col", active ? "flex" : "hidden")}>
-                <TabContent tab={tab} active={active} />
+                <TabContent tab={tab} active={active} followOffset={active ? offsetFor(tab) : undefined} />
               </div>
             );
           })}

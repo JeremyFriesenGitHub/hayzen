@@ -17,7 +17,9 @@ export interface WritingProps {
   readonly onStroke: (page: number, stroke: FinishedStroke) => void;
   readonly onErase: (onPage: ReadonlyArray<MaterialAnnotation>, at: Point, aspect: number) => void;
   readonly onVisiblePage: (page: number) => void;
+  readonly onPosition: (page: number, offset: number) => void;
   readonly handleRef: (handle: PageStackHandle | null) => void;
+  readonly initialPage?: number | undefined;
 }
 
 function useByPage(annotations: ReadonlyArray<MaterialAnnotation>) {
@@ -51,7 +53,9 @@ export function NotebookDocument({
       aspectOf={() => NOTEBOOK_ASPECT}
       penDown={penDown}
       onVisiblePage={writing.onVisiblePage}
+      onPosition={writing.onPosition}
       handleRef={writing.handleRef}
+      initialPage={writing.initialPage}
       renderPage={(n, width, near) => {
         const onPage = byPage.get(n) ?? NONE;
         return (
@@ -127,7 +131,9 @@ function PdfDocument({ fileUrl, ...writing }: WritingProps & { readonly fileUrl:
       aspectOf={(n) => aspects.get(n) ?? fallback}
       penDown={penDown}
       onVisiblePage={writing.onVisiblePage}
+      onPosition={writing.onPosition}
       handleRef={writing.handleRef}
+      initialPage={writing.initialPage}
       renderPage={(n, width, near) =>
         near ? (
           <PdfStackPage doc={doc} n={n} width={width} onAspect={noteAspect} onPage={byPage.get(n) ?? NONE} writing={writing} setPenDown={setPenDown} />
@@ -189,7 +195,9 @@ function ImageDocument({ fileUrl, ...writing }: WritingProps & { readonly fileUr
       aspectOf={() => aspect}
       penDown={penDown}
       onVisiblePage={writing.onVisiblePage}
+      onPosition={writing.onPosition}
       handleRef={writing.handleRef}
+      initialPage={writing.initialPage}
       renderPage={(_n, width) => (
         <div className="relative size-full bg-white">
           <img

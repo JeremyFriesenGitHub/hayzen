@@ -44,6 +44,8 @@ import {
   AnnotationTagSchema,
   ChatContextItemSchema,
   CourseMaterialSchema,
+  DeskPaneSchema,
+  DeskViewSchema,
   FlashcardIdSchema,
   FlashcardSchema,
   FolderIdSchema,
@@ -644,6 +646,20 @@ export const RPC_METHODS = {
     kind: "unary",
     input: z.object({ id: FolderIdSchema }),
     output: z.object({ deleted: z.boolean() }),
+  }),
+  // Desk link: each screen says what it has open; the others follow along live.
+  "desk.update": defineMethod({
+    name: "desk.update",
+    kind: "unary",
+    input: z.object({ panes: z.array(DeskPaneSchema).min(1).max(2) }),
+    output: DeskViewSchema,
+  }),
+  "desk.subscribe": defineMethod({
+    name: "desk.subscribe",
+    kind: "stream",
+    input: EmptyInput,
+    /** Every other screen's current view on subscribe, then each change. */
+    output: DeskViewSchema,
   }),
   "annotations.list": defineMethod({
     name: "annotations.list",

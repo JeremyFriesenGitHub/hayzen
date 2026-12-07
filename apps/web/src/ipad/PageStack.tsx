@@ -19,8 +19,10 @@ export function PageStack({
   aspectOf,
   renderPage,
   onVisiblePage,
+  onPosition,
   penDown,
   handleRef,
+  initialPage,
   footer,
   maxWidth = 920,
 }: {
@@ -29,9 +31,13 @@ export function PageStack({
   readonly aspectOf: (n: number) => number;
   readonly renderPage: (n: number, width: number, near: boolean) => ReactNode;
   readonly onVisiblePage?: ((n: number) => void) | undefined;
+  /** Every scroll: the page under the reading line (40% down) and how far down that page it sits, 0..1. */
+  readonly onPosition?: ((n: number, offset: number) => void) | undefined;
   /** True while a stroke is in progress: touches can't scroll the page then. */
   readonly penDown: boolean;
   readonly handleRef?: ((handle: PageStackHandle | null) => void) | undefined;
+  /** Page to start on, applied once the stack has a width. */
+  readonly initialPage?: number | undefined;
   /** Shown after the last page, at the page's width (a notebook's "add page"). */
   readonly footer?: ((width: number) => ReactNode) | undefined;
   readonly maxWidth?: number;
@@ -64,19 +70,24 @@ export function PageStack({
     const reading = top + el.clientHeight * 0.4;
     const next = new Set<number>();
     let current = 1;
+    let offset = 0;
     for (const node of el.querySelectorAll<HTMLElement>("[data-stack-page]")) {
       const n = Number(node.dataset.stackPage);
       const pTop = node.offsetTop;
       const pBottom = pTop + node.offsetHeight;
       if (pBottom > top - el.clientHeight && pTop < bottom + el.clientHeight) next.add(n);
-      if (pTop <= reading) current = n;
+      if (pTop <= reading) {
+        current = n;
+        offset = Math.min(1, Math.max(0, (reading - pTop) / Math.max(1, node.offsetHeight)));
+      }
     }
+    onPosition?.(current, offset);
     setNear((prev) => (prev.size === next.size && [...next].every((n) => prev.has(n)) ? prev : next));
     if (current !== visibleRef.current) {
       visibleRef.current = current;
       onVisiblePage?.(current);
     }
-  }, [onVisiblePage]);
+  }, [onVisiblePage, onPosition]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -95,6 +106,14 @@ export function PageStack({
       cancelAnimationFrame(frame);
     };
   }, [measure, count, width]);
+
+  const startApplied = useRef(false);
+  useLayoutEffect(() => {
+    if (startApplied.current || width <= 0) return;
+    startApplied.current = true;
+    const node = initialPage && initialPage > 1 ? scroller.current?.querySelector<HTMLElement>(`[data-stack-page="${initialPage}"]`) : null;
+    if (node && scroller.current) scroller.current.scrollTop = node.offsetTop - GAP;
+  }, [width, initialPage]);
 
   useLayoutEffect(() => {
     const el = scroller.current;

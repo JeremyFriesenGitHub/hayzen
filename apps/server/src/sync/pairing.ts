@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { join } from "node:path";
-import { HayzenRpcError } from "@hayzen/contracts";
+import { DeskViewSchema, HayzenRpcError, type DeskView } from "@hayzen/contracts";
 
 /**
  * Device pairing + live presence for the iPad companion.
@@ -21,7 +21,7 @@ export const PAIRING_GRANT_TTL_MS = 5 * 60 * 1000;
 export const INSTALL_TICKET_TTL_MS = 60 * 60 * 1000;
 export const MAX_ACTIVE_GRANTS = 8;
 export const MAX_PAIRED_DEVICES = 32;
-/** Cursors older than this are treated as gone (iPad backgrounded / walked away). */
+/** Desk views older than this are treated as gone (iPad backgrounded / walked away). */
 export const CURSOR_STALE_MS = 2 * 60 * 1000;
 /** Preferred stable LAN port so an iPad Home Screen bookmark survives Desktop restarts. */
 export const DEFAULT_LAN_PORT = 47821;
@@ -54,15 +54,7 @@ export interface PairedDevice {
   readonly lastSeenAt: string;
 }
 
-export interface DeviceCursor {
-  readonly deviceId: string;
-  readonly deviceName: string;
-  readonly materialId: string;
-  readonly pageNumber: number;
-  readonly updatedAt: string;
-}
-
-export type CursorListener = (cursor: DeviceCursor) => void;
+export type DeskViewListener = (view: DeskView) => void;
 
 interface StoredDevice extends PairedDevice {
   readonly tokenHash: string;
@@ -95,14 +87,10 @@ export interface PairingService {
   readonly verifyDeviceToken: (token: string) => PairedDevice | null;
   readonly listDevices: () => ReadonlyArray<PairedDevice>;
   readonly revokeDevice: (deviceId: string) => boolean;
-  readonly updateCursor: (input: {
-    readonly deviceId: string;
-    readonly deviceName: string;
-    readonly materialId: string;
-    readonly pageNumber: number;
-  }) => DeviceCursor;
-  readonly getCursors: () => ReadonlyArray<DeviceCursor>;
-  readonly subscribeCursors: (listener: CursorListener) => () => void;
+  /** What a screen has open (the desk link). Identity comes from the caller's verified token. */
+  readonly updateDeskView: (input: { readonly deviceId: string; readonly deviceName: string; readonly panes: unknown }) => DeskView;
+  readonly getDeskViews: () => ReadonlyArray<DeskView>;
+  readonly subscribeDeskViews: (listener: DeskViewListener) => () => void;
 }
 
 const sha256 = (value: string): Buffer => createHash("sha256").update(value, "utf8").digest();
@@ -154,8 +142,8 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
   const installTickets = new Map<string, { readonly deviceId: string; readonly expiresAt: number }>();
   const devices = new Map<string, StoredDevice>();
   const lastPersistedSeen = new Map<string, number>();
-  const cursors = new Map<string, DeviceCursor>();
-  const cursorListeners = new Set<CursorListener>();
+  const cursors = new Map<string, DeskView>();
+  const cursorListeners = new Set<DeskViewListener>();
 
   if (filePath && existsSync(filePath)) {
     try {
@@ -338,18 +326,13 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
       return true;
     },
 
-    updateCursor(input) {
-      if (typeof input.materialId !== "string" || !input.materialId.trim() || input.materialId.length > 200) {
-        throw new HayzenRpcError("Invalid", "materialId is required.");
-      }
-      if (!Number.isInteger(input.pageNumber) || input.pageNumber < 1 || input.pageNumber > 100_000) {
-        throw new HayzenRpcError("Invalid", "pageNumber must be a positive integer.");
-      }
-      const cursor: DeviceCursor = {
+    updateDeskView(input) {
+      const panes = DeskViewSchema.shape.panes.safeParse(input.panes);
+      if (!panes.success) throw new HayzenRpcError("Invalid", "A desk view needs one or two panes, each with a material and page.");
+      const cursor: DeskView = {
         deviceId: input.deviceId,
         deviceName: input.deviceName.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || input.deviceId,
-        materialId: input.materialId.trim(),
-        pageNumber: input.pageNumber,
+        panes: panes.data,
         updatedAt: new Date(now()).toISOString(),
       };
       cursors.set(cursor.deviceId, cursor);
@@ -363,12 +346,12 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
       return cursor;
     },
 
-    getCursors() {
+    getDeskViews() {
       pruneCursors(now());
       return [...cursors.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     },
 
-    subscribeCursors(listener) {
+    subscribeDeskViews(listener) {
       cursorListeners.add(listener);
       return () => {
         cursorListeners.delete(listener);

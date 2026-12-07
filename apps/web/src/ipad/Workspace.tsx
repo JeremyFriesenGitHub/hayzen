@@ -1,5 +1,5 @@
-import type { Course, CourseMaterial, NoteFolder, NotebookPaper } from "@hayzen/contracts";
-import { BookOpen, PanelLeft } from "lucide-react";
+import type { Course, CourseMaterial, DeskView, MaterialAnnotation, MaterialId, NoteFolder, NotebookPaper } from "@hayzen/contracts";
+import { BookOpen, Columns2, MonitorDown, PanelLeft } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { COURSE_COLOR, cx } from "~/lib/format";
 import { errorMessage, type LiveRpcClient, type TransportStatus } from "~/rpc/client";
@@ -8,13 +8,20 @@ import { useInkActions } from "./inkActions";
 import { DEFAULT_TOOL, type Tool } from "./InkSurface";
 import { PEN_COLORS, PEN_WIDTHS } from "./ink";
 import { isWritable, Library, needsDownload } from "./Library";
-import { MaterialDocument, NotebookDocument, Notice } from "./MaterialDocument";
+import { MaterialDocument, NotebookDocument, Notice, type WritingProps } from "./MaterialDocument";
 import { NoteSheet, type NoteDraft } from "./NoteSheet";
 import type { PageStackHandle } from "./PageStack";
-import { Toolbar } from "./Toolbar";
+import { clampRatio, EmptyPane, PaneBar, PaneFrame, SplitDivider, type Side } from "./Panes";
+import { Toolbar, ToolButton } from "./Toolbar";
 
 const OPEN_KEY = "hayzen.ipad.open";
+const RIGHT_KEY = "hayzen.ipad.openRight";
+const SPLIT_KEY = "hayzen.ipad.split";
+const RATIO_KEY = "hayzen.ipad.splitRatio";
 const FINGER_KEY = "hayzen.ipad.fingerDraws";
+/** The desktop drops a view it hasn't heard about for a while, so re-announce while idle. */
+const HEARTBEAT_MS = 60_000;
+const ANNOUNCE_MS = 120;
 
 function readPref(key: string): string | null {
   try {
@@ -38,8 +45,12 @@ function useStatus(transport: LiveRpcClient): TransportStatus {
   return status;
 }
 
+const SIDES: ReadonlyArray<Side> = ["left", "right"];
+
 export function Workspace({ transport }: { readonly transport: LiveRpcClient }) {
   const status = useStatus(transport);
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const sync = useMemo(() => new AnnotationSync(transport), [transport]);
   const pending = usePendingCount(sync);
 
@@ -67,25 +78,49 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
     void reload();
     return transport.subscribe("semester.subscribe", {}, () => void reload());
   }, [transport, reload]);
+  const replaceMaterial = (fresh: CourseMaterial) =>
+    setMaterials((list) => (list.some((x) => x.id === fresh.id) ? list.map((x) => (x.id === fresh.id ? fresh : x)) : [fresh, ...list]));
 
-  // ── What's open ──
-  const [openId, setOpenId] = useState<string | null>(() => readPref(OPEN_KEY));
+  // ── What's open: one document, or a lecture and your notes side by side ──
+  const [ids, setIds] = useState<Readonly<Record<Side, string | null>>>(() => ({ left: readPref(OPEN_KEY), right: readPref(RIGHT_KEY) }));
+  const [split, setSplitState] = useState(() => readPref(SPLIT_KEY) === "1");
+  const [focus, setFocus] = useState<Side>("left");
+  const [ratio, setRatioState] = useState(() => clampRatio(Number(readPref(RATIO_KEY)) || 0.5));
+  const [pages, setPages] = useState<Readonly<Record<Side, number>>>({ left: 1, right: 1 });
   const [libraryOpen, setLibraryOpen] = useState(() => !readPref(OPEN_KEY));
-  const [page, setPage] = useState(1);
   const [downloading, setDownloading] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState<string | null>(null);
-  const material = materials.find((m) => m.id === openId) ?? null;
-  const course = courses.find((c) => c.id === material?.courseId);
-  const annotations = useAnnotations(sync, material?.id ?? null);
-  const stack = useRef<PageStackHandle | null>(null);
+  const splitRef = useRef<HTMLDivElement>(null);
 
-  const open = async (m: CourseMaterial) => {
+  const docs: Readonly<Record<Side, CourseMaterial | null>> = {
+    left: materials.find((m) => m.id === ids.left) ?? null,
+    right: split ? (materials.find((m) => m.id === ids.right) ?? null) : null,
+  };
+  const annotations: Readonly<Record<Side, ReadonlyArray<MaterialAnnotation>>> = {
+    left: useAnnotations(sync, docs.left?.id ?? null),
+    right: useAnnotations(sync, docs.right?.id ?? null),
+  };
+  const activeSide: Side = split ? focus : "left";
+  const courseOf = (m: CourseMaterial | null) => courses.find((c) => c.id === m?.courseId);
+
+  const stacks = useRef<Record<Side, PageStackHandle | null>>({ left: null, right: null });
+  const positions = useRef<Record<Side, { page: number; offset: number }>>({ left: { page: 1, offset: 0 }, right: { page: 1, offset: 0 } });
+  const startPages = useRef<Record<Side, number>>({ left: 1, right: 1 });
+
+  const show = (side: Side, id: string | null, page = 1) => {
+    setIds((prev) => ({ ...prev, [side]: id }));
+    writePref(side === "left" ? OPEN_KEY : RIGHT_KEY, id);
+    positions.current[side] = { page, offset: 0 };
+    startPages.current[side] = page;
+    setPages((prev) => ({ ...prev, [side]: page }));
+  };
+
+  const open = async (m: CourseMaterial, page = 1) => {
     setActionError(null);
     if (needsDownload(m)) {
       setDownloading((s) => new Set(s).add(m.id));
       try {
-        const fresh = await transport.call("materials.download", { id: m.id });
-        setMaterials((list) => list.map((x) => (x.id === fresh.id ? fresh : x)));
+        replaceMaterial(await transport.call("materials.download", { id: m.id }));
       } catch (err) {
         setActionError(`${m.title}: ${errorMessage(err)}`);
         return;
@@ -97,16 +132,75 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
         });
       }
     }
-    setOpenId(m.id);
-    setPage(1);
-    writePref(OPEN_KEY, m.id);
     setLibraryOpen(false);
+    if (docs[activeSide]?.id === m.id) stacks.current[activeSide]?.scrollToPage(page);
+    else show(activeSide, m.id, page);
   };
 
-  const replaceMaterial = (fresh: CourseMaterial) => setMaterials((list) => (list.some((x) => x.id === fresh.id) ? list.map((x) => (x.id === fresh.id ? fresh : x)) : [fresh, ...list]));
+  const setSplit = (on: boolean) => {
+    setSplitState(on);
+    writePref(SPLIT_KEY, on ? "1" : "0");
+    // Turning it on, the empty notes side waits for you; turning it off keeps the left side.
+    setFocus(on ? "right" : "left");
+  };
+  const closeSide = (side: Side) => {
+    if (side === "left") show("left", ids.right, positions.current.right.page);
+    setSplit(false);
+  };
+  const setRatio = (r: number) => {
+    setRatioState(r);
+    writePref(RATIO_KEY, r.toFixed(3));
+  };
+
+  // ── Desk link: tell the computer what's open, live ──
+  const openRef = useRef<Record<Side, string | null>>({ left: null, right: null });
+  openRef.current = { left: docs.left?.id ?? null, right: docs.right?.id ?? null };
+  const announceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const announce = useCallback(() => {
+    if (announceTimer.current) return;
+    announceTimer.current = setTimeout(() => {
+      announceTimer.current = null;
+      if (statusRef.current.kind !== "open") return;
+      const panes = SIDES.flatMap((side) => {
+        const id = openRef.current[side];
+        const at = positions.current[side];
+        return id ? [{ materialId: id as MaterialId, pageNumber: at.page, offset: Math.round(at.offset * 1000) / 1000 }] : [];
+      });
+      if (panes.length > 0) void transport.call("desk.update", { panes }).catch(() => undefined);
+    }, ANNOUNCE_MS);
+  }, [transport]);
+  useEffect(() => {
+    announce();
+    const beat = setInterval(announce, HEARTBEAT_MS);
+    return () => clearInterval(beat);
+  }, [announce, docs.left?.id, docs.right?.id, status.kind]);
+  useEffect(() => () => clearTimeout(announceTimer.current ?? undefined), []);
+
+  const track = useMemo(() => {
+    const make = (side: Side) => ({
+      onVisiblePage: (page: number) => setPages((prev) => (prev[side] === page ? prev : { ...prev, [side]: page })),
+      onPosition: (page: number, offset: number) => {
+        positions.current[side] = { page, offset };
+        announce();
+      },
+      handleRef: (h: PageStackHandle | null) => {
+        stacks.current[side] = h;
+      },
+    });
+    return { left: make("left"), right: make("right") };
+  }, [announce]);
+
+  // …and hear what the computer has open, for "Open from computer".
+  const [desk, setDesk] = useState<DeskView | null>(null);
+  useEffect(() => transport.subscribe("desk.subscribe", {}, (view) => view.deviceId === "desktop" && setDesk(view)), [transport]);
+  const deskPane = desk?.panes[0];
+  const deskDoc = deskPane ? materials.find((m) => m.id === deskPane.materialId && isWritable(m)) : undefined;
+  const deskIsHere = Boolean(deskDoc && deskPane && docs[activeSide]?.id === deskDoc.id && pages[activeSide] === deskPane.pageNumber);
 
   // ── Notebooks and folders ──
   const [sheet, setSheet] = useState<NoteDraft | null>(null);
+  const newNotebook = (courseId = docs.left?.courseId, folderId?: NoteFolder["id"]) =>
+    setSheet({ kind: "notebook", title: `${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })} notes`, courseId, folderId, paper: "lined" });
   const saveDraft = async (d: NoteDraft) => {
     if (d.kind === "folder") {
       const saved = await transport.call("folders.save", { ...(d.id ? { id: d.id } : {}), name: d.name, ...(d.courseId ? { courseId: d.courseId } : {}) });
@@ -136,30 +230,18 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
     }
     await transport.call("notebooks.delete", { id: d.id });
     setMaterials((list) => list.filter((m) => m.id !== d.id));
-    if (openId === d.id) {
-      setOpenId(null);
-      writePref(OPEN_KEY, null);
-    }
+    for (const side of SIDES) if (ids[side] === d.id) show(side, null);
   };
-  const addPage = async (notebook: CourseMaterial, paper: NotebookPaper) => {
+  const addPage = async (side: Side, notebook: CourseMaterial, paper: NotebookPaper) => {
     setActionError(null);
-    const pages = [...(notebook.notebook?.pages ?? []), { paper }];
+    const notebookPages = [...(notebook.notebook?.pages ?? []), { paper }];
     try {
-      replaceMaterial(await transport.call("notebooks.update", { id: notebook.id, pages }));
-      requestAnimationFrame(() => stack.current?.scrollToPage(pages.length));
+      replaceMaterial(await transport.call("notebooks.update", { id: notebook.id, pages: notebookPages }));
+      requestAnimationFrame(() => stacks.current[side]?.scrollToPage(notebookPages.length));
     } catch (err) {
       setActionError(`Couldn't add a page: ${errorMessage(err)}`);
     }
   };
-
-  // Follow-Me: the desktop's "Follow iPad" opens the same page.
-  useEffect(() => {
-    if (!material || status.kind !== "open") return;
-    const t = setTimeout(() => {
-      void transport.httpJson?.("/cursors", { method: "POST", body: { materialId: material.id, pageNumber: page } }).catch(() => undefined);
-    }, 350);
-    return () => clearTimeout(t);
-  }, [material, page, status.kind, transport]);
 
   // ── Tools ──
   const [tool, setTool] = useState<Tool>(DEFAULT_TOOL);
@@ -169,13 +251,57 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
   const [fingerDraws, setFingerDraws] = useState(() => readPref(FINGER_KEY) === "1");
   const ink = useInkActions(sync);
 
-  const fileUrl = material?.sha256 ? transport.fileUrl(material.sha256) : null;
-  const handleRef = useCallback((h: PageStackHandle | null) => {
-    stack.current = h;
-  }, []);
+  const renderDoc = (side: Side): ReactNode => {
+    const m = docs[side];
+    if (!m) return null;
+    const writing: WritingProps = {
+      annotations: annotations[side],
+      tool,
+      fingerDraws,
+      onStroke: (n, s) => ink.stroke(m, n, s),
+      onErase: ink.erase,
+      ...track[side],
+      initialPage: startPages.current[side],
+    };
+    if (m.sourceKind === "notebook" && m.notebook) {
+      return <NotebookDocument key={m.id} pages={m.notebook.pages} onAddPage={(paper) => void addPage(side, m, paper)} {...writing} />;
+    }
+    const fileUrl = m.sha256 ? transport.fileUrl(m.sha256) : null;
+    if (!isWritable(m) || !fileUrl) return <Notice>{needsDownload(m) ? "This file isn't downloaded yet." : "Open this file on your computer."}</Notice>;
+    return <MaterialDocument key={m.id} material={m} fileUrl={fileUrl} {...writing} />;
+  };
 
   let body: ReactNode;
-  if (!material) {
+  if (split) {
+    const rightCourse = courseOf(docs.left);
+    body = (
+      <div ref={splitRef} className="relative flex min-h-0 flex-1">
+        <PaneFrame onFocus={() => setFocus("left")} style={{ width: `${ratio * 100}%` }} className="flex-none">
+          <PaneBar material={docs.left} course={courseOf(docs.left)} page={pages.left} focused={focus === "left"} onClose={() => closeSide("left")} />
+          {docs.left ? renderDoc("left") : <EmptyPane course={undefined} notebooks={[]} onOpen={(m) => void open(m)} onNew={() => newNotebook()} onLibrary={() => setLibraryOpen(true)} />}
+        </PaneFrame>
+        <SplitDivider container={splitRef} ratio={ratio} onRatio={setRatio} />
+        <PaneFrame onFocus={() => setFocus("right")} className="flex-1">
+          <PaneBar material={docs.right} course={courseOf(docs.right)} page={pages.right} focused={focus === "right"} onClose={() => closeSide("right")} />
+          {docs.right ? (
+            renderDoc("right")
+          ) : (
+            <EmptyPane
+              course={rightCourse}
+              notebooks={materials
+                .filter((m) => m.sourceKind === "notebook" && m.courseId === docs.left?.courseId)
+                .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))}
+              onOpen={(m) => void open(m)}
+              onNew={() => newNotebook()}
+              onLibrary={() => setLibraryOpen(true)}
+            />
+          )}
+        </PaneFrame>
+      </div>
+    );
+  } else if (docs.left) {
+    body = renderDoc("left");
+  } else {
     body = (
       <Notice>
         <span className="flex flex-col items-center gap-3 text-center">
@@ -184,70 +310,45 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
         </span>
       </Notice>
     );
-  } else if (material.sourceKind === "notebook" && material.notebook) {
-    body = (
-      <NotebookDocument
-        key={material.id}
-        pages={material.notebook.pages}
-        onAddPage={(paper) => void addPage(material, paper)}
-        annotations={annotations}
-        tool={tool}
-        fingerDraws={fingerDraws}
-        onStroke={(n, s) => ink.stroke(material, n, s)}
-        onErase={ink.erase}
-        onVisiblePage={setPage}
-        handleRef={handleRef}
-      />
-    );
-  } else if (!isWritable(material) || !fileUrl) {
-    body = <Notice>{needsDownload(material) ? "This file isn't downloaded yet." : "Open this file on your computer."}</Notice>;
-  } else {
-    body = (
-      <MaterialDocument
-        key={material.id}
-        material={material}
-        fileUrl={fileUrl}
-        annotations={annotations}
-        tool={tool}
-        fingerDraws={fingerDraws}
-        onStroke={(n, s) => ink.stroke(material, n, s)}
-        onErase={ink.erase}
-        onVisiblePage={setPage}
-        handleRef={handleRef}
-      />
-    );
   }
 
-  const pageCount = material?.pageCount ?? 0;
-  const color = course ? COURSE_COLOR[course.color] : null;
+  const single = split ? null : docs.left;
+  const singleCourse = courseOf(single);
+  const color = singleCourse ? COURSE_COLOR[singleCourse.color] : null;
 
   return (
     <div className="relative flex h-full flex-col bg-background text-foreground">
       <header className="hz-safe-top z-30 flex-none border-b border-border/70 bg-background/95 backdrop-blur">
-        <div className="flex h-14 items-center gap-2 px-2">
-          <button
-            type="button"
-            onClick={() => setLibraryOpen(true)}
-            aria-label="Library"
-            className="grid size-10 flex-none cursor-pointer place-items-center rounded-xl text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <PanelLeft className="size-5" />
-          </button>
-          <div className="min-w-0 flex-1">
-            {material && (
+        <div className="flex h-14 items-center gap-1.5 px-2">
+          <ToolButton icon={PanelLeft} label="Library" onClick={() => setLibraryOpen(true)} />
+          <ToolButton icon={Columns2} label={split ? "Show one side" : "Lecture and notes side by side"} active={split} onClick={() => setSplit(!split)} />
+          <div className="min-w-0 flex-1 pl-1">
+            {single && (
               <>
-                <p className="truncate text-[0.9rem] font-medium leading-tight">{material.title}</p>
+                <p className="truncate text-[0.9rem] font-medium leading-tight">{single.title}</p>
                 <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
-                  {course && <span className={cx("font-mono font-medium", color?.text)}>{course.code}</span>}
+                  {singleCourse && <span className={cx("font-mono font-medium", color?.text)}>{singleCourse.code}</span>}
                   <span className="tabular-nums">
-                    Page {page}
-                    {pageCount > 0 ? ` of ${pageCount}` : ""}
+                    Page {pages.left}
+                    {single.pageCount > 0 ? ` of ${single.pageCount}` : ""}
                   </span>
                 </p>
               </>
             )}
           </div>
-          {material && (
+          {deskDoc && deskPane && !deskIsHere && (
+            <button
+              type="button"
+              onClick={() => void open(deskDoc, deskPane.pageNumber)}
+              title={`Open ${deskDoc.title}, page ${deskPane.pageNumber}, from your computer`}
+              className="flex h-9 max-w-56 flex-none cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground ring-1 ring-border hover:bg-accent hover:text-foreground"
+            >
+              <MonitorDown className="size-4 flex-none" />
+              <span className="truncate max-lg:hidden">{deskDoc.title}</span>
+              <span className="lg:hidden">From computer</span>
+            </button>
+          )}
+          {(docs.left || docs.right) && (
             <Toolbar
               tool={tool}
               onTool={setTool}
@@ -291,13 +392,11 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
             courses={courses}
             materials={materials}
             folders={folders}
-            activeId={openId}
+            activeId={docs[activeSide]?.id ?? null}
             downloading={downloading}
             onOpen={(m) => void open(m)}
             onClose={() => setLibraryOpen(false)}
-            onNewNotebook={(courseId, folderId) =>
-              setSheet({ kind: "notebook", title: `${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })} notes`, courseId, folderId, paper: "lined" })
-            }
+            onNewNotebook={(courseId, folderId) => newNotebook(courseId, folderId)}
             onNewFolder={(courseId) => setSheet({ kind: "folder", name: "", courseId })}
             onEditNotebook={(m) => setSheet({ kind: "notebook", id: m.id, title: m.title, courseId: m.courseId, folderId: m.folderId, paper: "lined" })}
             onEditFolder={(f) => setSheet({ kind: "folder", id: f.id, name: f.name, courseId: f.courseId })}

@@ -349,7 +349,8 @@ interface SelectionDraft {
 
 type PageState = { readonly status: "loading" } | { readonly status: "ready"; readonly page: MaterialPage | null } | { readonly status: "error"; readonly message: string };
 
-export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
+/** `followOffset` keeps the same spot on the page as a followed iPad (0 top, 1 bottom). */
+export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; readonly followOffset?: number | undefined }) {
   const { transport, semester, mode } = useHayzen();
   const { materials, reloadMaterials, fileUrl, setTabPage, onAnnotationOp, annotationEpoch, openFlashcardsTab } = useStudy();
   const attach = useAttachToAi();
@@ -479,6 +480,14 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
     setSelection(null);
     docScroller.current?.scrollTo({ top: 0 });
   }, [page]);
+  useEffect(() => {
+    const scroller = docScroller.current;
+    const card = pageCard.current;
+    if (followOffset === undefined || !scroller || !card) return;
+    // The iPad reports where its reading line (40% down the screen) sits on the page; match it.
+    const top = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    scroller.scrollTop = Math.max(0, top + followOffset * card.offsetHeight - scroller.clientHeight * 0.4);
+  }, [followOffset, page, pdfPage, docWidth]);
   useEffect(() => {
     if (!cardSaved) return;
     const t = setTimeout(() => setCardSaved(false), 2600);
@@ -793,6 +802,9 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
     documentArea = (
       <div className="flex min-h-full items-start justify-center p-4">
         <div
+          ref={(el) => {
+            pageCard.current = el;
+          }}
           className="relative rounded-sm bg-white shadow-md ring-1 ring-black/5"
           style={{ width: fit, height: fit * NOTEBOOK_ASPECT, ...paperBackground(notebook.pages[page - 1]?.paper ?? "blank", fit) }}
         >

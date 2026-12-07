@@ -17,6 +17,7 @@ import {
   RPC_METHODS,
   RpcClientFrameSchema,
   type AnnotationOp,
+  type DeskView,
   type ConnectionProvider,
   type RpcMethodName,
   type RpcErrorCode,
@@ -79,6 +80,8 @@ const PAIRED_DEVICE_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodN
   "flashcards.list",
   "flashcards.create",
   "flashcards.review",
+  "desk.update",
+  "desk.subscribe",
 ]);
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
@@ -344,7 +347,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     };
   };
 
-  /** Pairing, device management, and Follow-Me cursor routes. Returns false when the path isn't ours. */
+  /** Pairing and device management routes. Returns false when the path isn't ours. */
   const handlePairingRoutes = (
     req: IncomingMessage,
     res: ServerResponse,
@@ -354,7 +357,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     const path = url.pathname;
     const isDeviceItem = path.startsWith("/devices/");
     if (
-      !["/pair/grant", "/pair/redeem", "/pair/install", "/pair/status", "/pair/lan", "/devices", "/cursors"].includes(path) &&
+      !["/pair/grant", "/pair/redeem", "/pair/install", "/pair/status", "/pair/lan", "/devices"].includes(path) &&
       !isDeviceItem
     ) {
       return false;
@@ -467,26 +470,6 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           for (const ws of deviceSockets.get(deviceId) ?? []) ws.close(4401, "Device revoked");
           deviceSockets.delete(deviceId);
           return { revoked: true };
-        }
-        case "GET /cursors":
-          if (!principal) throw new HayzenRpcError("Unauthorized", "Unauthorized");
-          return { cursors: pairing.getCursors() };
-        case "POST /cursors": {
-          if (!principal) throw new HayzenRpcError("Unauthorized", "Unauthorized");
-          const body = await readSmallJsonBody(req);
-          const cursor = pairing.updateCursor({
-            // Identity comes from the verified token, never from the body.
-            deviceId: principal.kind === "device" ? principal.device.deviceId : "desktop",
-            deviceName:
-              principal.kind === "device"
-                ? principal.device.deviceName
-                : typeof body.deviceName === "string"
-                  ? body.deviceName
-                  : "Desktop",
-            materialId: typeof body.materialId === "string" ? body.materialId : "",
-            pageNumber: typeof body.pageNumber === "number" ? body.pageNumber : Number.NaN,
-          });
-          return { cursor };
         }
         default:
           throw new HayzenRpcError("NotFound", "Not found");
@@ -772,6 +755,22 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           return;
         }
 
+        if (methodName === "desk.subscribe") {
+          // Every other screen's view: a device never hears its own moves echoed back.
+          const self = principal.kind === "device" ? principal.device.deviceId : "desktop";
+          const send = (view: DeskView) => {
+            if (view.deviceId !== self) sendFrame(ws, { type: "event", id: frame.id, event: view });
+          };
+          const unsub = pairing.subscribeDeskViews(send);
+          activeStreams.set(frame.id, () => {
+            unsub();
+            sendFrame(ws, { type: "stream-end", id: frame.id });
+          });
+          sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { subscribed: true } });
+          for (const view of pairing.getDeskViews()) send(view);
+          return;
+        }
+
         if (methodName === "sync.progress") {
           const unsub = deps.brightspace.subscribeProgress((event) => {
             sendFrame(ws, { type: "event", id: frame.id, event });
@@ -865,6 +864,17 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           }
           return;
         }
+      }
+
+      if (methodName === "desk.update") {
+        // Identity comes from the verified token, never from the request.
+        const view = pairing.updateDeskView({
+          deviceId: principal.kind === "device" ? principal.device.deviceId : "desktop",
+          deviceName: principal.kind === "device" ? principal.device.deviceName : "Desktop",
+          panes: input.panes,
+        });
+        sendFrame(ws, { type: "response", id: frame.id, ok: true, result: view });
+        return;
       }
 
       // ── Unary Methods (thin dispatch over service methods) ────────────────
