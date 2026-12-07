@@ -7,6 +7,8 @@ const clamp = (v: number) => Math.min(1, Math.max(0, v));
 export function LassoLayer({ onDone }: { readonly onDone: (points: ReadonlyArray<LassoPoint>) => void }) {
   const [points, setPoints] = useState<ReadonlyArray<LassoPoint>>([]);
   const drawing = useRef(false);
+  // The source of truth: a pointerup can arrive before React renders the last moves into `points`.
+  const path = useRef<LassoPoint[]>([]);
   const at = (e: PointerEvent<HTMLDivElement>): LassoPoint => {
     const box = e.currentTarget.getBoundingClientRect();
     return [clamp((e.clientX - box.left) / box.width), clamp((e.clientY - box.top) / box.height)];
@@ -14,7 +16,8 @@ export function LassoLayer({ onDone }: { readonly onDone: (points: ReadonlyArray
   const end = () => {
     if (!drawing.current) return;
     drawing.current = false;
-    onDone(points);
+    onDone(path.current);
+    path.current = [];
     setPoints([]);
   };
   return (
@@ -25,14 +28,18 @@ export function LassoLayer({ onDone }: { readonly onDone: (points: ReadonlyArray
         if (e.button > 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         drawing.current = true;
-        setPoints([at(e)]);
+        path.current = [at(e)];
+        setPoints(path.current);
       }}
       onPointerMove={(e) => {
-        if (drawing.current) setPoints((prev) => (prev.length < 2000 ? [...prev, at(e)] : prev));
+        if (!drawing.current || path.current.length >= 2000) return;
+        path.current = [...path.current, at(e)];
+        setPoints(path.current);
       }}
       onPointerUp={end}
       onPointerCancel={() => {
         drawing.current = false;
+        path.current = [];
         setPoints([]);
       }}
     >
