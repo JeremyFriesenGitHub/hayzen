@@ -10,6 +10,17 @@ All design decisions obey Hayzen's core invariants ([01 · Architecture](01_arch
 
 ---
 
+## As built (2026-12-07)
+
+The sections below are the original plan. What shipped differs in these ways:
+
+- **iPad app:** a React web app (`apps/web/src/ipad/`, built to `ipad.html`) served by the desktop at `/ipad/` and installed to the Home Screen, not a native PencilKit app. Pairing is one QR scan; an install ticket hands the pairing from Safari to the Home Screen app (`apps/server/src/sync/pairing.ts`, `companion-app.ts`).
+- **PDF rendering:** Hayzen's own pdf.js viewer on both screens (`apps/web/src/pdf/`), no browser PDF chrome. Ink is stored as normalized strokes in `annotations`, not PencilKit blobs.
+- **Notebooks:** materials with `sourceKind: "notebook"` and no file; `notebook.pages[]` carries each page's paper (blank, lined, grid, dotted) and the ink lives in annotations like ink on a PDF. Folders are `note_folders` rows (schema v6), optionally tied to a class (`apps/server/src/materials/notebooks.ts`).
+- **Desk link:** `desk.update` / `desk.subscribe` replace Follow-Me `/cursors` polling. Each screen announces one or two panes (material, page, reading-line offset); the desktop Side View follows the iPad live and shows its left, right or both sides; the iPad can open what the desktop has open.
+- **Lasso → Ask Hayzen:** a lasso becomes a `selection` chat context item with the printed words inside it and a cropped JPEG of page plus ink (`apps/web/src/lib/lasso.ts`). Vision models get the picture for that turn only; it is never stored. Paired devices may call `chat.send` / `chat.cancel` for threads they started.
+- **Not built yet:** lecture audio sync, AI margin notes on the iPad, OCR of handwriting into `ocrText`, deleting or reordering notebook pages.
+
 ## 1. The Dual-Screen Desk Experience (iPad + Desktop Together)
 
 When a student sits at their desk studying or working on an assignment, **each screen does what its form factor is physically best at**:
