@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { ConnectionProvider, RpcServerFrame, SyncProgressEvent } from "@hayzen/contracts";
 import { createBrightspaceService } from "./brightspace/sync.js";
@@ -738,6 +738,63 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
       expect(sem.changes.filter((c) => c.status === "pending")).toHaveLength(0);
       expect(sem.changes).toHaveLength(1);
     } finally {
+      await store.close();
+    }
+  }, 30_000);
+  it("budgets Brightspace requests by shell count so a full timetable with labs still syncs", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const nowYear = new Date().getFullYear();
+    const nowMonth = new Date().getMonth() + 1;
+    const termSuffix = nowMonth <= 4 ? "10" : nowMonth <= 8 ? "20" : "30";
+    const termSeason = nowMonth <= 4 ? "Winter" : nowMonth <= 8 ? "Summer" : "Fall";
+    const startIso = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    const endIso = new Date(Date.now() + 20 * 86_400_000).toISOString();
+    const access = { CanAccess: true, IsActive: true, StartDate: startIso, EndDate: endIso };
+    // Ten lectures, each with its own lab shell: 20 shells at 8 reads each, plus instructors.
+    const items = Array.from({ length: 10 }, (_, i) => [
+      {
+        OrgUnit: { Id: 81000 + i, Name: `SYNT10${i}0A Synthetic Topic ${i} (LEC) ${termSeason} ${nowYear}`, Code: `5100${i}.${nowYear}${termSuffix}`, Type: { Id: 3 } },
+        Access: access,
+      },
+      {
+        OrgUnit: { Id: 82000 + i, Name: `SYNT10${i}0L4E Synthetic Topic ${i}`, Code: `5200${i}.${nowYear}${termSuffix}`, Type: { Id: 3 } },
+        Access: access,
+      },
+    ]).flat();
+    const ok = (data: unknown) => ({ status: 200, isJson: true, redirectedToSso: false, data });
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      beginSync: async () => undefined,
+      endSync: async () => undefined,
+      clearSession: async () => undefined,
+      fetchJson: async (_uni, path) => {
+        if (path === "/d2l/api/versions/") {
+          return ok([
+            { ProductCode: "lp", LatestVersion: "1.64" },
+            { ProductCode: "le", LatestVersion: "1.100" },
+          ]);
+        }
+        if (path.includes("/enrollments/myenrollments/")) {
+          return ok({ Items: items, PagingInfo: { Bookmark: null, HasMoreItems: false } });
+        }
+        return ok([]);
+      },
+    };
+    // Skip the 250 ms politeness pause so 180-odd requests stay fast.
+    const realSetTimeout = globalThis.setTimeout;
+    const pacing = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn: () => void, ms?: number) => realSetTimeout(fn, ms === 250 ? 0 : ms)) as never);
+
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      const result = await brightspace.syncNow("carleton");
+      expect(result.coursesSynced).toBe(10);
+      expect(result.connection.state).toBe("connected");
+    } finally {
+      pacing.mockRestore();
       await store.close();
     }
   }, 30_000);

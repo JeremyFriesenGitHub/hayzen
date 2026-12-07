@@ -46,7 +46,10 @@ class SsoReauthRequiredError extends Error {
 }
 
 const ALLOWED_D2L_PATH = /^\/d2l\/api\/(?:versions\/|(?:lp|le)\/\d+\.\d+\/)/;
+/** Request floor per sync; raised once the shells are known (see `requestLimit` in syncNow). */
 const REQUEST_LIMIT = 160;
+const SHELL_PATHS = 8;
+const MY_ITEMS_PAGES = 6;
 
 export interface BrightspaceService {
   readonly status: () => Promise<Connection>;
@@ -354,12 +357,13 @@ export function createBrightspaceService(deps: {
         });
 
         let requestCount = 0;
+        let requestLimit = REQUEST_LIMIT;
         const getD2l = async (path: string, optional = false): Promise<unknown> => {
           if (signal?.aborted) throw new HayzenRpcError("Unavailable", "Sync cancelled.");
           if (!ALLOWED_D2L_PATH.test(path)) {
             throw new HayzenRpcError("Invalid", `Blocked non-D2L path: ${path}`);
           }
-          if (++requestCount > REQUEST_LIMIT) {
+          if (++requestCount > requestLimit) {
             throw new HayzenRpcError("Unavailable", "Reached per-sync Brightspace request cap.");
           }
           // Polite pacing so campus Brightspace never rate-limits the student
@@ -450,6 +454,15 @@ export function createBrightspaceService(deps: {
           // student already completed, so Hayzen never asks them to mark work submitted by hand.
           const uni = getUniversity(universityId);
           const shellOrgIds = courseGroups.flatMap((g) => [g.primary.orgId, ...g.companions.map((c) => c.orgId)]);
+          // Companion lab/tutorial shells are not capped, so a fixed cap made a full timetable fail every
+          // sync. Budget exactly what the reads below can use; runaway paging is still bounded.
+          requestLimit = Math.max(
+            REQUEST_LIMIT,
+            requestCount +
+              Math.ceil(shellOrgIds.length / 20) * MY_ITEMS_PAGES +
+              shellOrgIds.length * SHELL_PATHS +
+              courseGroups.length * Math.min(3, uni.lms?.instructorRoleIds?.length ?? 0),
+          );
           let completions: CompletionLookup | undefined;
           try {
             const isoSecond = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, ".000Z");
@@ -461,7 +474,7 @@ export function createBrightspaceService(deps: {
               let path: string | null =
                 `/d2l/api/le/${le}/content/myItems/?orgUnitIdsCSV=${encodeURIComponent(csv)}` +
                 `&startDateTime=${encodeURIComponent(windowStart)}&endDateTime=${encodeURIComponent(windowEnd)}`;
-              for (let page = 0; path && page < 6; page++) {
+              for (let page = 0; path && page < MY_ITEMS_PAGES; page++) {
                 const raw = await getD2l(path, true);
                 if (!raw) break;
                 const parsed = parseBrightspaceMyItems(raw);
