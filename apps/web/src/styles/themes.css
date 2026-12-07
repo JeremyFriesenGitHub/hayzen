@@ -4,12 +4,16 @@
  * Like t3code's themes, each palette is three colours per appearance (canvas, ink, accent) and
  * every surface is derived from them, so a new palette is a few lines. "hayzen" is the stock
  * t3code zinc + indigo palette and sets nothing here. applyAppearance() in state/store.tsx sets
- * html[data-theme-id], [data-contrast] and [data-text-size]; the light/dark class is separate.
+ * html[data-palette], [data-contrast] and [data-text-size]; the light/dark class is separate.
+ *
+ * Keep this attribute distinct from `data-theme-id`: t3code.css remaps every semantic token under
+ * `html[data-theme-id]` to JS-injected `--app-theme-*` variables Hayzen does not define, which
+ * would invalidate `--border`, `--input`, `--primary`, etc.
  * Course colours and urgency colours never change with the palette.
  */
 
 /* ── Palettes ─────────────────────────────────────────────────────────────── */
-html[data-theme-id="paper"] {
+html[data-palette="paper"] {
   /* Hayzen's original direction: warm notebook paper, graphite ink, lavender-ink highlight. */
   --t-canvas: #f6f2e9;
   --t-card: #fffdf8;
@@ -17,7 +21,7 @@ html[data-theme-id="paper"] {
   --t-accent: #4537b3;
   --t-accent-ink: #4537b3;
 }
-html.dark[data-theme-id="paper"] {
+html.dark[data-palette="paper"] {
   --t-canvas: oklch(0.2 0.008 75);
   --t-card: oklch(0.235 0.009 75);
   --t-ink: #ece6d8;
@@ -25,14 +29,14 @@ html.dark[data-theme-id="paper"] {
   --t-accent-ink: oklch(0.8 0.1 285);
 }
 
-html[data-theme-id="grove"] {
+html[data-palette="grove"] {
   --t-canvas: oklch(0.982 0.008 160);
   --t-card: oklch(0.995 0.004 160);
   --t-ink: oklch(0.25 0.025 165);
   --t-accent: oklch(0.52 0.12 158);
   --t-accent-ink: oklch(0.45 0.11 158);
 }
-html.dark[data-theme-id="grove"] {
+html.dark[data-palette="grove"] {
   --t-canvas: oklch(0.165 0.014 165);
   --t-card: oklch(0.205 0.016 165);
   --t-ink: oklch(0.94 0.015 160);
@@ -40,14 +44,14 @@ html.dark[data-theme-id="grove"] {
   --t-accent-ink: oklch(0.8 0.12 158);
 }
 
-html[data-theme-id="ocean"] {
+html[data-palette="ocean"] {
   --t-canvas: oklch(0.982 0.008 230);
   --t-card: oklch(0.995 0.004 230);
   --t-ink: oklch(0.25 0.03 245);
   --t-accent: oklch(0.53 0.14 240);
   --t-accent-ink: oklch(0.47 0.13 242);
 }
-html.dark[data-theme-id="ocean"] {
+html.dark[data-palette="ocean"] {
   --t-canvas: oklch(0.165 0.02 245);
   --t-card: oklch(0.205 0.024 245);
   --t-ink: oklch(0.94 0.015 230);
@@ -55,14 +59,14 @@ html.dark[data-theme-id="ocean"] {
   --t-accent-ink: oklch(0.8 0.11 230);
 }
 
-html[data-theme-id="ember"] {
+html[data-palette="ember"] {
   --t-canvas: oklch(0.982 0.01 65);
   --t-card: oklch(0.995 0.005 65);
   --t-ink: oklch(0.26 0.03 45);
   --t-accent: oklch(0.56 0.16 38);
   --t-accent-ink: oklch(0.5 0.15 36);
 }
-html.dark[data-theme-id="ember"] {
+html.dark[data-palette="ember"] {
   --t-canvas: oklch(0.17 0.012 45);
   --t-card: oklch(0.21 0.015 45);
   --t-ink: oklch(0.94 0.018 65);
@@ -70,14 +74,14 @@ html.dark[data-theme-id="ember"] {
   --t-accent-ink: oklch(0.8 0.12 55);
 }
 
-html[data-theme-id="iris"] {
+html[data-palette="iris"] {
   --t-canvas: oklch(0.982 0.009 300);
   --t-card: oklch(0.995 0.005 300);
   --t-ink: oklch(0.25 0.035 295);
   --t-accent: oklch(0.52 0.2 295);
   --t-accent-ink: oklch(0.47 0.19 293);
 }
-html.dark[data-theme-id="iris"] {
+html.dark[data-palette="iris"] {
   --t-canvas: oklch(0.165 0.022 295);
   --t-card: oklch(0.205 0.028 295);
   --t-ink: oklch(0.94 0.018 300);
@@ -85,14 +89,14 @@ html.dark[data-theme-id="iris"] {
   --t-accent-ink: oklch(0.8 0.12 300);
 }
 
-html[data-theme-id="rose"] {
+html[data-palette="rose"] {
   --t-canvas: oklch(0.982 0.01 350);
   --t-card: oklch(0.995 0.005 350);
   --t-ink: oklch(0.26 0.035 350);
   --t-accent: oklch(0.55 0.19 352);
   --t-accent-ink: oklch(0.5 0.18 352);
 }
-html.dark[data-theme-id="rose"] {
+html.dark[data-palette="rose"] {
   --t-canvas: oklch(0.165 0.018 350);
   --t-card: oklch(0.205 0.024 350);
   --t-ink: oklch(0.94 0.018 350);
@@ -101,7 +105,7 @@ html.dark[data-theme-id="rose"] {
 }
 
 /* ── Derivation: every palette fills t3code's roles from canvas/ink/accent ─── */
-html[data-theme-id]:not([data-theme-id="hayzen"]) {
+html[data-palette]:not([data-palette="hayzen"]) {
   --background: var(--t-canvas);
   --foreground: var(--t-ink);
   --card: var(--t-card);
@@ -139,7 +143,8 @@ html[data-theme-id]:not([data-theme-id="hayzen"]) {
   --app-scrollbar-thumb-hover: color-mix(in oklab, var(--t-ink) 32%, var(--t-canvas));
 }
 
-html.dark[data-theme-id]:not([data-theme-id="hayzen"]) {
+html.dark[data-palette]:not([data-palette="hayzen"]) {
+  --surface-raised: var(--t-card);
   --secondary: color-mix(in oklab, var(--t-ink) 4%, transparent);
   --muted: color-mix(in oklab, var(--t-ink) 4%, transparent);
   --accent: color-mix(in oklab, var(--t-ink) 6%, transparent);
