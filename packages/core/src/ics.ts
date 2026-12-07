@@ -24,9 +24,15 @@ const KIND_LABEL: Readonly<Record<ClassMeeting["kind"], string>> = {
   OfficeHours: "Office hours",
 };
 
-/** Escapes TEXT values (RFC 5545 §3.3.11). */
+/** Escapes TEXT values (RFC 5545 §3.3.11); control characters other than tab are not allowed in TEXT. */
 export function icsEscape(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,")
+    .replace(/\r\n|\r|\n/g, "\\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
 /** Folds a content line at 75 octets (RFC 5545 §3.1), never splitting a UTF-8 sequence. */
@@ -53,6 +59,78 @@ export function icsFold(line: string): string {
 
 function utcStamp(ms: number): string {
   return new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+}
+
+/** UTC offset of `tz` at `ms`, in whole minutes (east of UTC positive). */
+function offsetMinutes(fmt: Intl.DateTimeFormat, ms: number): number {
+  const minuteMs = Math.floor(ms / 60_000) * 60_000;
+  const parts = fmt.formatToParts(new Date(minuteMs));
+  const n = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const hour = n("hour") === 24 ? 0 : n("hour");
+  return Math.round((Date.UTC(n("year"), n("month") - 1, n("day"), hour, n("minute")) - minuteMs) / 60_000);
+}
+
+function formatOffset(minutes: number): string {
+  const sign = minutes < 0 ? "-" : "+";
+  const abs = Math.abs(minutes);
+  return `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}${String(abs % 60).padStart(2, "0")}`;
+}
+
+/** Local wall-clock stamp (no Z) for a UTC instant shown at a fixed offset. */
+function wallStamp(ms: number, offset: number): string {
+  return utcStamp(ms + offset * 60_000).replace(/Z$/, "");
+}
+
+/**
+ * VTIMEZONE for `tz` covering whole years `fromYear`..`toYear` (RFC 5545 §3.6.5: every TZID used
+ * needs one). Built from the zone's real transitions as Intl reports them, one observance per
+ * transition, so it is correct for any IANA zone without shipping tz rules.
+ */
+export function icsTimezone(tz: string, fromYear: number, toYear: number): string[] {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const start = Date.UTC(fromYear, 0, 1);
+  const end = Date.UTC(toYear + 1, 0, 1);
+  const DAY = 86_400_000;
+  const transitions: { at: number; from: number; to: number }[] = [];
+  let prevMs = start;
+  let prevOffset = offsetMinutes(fmt, start);
+  const initial = prevOffset;
+  for (let ms = start + DAY; ms <= end; ms += DAY) {
+    const offset = offsetMinutes(fmt, ms);
+    if (offset !== prevOffset) {
+      // Binary search to the first minute on the new offset.
+      let lo = prevMs;
+      let hi = ms;
+      while (hi - lo > 60_000) {
+        const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+        if (offsetMinutes(fmt, mid) === prevOffset) lo = mid;
+        else hi = mid;
+      }
+      transitions.push({ at: hi, from: prevOffset, to: offset });
+      prevOffset = offset;
+    }
+    prevMs = ms;
+  }
+  const standard = Math.min(initial, ...transitions.map((t) => t.to));
+  const observance = (at: number, from: number, to: number) => {
+    const type = to > standard ? "DAYLIGHT" : "STANDARD";
+    return [`BEGIN:${type}`, `DTSTART:${wallStamp(at, from)}`, `TZOFFSETFROM:${formatOffset(from)}`, `TZOFFSETTO:${formatOffset(to)}`, `END:${type}`];
+  };
+  return [
+    "BEGIN:VTIMEZONE",
+    `TZID:${tz}`,
+    ...observance(start, initial, initial),
+    ...transitions.flatMap((t) => observance(t.at, t.from, t.to)),
+    "END:VTIMEZONE",
+  ];
 }
 
 function localStamp(date: IsoDate, time: string): string {
@@ -83,17 +161,18 @@ function courseLabel(courses: ReadonlyMap<string, Course>, courseId: string | un
   return course?.code ?? fallback ?? "Course";
 }
 
-function meetingEvents(m: ClassMeeting, courses: ReadonlyMap<string, Course>, tz: string, today: IsoDate, weeks: number, stamp: string): string[] {
+function meetingEvents(m: ClassMeeting, courses: ReadonlyMap<string, Course>, tz: string, today: IsoDate, weeks: number, meta: ReadonlyArray<string>, dates: IsoDate[]): string[] {
   const start = firstOnOrAfter(m.startDate ?? today, m.day);
   const lastDay = m.endDate ?? addCalendarDays(start, weeks * 7 - 1);
   if (lastDay < start) return [];
+  dates.push(start, lastDay);
   const until = utcStamp(localDateTimeToUtcMs(lastDay, 23, 59, 59, tz));
   const code = courseLabel(courses, m.courseId, m.courseCode);
   const course = courses.get(m.courseId);
   const description = [course?.name, m.section ? `Section ${m.section}` : null, m.instructor].filter(Boolean).join("\n");
   return event([
     `UID:${m.id}@hayzen`,
-    `DTSTAMP:${stamp}`,
+    ...meta,
     `SUMMARY:${icsEscape(`${code} ${KIND_LABEL[m.kind]}`)}`,
     `DTSTART;TZID=${tz}:${localStamp(start, m.startTime)}`,
     `DTEND;TZID=${tz}:${localStamp(start, m.endTime)}`,
@@ -104,14 +183,14 @@ function meetingEvents(m: ClassMeeting, courses: ReadonlyMap<string, Course>, tz
   ]);
 }
 
-function examEvents(e: ExamEvent, courses: ReadonlyMap<string, Course>, tz: string, stamp: string): string[] {
+function examEvents(e: ExamEvent, uid: string, courses: ReadonlyMap<string, Course>, tz: string, meta: ReadonlyArray<string>): string[] {
   const code = courseLabel(courses, e.courseId, e.courseCode);
   const where = e.delivery === "online" ? "Online" : e.location;
   const description = [e.title, e.rows ? `Rows ${e.rows}` : null, e.delivery === "tba" ? "Location to be announced" : null].filter(Boolean).join("\n");
   return [
     ...event([
-      `UID:${e.id}@hayzen`,
-      `DTSTAMP:${stamp}`,
+      `UID:${uid}@hayzen`,
+      ...meta,
       `SUMMARY:${icsEscape(`${code} ${e.examType} exam`)}`,
       `DTSTART;TZID=${tz}:${localStamp(e.date, e.startTime)}`,
       `DTEND;TZID=${tz}:${localStamp(e.date, e.endTime)}`,
@@ -124,22 +203,23 @@ function examEvents(e: ExamEvent, courses: ReadonlyMap<string, Course>, tz: stri
   ];
 }
 
-function deadlineEvents(a: Assessment, due: DueAt, courses: ReadonlyMap<string, Course>, stamp: string): string[] {
+function deadlineEvents(a: Assessment, due: DueAt, courses: ReadonlyMap<string, Course>, meta: ReadonlyArray<string>): string[] {
   const code = courseLabel(courses, a.courseId);
   const summary = `${code}: ${a.title}${a.weight !== null ? ` (${a.weight}%)` : ""}`;
   const timed = !due.dateOnly && due.instant && Number.isFinite(Date.parse(due.instant));
   const date = dueCalendarDate(due);
   const when = timed
-    ? [`DTSTART:${utcStamp(Date.parse(due.instant!))}`, `DTEND:${utcStamp(Date.parse(due.instant!))}`]
+    ? [`DTSTART:${utcStamp(Date.parse(due.instant!))}`] // a moment: DTEND must be later than DTSTART (§3.8.2.2)
     : [`DTSTART;VALUE=DATE:${date.replace(/-/g, "")}`, `DTEND;VALUE=DATE:${addCalendarDays(date, 1).replace(/-/g, "")}`];
   return [
     ...event([
       `UID:${a.id}@hayzen`,
-      `DTSTAMP:${stamp}`,
+      ...meta,
       `SUMMARY:${icsEscape(summary)}`,
       ...when,
       "TRANSP:TRANSPARENT",
       a.notes ? `DESCRIPTION:${icsEscape(a.notes)}` : null,
+      a.url && /^https?:\/\//i.test(a.url) ? `URL:${a.url}` : null,
       "CATEGORIES:Deadline",
     ]).slice(0, -1),
     ...alarm("-P1D", `${summary} is due tomorrow`),
@@ -149,7 +229,25 @@ function deadlineEvents(a: Assessment, due: DueAt, courses: ReadonlyMap<string, 
 
 /** Assessments still worth a calendar entry: dated and not yet handed in, graded or excused. */
 function isOpenDeadline(a: Assessment): a is Assessment & { due: DueAt } {
-  return a.due !== undefined && a.score === null && (a.state === "upcoming" || a.state === "missing");
+  return a.due !== undefined && a.score === null && !a.submittedAt && (a.state === "upcoming" || a.state === "missing");
+}
+
+/**
+ * Exam UID that survives a rescheduled date (Banner exam ids include the date): term, CRN or course
+ * code, and exam type, so importing again moves the event instead of adding a second one.
+ */
+function examUid(e: ExamEvent, used: Set<string>): string {
+  const slug = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const base = `exam-${slug(e.termCode ?? "")}-${slug(e.crn ?? e.courseCode)}-${slug(e.examType)}${e.alternate ? "-alt" : ""}`;
+  let uid = base;
+  for (let n = 2; used.has(uid); n++) uid = `${base}-${n}`;
+  used.add(uid);
+  return uid;
+}
+
+/** Number of events in an ICS string (for "N events saved"). */
+export function icsEventCount(ics: string): number {
+  return ics.split("\r\nBEGIN:VEVENT\r\n").length - 1;
 }
 
 export function buildSemesterIcs(semester: SemesterView, opts: IcsOptions): string {
@@ -157,9 +255,26 @@ export function buildSemesterIcs(semester: SemesterView, opts: IcsOptions): stri
   const include = { classes: true, exams: true, deadlines: true, ...opts.include };
   const weeks = opts.defaultWeeks ?? 14;
   const stamp = utcStamp(opts.now.getTime());
+  // Clients that honour SEQUENCE (Apple Calendar, Outlook) treat a later export as the newer revision.
+  const meta = [`DTSTAMP:${stamp}`, `SEQUENCE:${Math.floor(opts.now.getTime() / 60_000)}`];
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(opts.now) as IsoDate;
   const courses = new Map<string, Course>(semester.courses.map((c) => [c.id, c]));
 
+  const events: string[] = [];
+  const tzDates: IsoDate[] = [];
+  if (include.classes) for (const m of semester.meetings) events.push(...meetingEvents(m, courses, tz, today, weeks, meta, tzDates));
+  if (include.exams) {
+    const used = new Set<string>();
+    for (const e of [...(semester.exams ?? [])].sort((x, y) => x.id.localeCompare(y.id))) {
+      const uid = examUid(e, used);
+      if (e.date < today) continue;
+      tzDates.push(e.date);
+      events.push(...examEvents(e, uid, courses, tz, meta));
+    }
+  }
+  if (include.deadlines) for (const a of semester.assessments) if (isOpenDeadline(a)) events.push(...deadlineEvents(a, a.due, courses, meta));
+
+  const years = tzDates.map((d) => Number(d.slice(0, 4))).filter(Number.isFinite);
   const lines: string[] = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -168,10 +283,9 @@ export function buildSemesterIcs(semester: SemesterView, opts: IcsOptions): stri
     "METHOD:PUBLISH",
     `X-WR-CALNAME:${icsEscape(semester.termLabel ? `Hayzen · ${semester.termLabel}` : "Hayzen")}`,
     `X-WR-TIMEZONE:${tz}`,
+    ...(years.length > 0 ? icsTimezone(tz, Math.min(...years), Math.max(...years)) : []),
+    ...events,
+    "END:VCALENDAR",
   ];
-  if (include.classes) for (const m of semester.meetings) lines.push(...meetingEvents(m, courses, tz, today, weeks, stamp));
-  if (include.exams) for (const e of semester.exams ?? []) if (e.date >= today) lines.push(...examEvents(e, courses, tz, stamp));
-  if (include.deadlines) for (const a of semester.assessments) if (isOpenDeadline(a)) lines.push(...deadlineEvents(a, a.due, courses, stamp));
-  lines.push("END:VCALENDAR");
   return lines.map(icsFold).join("\r\n") + "\r\n";
 }

@@ -467,6 +467,22 @@ export const RPC_METHODS = {
     output: z.object({ wiped: z.boolean() }),
   }),
 
+  // Calendar export & desktop notifications
+  "calendar.exportIcs": defineMethod({
+    name: "calendar.exportIcs",
+    kind: "unary",
+    input: EmptyInput,
+    /** RFC 5545 text; stable UIDs, so importing it again updates the same events. */
+    output: z.object({ filename: z.string().min(1).max(120), ics: z.string(), eventCount: z.number().int().min(0) }),
+  }),
+  "notifications.test": defineMethod({
+    name: "notifications.test",
+    kind: "unary",
+    input: EmptyInput,
+    /** `shown: false` when no desktop notifier is attached (browser preview) or the OS has none. */
+    output: z.object({ shown: z.boolean() }),
+  }),
+
   // Local MCP Server
   "mcp.status": defineMethod({
     name: "mcp.status",
@@ -774,4 +790,9 @@ export interface HayzenDesktopBridge {
   readonly setUpdateChannel?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateState>;
   /** Returns an unsubscribe function. */
   readonly onUpdateState?: (listener: (state: DesktopUpdateState) => void) => () => void;
+  /**
+   * A clicked desktop notification asks the renderer to open an in-app route (already checked
+   * against `NOTIFICATION_ROUTE_PATTERN`). Returns an unsubscribe function.
+   */
+  readonly onNavigate?: (listener: (route: string) => void) => () => void;
 }

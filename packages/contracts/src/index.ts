@@ -2,4 +2,5 @@ export * from "./domain.js";
 export * from "./materials.js";
 export * from "./ai.js";
 export * from "./settings.js";
+export * from "./notifications.js";
 export * from "./rpc.js";
