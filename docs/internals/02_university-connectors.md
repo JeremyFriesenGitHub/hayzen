@@ -42,8 +42,9 @@ Verified live against Carleton Central (`central.carleton.ca/prod/`):
    - Optional school-specific exam schedule procedure (e.g. Carleton's `pkg_exam_class_list.p_exam_list`).
 
 ### CollegeSource uAchieve — `uachieve_audit`
-- Navigating to `audit.dashboardUrl` (e.g. `https://carleton.uachieve.com/dashboard`) auto-authenticates via SAML from the shared IdP session into `/selfservice/audit/`.
-- Sync reads `/selfservice/audit/list.html`, locates the newest `read.html?...` link via `parseUAchieveLatestAuditLink`, and parses requirement groups via `parseUAchieveAuditHtml`.
+- **Separate `/dashboard` and `/selfservice` SAML SPs (verified live on Carleton `carleton.uachieve.com`):** uAchieve runs `/dashboard` and `/selfservice` as distinct Tomcat webapps with separate `JSESSIONID` cookie paths and separate Spring Security SAML handshakes. Entering `/dashboard` only authenticates `/dashboard`; a subsequent `fetch("/selfservice/audit/list.html")` redirects same-origin to `/selfservice/saml/login;jsessionid=…` and returns HTTP 200 with an HTML-entity-encoded auto-POST form (`action="https&#x3a;&#x2f;&#x2f;cufed.carleton.ca&#x2f;adfs&#x2f;ls&#x2f;"` + `<input name="SAMLRequest">`), which bypasses naive `adfs/ls` substring checks.
+- Always enter `${audit.origin}${audit.listPath}` (`/selfservice/audit/list.html`) directly so Chromium completes the `/selfservice` SAML POST in one hop, and treat `/saml/(login|sso)` URLs or `name="SAMLRequest"|"SAMLResponse"|"wresult"` HTML as `redirectedToSso` rather than an empty audit list.
+- Once authenticated, sync locates the newest `read.html?...` link via `parseUAchieveLatestAuditLink` and parses requirement groups via `parseUAchieveAuditHtml`.
 
 ## Adding a New University or Platform Driver
 

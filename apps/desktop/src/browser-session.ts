@@ -950,7 +950,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         // Non-fatal
       }
     } else if (platform === "uachieve_audit" && uni.audit) {
-      startUrl = uni.audit.dashboardUrl;
+      startUrl = `${uni.audit.origin}${uni.audit.listPath}`;
       windowTitle = `Sign in to ${uni.shortName} Degree Audit — Hayzen`;
     } else {
       targetPlatform = "brightspace";
@@ -1120,11 +1120,12 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         const finalUrl = r.url || location.href;
         let sameOrigin = false;
         try { sameOrigin = new URL(finalUrl).origin === ${JSON.stringify(expectedOrigin)}; } catch {}
-        const head = html.slice(0, 1800);
+        const head = html.slice(0, 4000);
         const redirectedToSso =
           !sameOrigin ||
-          /adfs\\/ls|microsoftonline|duosecurity|twbkwbis\\.p_idm_logout|wsignout1\\.0/i.test(finalUrl) ||
+          /adfs\\/ls|microsoftonline|duosecurity|twbkwbis\\.p_idm_logout|wsignout1\\.0|\\/saml\\/(?:login|sso)(?:\\/|;|$)|\\/general\\/loginroute(?:\\.html)?(?:\\/|;|$)/i.test(finalUrl) ||
           /adfs\\/ls|microsoftonline|duosecurity|wsignout1\\.0|Session timeout occurred/i.test(head) ||
+          /name\\s*=\\s*["'](?:SAMLRequest|SAMLResponse|wresult)["']/i.test(head) ||
           /<meta[^>]*http-equiv\\s*=\\s*["']?refresh["']?[^>]*twbkwbis\\.p_idm_logout/i.test(head) ||
           /location(?:\\.href|\\.replace)?\\s*(?:=|\\()[^;\\n]*twbkwbis\\.p_idm_logout/i.test(head);
         return { status: r.status, html: sameOrigin ? html : "", finalUrl, redirectedToSso };

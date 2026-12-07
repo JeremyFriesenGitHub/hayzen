@@ -266,12 +266,13 @@ export function createBrightspaceService(deps: {
               const prevAudit = prevByProvider.get("uachieve_audit");
               try {
                 const res = await deps.bridge.fetchPortalPage(universityId, {
-                  entryUrl: audit.dashboardUrl,
+                  entryUrl: `${audit.origin}${audit.listPath}`,
                   expectedOrigin: audit.origin,
                   path: audit.listPath,
                   method: "GET",
                 });
-                if (!res.redirectedToSso && res.status === 200) {
+                const samlBounce = /name\s*=\s*["'](?:SAMLRequest|SAMLResponse|wresult)["']/i.test(res.html.slice(0, 4000));
+                if (!res.redirectedToSso && !samlBounce && res.status === 200) {
                   auditConn = await deps.store.saveConnection(
                     transitionConnection(prevAudit, "uachieve_audit", universityId, {
                       kind: "connected",
@@ -279,7 +280,7 @@ export function createBrightspaceService(deps: {
                       courseCount: prevAudit?.courseCount ?? 0,
                     })!,
                   );
-                } else if (res.redirectedToSso || res.status === 401) {
+                } else if (res.redirectedToSso || samlBounce || res.status === 401) {
                   auditConn = await deps.store.saveConnection(
                     transitionConnection(prevAudit, "uachieve_audit", universityId, {
                       kind: "needs_reauth",

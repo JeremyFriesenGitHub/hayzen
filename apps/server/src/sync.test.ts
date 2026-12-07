@@ -944,4 +944,60 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
       await store.close();
     }
   }, 30_000);
+
+  it("enters uAchieve /selfservice directly and treats HTML-encoded SAMLRequest bounces as needs_reauth", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const auditEntryUrls: string[] = [];
+    const samlBounceHtml = `
+      <html xmlns="http://www.w3.org/1999/xhtml">
+        <body onload="document.forms[0].submit()">
+          <form action="https&#x3a;&#x2f;&#x2f;cufed.carleton.ca&#x2f;adfs&#x2f;ls&#x2f;" method="post">
+            <input type="hidden" name="SAMLRequest" value="PD94bWwgdmVyc2lvbj0iMS4wIi8+" />
+          </form>
+        </body>
+      </html>
+    `;
+
+    const ok = (data: unknown) => ({ status: 200, data, isJson: true, redirectedToSso: false });
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      clearSession: async () => undefined,
+      fetchJson: async (_uni, apiPath) => {
+        if (apiPath.includes("/d2l/api/versions/")) {
+          return ok([
+            { ProductCode: "lp", LatestVersion: "1.45" },
+            { ProductCode: "le", LatestVersion: "1.75" },
+          ]);
+        }
+        if (apiPath.includes("/enrollments/myenrollments/")) {
+          return ok({ PagingInfo: { Bookmark: null, HasMoreItems: false }, Items: [] });
+        }
+        return ok([]);
+      },
+      fetchPortalPage: async (_uni, opts) => {
+        if (opts.expectedOrigin.includes("uachieve.com")) {
+          auditEntryUrls.push(opts.entryUrl);
+          return {
+            status: 200,
+            html: samlBounceHtml,
+            finalUrl: "https://carleton.uachieve.com/selfservice/saml/login;jsessionid=ABC",
+            redirectedToSso: false,
+          };
+        }
+        return { status: 200, html: "<html></html>", finalUrl: opts.entryUrl, redirectedToSso: false };
+      },
+    };
+
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      const res = await syncUniversityAll({ store, brightspace, bridge, universityId: "carleton" });
+      expect(auditEntryUrls).toEqual(["https://carleton.uachieve.com/selfservice/audit/list.html"]);
+      const auditConn = res.connections.find((c) => c.provider === "uachieve_audit");
+      expect(auditConn?.state).toBe("needs_reauth");
+    } finally {
+      await store.close();
+    }
+  }, 30_000);
 });

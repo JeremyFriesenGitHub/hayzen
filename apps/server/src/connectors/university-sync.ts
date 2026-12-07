@@ -587,10 +587,13 @@ export async function syncUniversityAll(deps: {
       });
 
       try {
+        // uAchieve deploys /dashboard and /selfservice as separate SAML SPs with separate JSESSIONID paths;
+        // enter /selfservice directly so SAML mints the /selfservice session instead of only /dashboard.
+        const auditEntryUrl = `${audit.origin}${audit.listPath}`;
         const listRes = await deps.bridge.fetchPortalPage(
           universityId,
           {
-            entryUrl: audit.dashboardUrl,
+            entryUrl: auditEntryUrl,
             expectedOrigin: audit.origin,
             path: audit.listPath,
             method: "GET",
@@ -600,7 +603,9 @@ export async function syncUniversityAll(deps: {
         if (deps.signal?.aborted) {
           throw new HayzenRpcError("Unavailable", "Degree audit sync cancelled.");
         }
-        if (listRes.redirectedToSso || listRes.status === 401) {
+        const isSamlBounceHtml = (html: string): boolean =>
+          /name\s*=\s*["'](?:SAMLRequest|SAMLResponse|wresult)["']/i.test(html.slice(0, 4000));
+        if (listRes.redirectedToSso || listRes.status === 401 || isSamlBounceHtml(listRes.html)) {
           const msg = "Could not auto-authenticate degree audit (myAudit). Sign in again to refresh SSO.";
           await deps.store.saveConnection(
             transitionConnection(prevAudit, "uachieve_audit", universityId, {
@@ -637,14 +642,14 @@ export async function syncUniversityAll(deps: {
             const readRes = await deps.bridge.fetchPortalPage(
               universityId,
               {
-                entryUrl: audit.dashboardUrl,
+                entryUrl: auditEntryUrl,
                 expectedOrigin: audit.origin,
                 path: resolvedPath,
                 method: "GET",
               },
               deps.signal,
             );
-            if (readRes.redirectedToSso || readRes.status === 401) {
+            if (readRes.redirectedToSso || readRes.status === 401 || isSamlBounceHtml(readRes.html)) {
               const msg = "Degree audit session expired while reading audit. Sign in again to refresh SSO.";
               await deps.store.saveConnection(
                 transitionConnection(prevAudit, "uachieve_audit", universityId, {
