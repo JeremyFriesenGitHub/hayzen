@@ -293,7 +293,10 @@ export interface SemesterStore {
   readonly upsertMaterial: (
     material: CourseMaterial,
     pages?: ReadonlyArray<{ pageNumber: number; heading?: string | undefined; textContent: string }>,
+    options?: { readonly notify?: boolean | undefined },
   ) => Promise<CourseMaterial>;
+  /** Emits a single semester revision event for any earlier silent `upsertMaterial(..., { notify: false })` writes. */
+  readonly flushNotifications?: () => void;
   readonly deleteMaterial: (id: MaterialId) => Promise<boolean>;
   readonly listFolders: () => Promise<ReadonlyArray<NoteFolder>>;
   readonly upsertFolder: (folder: NoteFolder) => Promise<NoteFolder>;

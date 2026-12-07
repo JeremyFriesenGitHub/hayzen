@@ -203,12 +203,15 @@ export function parseBrightspaceContentToc(
 
 export interface DownloadMaterialOptions {
   readonly signal?: AbortSignal | undefined;
+  /** Set false during background prefetch so per-file writes do not trigger a client refetch storm. */
+  readonly notify?: boolean | undefined;
 }
 
 interface InFlightDownload {
   readonly controller: AbortController;
   readonly promise: Promise<CourseMaterial>;
   liveCallers: number;
+  notify: boolean;
 }
 
 const inFlightDownloads = new WeakMap<SemesterStore, Map<MaterialId, InFlightDownload>>();
@@ -220,6 +223,7 @@ async function runDownloadBrightspaceMaterial(
   universityId: UniversityId,
   id: MaterialId,
   signal: AbortSignal,
+  shouldNotify: () => boolean,
 ): Promise<CourseMaterial> {
   const startOrigin = await store.getOrigin();
   const mat = await store.getMaterial(id);
@@ -269,7 +273,7 @@ async function runDownloadBrightspaceMaterial(
       error: `File exceeds the ${MAX_IMPORT_BYTES / (1024 * 1024)} MB download limit.`,
       updatedAt: now,
     };
-    return store.upsertMaterial(failed);
+    return store.upsertMaterial(failed, undefined, { notify: shouldNotify() });
   }
   if (res.status !== 200 || res.bytes.byteLength === 0) {
     const failed: CourseMaterial = {
@@ -278,7 +282,7 @@ async function runDownloadBrightspaceMaterial(
       error: `Brightspace returned HTTP ${res.status} while downloading.`,
       updatedAt: now,
     };
-    return store.upsertMaterial(failed);
+    return store.upsertMaterial(failed, undefined, { notify: shouldNotify() });
   }
 
   const mimeType = guessMimeType(latest.fileName, res.contentType);
@@ -305,7 +309,7 @@ async function runDownloadBrightspaceMaterial(
     updatedAt: now,
   };
   delete (indexed as { error?: string }).error;
-  return store.upsertMaterial(indexed, pages);
+  return store.upsertMaterial(indexed, pages, { notify: shouldNotify() });
 }
 
 export async function downloadBrightspaceMaterial(
@@ -327,24 +331,34 @@ export async function downloadBrightspaceMaterial(
     inFlightDownloads.set(store, byId);
   }
 
+  const wantsNotify = options?.notify !== false;
   let entry = byId.get(id);
   if (!entry) {
     const controller = new AbortController();
     const created: InFlightDownload = {
       controller,
       liveCallers: 0,
+      notify: wantsNotify,
       promise: Promise.resolve() as unknown as Promise<CourseMaterial>,
     };
-    const promise = runDownloadBrightspaceMaterial(dataDir, store, bridge, universityId, id, controller.signal).finally(
-      () => {
-        if (byId!.get(id) === created) byId!.delete(id);
-      },
-    );
+    const promise = runDownloadBrightspaceMaterial(
+      dataDir,
+      store,
+      bridge,
+      universityId,
+      id,
+      controller.signal,
+      () => created.notify,
+    ).finally(() => {
+      if (byId!.get(id) === created) byId!.delete(id);
+    });
     // Avoid unhandled rejections if every caller aborts before the underlying fetch settles.
     promise.catch(() => undefined);
     (created as { promise: Promise<CourseMaterial> }).promise = promise;
     byId.set(id, created);
     entry = created;
+  } else if (wantsNotify) {
+    entry.notify = true;
   }
 
   entry.liveCallers += 1;
@@ -360,7 +374,9 @@ export async function downloadBrightspaceMaterial(
 
   if (!callerSignal) {
     try {
-      return await entry.promise;
+      const res = await entry.promise;
+      if (wantsNotify) store.flushNotifications?.();
+      return res;
     } finally {
       release(false);
     }
@@ -376,6 +392,7 @@ export async function downloadBrightspaceMaterial(
       (res) => {
         callerSignal.removeEventListener("abort", onAbort);
         release(false);
+        if (wantsNotify) store.flushNotifications?.();
         resolve(res);
       },
       (err) => {
@@ -414,7 +431,10 @@ export async function prefetchBrightspacePdfs(
     await mapWithConcurrency(pending, 2, async (m) => {
       if (stop || signal?.aborted) return;
       try {
-        const res = await downloadBrightspaceMaterial(dataDir, store, bridge, universityId, m.id, { signal });
+        const res = await downloadBrightspaceMaterial(dataDir, store, bridge, universityId, m.id, {
+          signal,
+          notify: false,
+        });
         if (res.downloadState === "indexed") downloaded += 1;
       } catch (err) {
         if (err instanceof HayzenRpcError && (err.code === "Unauthorized" || err.code === "Conflict")) {
@@ -427,6 +447,7 @@ export async function prefetchBrightspacePdfs(
     });
     return downloaded;
   } finally {
+    store.flushNotifications?.();
     prefetching.delete(dataDir);
   }
 }

@@ -951,4 +951,42 @@ describe("prefetchBrightspacePdfs", () => {
     expect(manualRes.downloadState).toBe("indexed");
     expect(bridge2.fetchBinary).toHaveBeenCalledTimes(1);
   });
+
+  it("emits at most one semester revision notification for an entire prefetch run", async () => {
+    const dir = makeTempDir("hayzen-prefetch-notify-");
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    try {
+      const pdfs = ["mat_1", "mat_2", "mat_3", "mat_4", "mat_5"].map((id, i) =>
+        remote(id, { remoteTopicId: String(100 + i) }),
+      );
+      await store.applyBrightspaceSync({
+        universityId: "carleton",
+        courses: [],
+        assessments: [],
+        sources: [],
+        materials: pdfs,
+        proposedChanges: [],
+        syncedAt: "2026-12-01T00:00:00.000Z",
+      });
+      // Drain the sync notification before subscribing.
+      await new Promise((r) => setTimeout(r, 20));
+
+      const revisions: number[] = [];
+      const unsub = store.subscribe((evt) => revisions.push(evt.revision));
+      const { bridge } = bridgeReturning({
+        status: 200,
+        redirectedToSso: false,
+        bytes: buildSyntheticPdf(["lecture text"]),
+      });
+
+      expect(await prefetchBrightspacePdfs(dir, store, bridge, "carleton")).toBe(5);
+      // Let async notify() resolve.
+      await new Promise((r) => setTimeout(r, 20));
+      unsub();
+
+      expect(revisions).toHaveLength(1);
+    } finally {
+      await store.close();
+    }
+  });
 });
