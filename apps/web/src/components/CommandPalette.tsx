@@ -15,6 +15,9 @@ import {
   Palette,
   PanelLeft,
   PanelRight,
+  Pencil,
+  Pin,
+  PinOff,
   Plug,
   RefreshCw,
   Search,
@@ -55,8 +58,8 @@ function score(cmd: Command, q: string): number {
 }
 
 export function CommandPalette() {
-  const { paletteOpen, setPaletteOpen, toggleSidebar, requestNewChat, setConnectOpen, setAddDialog } = useUi();
-  const { semester, threads, syncAll, mode, updateSettings, settings } = useHayzen();
+  const { paletteOpen, setPaletteOpen, toggleSidebar, requestNewChat, requestRenameThread, setConnectOpen, setAddDialog } = useUi();
+  const { semester, threads, pinThread, syncAll, mode, updateSettings, settings } = useHayzen();
   const { toggleSideView, openFlashcardsTab } = useStudy();
   const now = useNow();
   const navigate = useNavigate();
@@ -125,6 +128,7 @@ export function CommandPalette() {
   }, [paletteOpen]);
 
   const anyConnected = Boolean(semester?.connections.some((c) => c.state === "connected"));
+  const currentThread = activeThread ? threads.find((t) => t.id === activeThread) : undefined;
 
   const commands = useMemo<Command[]>(() => {
     const close = () => setPaletteOpen(false);
@@ -145,6 +149,28 @@ export function CommandPalette() {
           void navigate({ to: "/", search: {} });
         }),
       },
+      ...(currentThread
+        ? [
+            {
+              id: "pin-current-thread",
+              group: "Actions" as const,
+              label: currentThread.pinnedAt ? "Unpin current chat" : "Pin current chat",
+              hint: currentThread.title,
+              icon: currentThread.pinnedAt ? <PinOff className="size-4" /> : <Pin className="size-4" />,
+              keywords: "pin unpin bookmark thread current",
+              run: go(() => void pinThread(currentThread.id, !currentThread.pinnedAt).catch(() => undefined)),
+            },
+            {
+              id: "rename-current-thread",
+              group: "Actions" as const,
+              label: "Rename current chat",
+              hint: currentThread.title,
+              icon: <Pencil className="size-4" />,
+              keywords: "rename edit title thread current",
+              run: go(() => requestRenameThread(currentThread.id)),
+            },
+          ]
+        : []),
       ...(mode === "live" && anyConnected
         ? [
             {
@@ -250,13 +276,14 @@ export function CommandPalette() {
         run: go(() => void navigate({ to: "/courses/$courseId", params: { courseId: c.id } })),
       });
     }
-    for (const t of threads.slice(0, 30)) {
+    for (const t of threads) {
       list.push({
         id: `thread-${t.id}`,
         group: "Threads",
         label: t.title || "Untitled thread",
         hint: relativeTime(t.updatedAt, now),
-        icon: <MessageSquare className="size-4" />,
+        icon: t.pinnedAt ? <Pin className="size-4" /> : <MessageSquare className="size-4" />,
+        ...(t.pinnedAt ? { keywords: "pinned" } : {}),
         run: go(() => void navigate({ to: "/", search: { thread: t.id } })),
       });
     }
@@ -280,7 +307,7 @@ export function CommandPalette() {
       });
     }
     return list;
-  }, [semester?.courses, threads, now, mode, anyConnected, settings?.theme, settings?.themeId, exportCalendar, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, toggleSideView, openFlashcardsTab, updateSettings]);
+  }, [semester?.courses, threads, currentThread, pinThread, requestRenameThread, now, mode, anyConnected, settings?.theme, settings?.themeId, exportCalendar, navigate, requestNewChat, setConnectOpen, setAddDialog, setPaletteOpen, syncAll, toggleSidebar, toggleSideView, openFlashcardsTab, updateSettings]);
 
   const results = useMemo(() => {
     const q = query.trim();
@@ -427,6 +454,7 @@ function ShortcutsDialog({ open, onOpenChange }: { readonly open: boolean; reado
     ["Next chat", [MOD_KEY, "Shift", "]"]],
     ["Send message", ["Enter"]],
     ["New line in a message", ["Shift", "Enter"]],
+    ["Quick prompts in composer", ["/"]],
     ["Earlier questions in this chat (empty composer)", ["↑", "↓"]],
     ["Stop the answer", ["Esc"]],
     ["Flashcards: show answer, then rate 1–4", ["Space"]],

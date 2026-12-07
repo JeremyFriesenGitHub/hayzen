@@ -61,6 +61,7 @@ export interface HayzenStore {
   readonly reloadThreads: () => void;
   readonly deleteThread: (threadId: ThreadId) => Promise<void>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  readonly pinThread: (threadId: ThreadId, pinned: boolean) => Promise<void>;
   /** One click: sync every platform of the student's university (auto-prompts sign-in once if SSO expired). */
   readonly syncAll: () => Promise<SyncSummary>;
   /** One click: open university sign-in and immediately sync all platforms once authenticated. */
@@ -135,7 +136,10 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
 /** Applies palette, contrast and text size (styles/themes.css) and caches them for the next launch. */
 export function applyAppearance(a: Appearance): void {
   const root = document.documentElement;
-  root.dataset.themeId = a.themeId;
+  // Never set data-theme-id: t3code.css maps html[data-theme-id] to --app-theme-* vars Hayzen does not define.
+  delete root.dataset.themeId;
+  if (a.themeId === "hayzen") delete root.dataset.palette;
+  else root.dataset.palette = a.themeId;
   root.dataset.contrast = a.contrast;
   root.dataset.textSize = a.textSize;
   try {
@@ -202,6 +206,9 @@ export interface UiStore {
   /** Bumped whenever "New chat" is requested from anywhere, so the assistant can reset and focus. */
   readonly newChatNonce: number;
   readonly requestNewChat: () => void;
+  /** Asks the sidebar to open inline rename for a thread (e.g. from the Command Palette). */
+  readonly renameThreadRequest: { readonly threadId: ThreadId; readonly nonce: number } | null;
+  readonly requestRenameThread: (threadId: ThreadId) => void;
 }
 
 // ── Study workspace: materials, Side View tabs, composer context ──────────────
@@ -684,13 +691,22 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   }, [pref]);
 
   // ── Threads ──
+  const sortThreads = useCallback((list: ReadonlyArray<ChatThread>): ChatThread[] => {
+    return [...list].sort((a, b) => {
+      const ap = a.pinnedAt ? Date.parse(a.pinnedAt) : 0;
+      const bp = b.pinnedAt ? Date.parse(b.pinnedAt) : 0;
+      if ((ap > 0) !== (bp > 0)) return bp > 0 ? 1 : -1;
+      if (ap !== bp) return bp - ap;
+      return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+    });
+  }, []);
   const [threads, setThreads] = useState<ReadonlyArray<ChatThread>>([]);
   const reloadThreads = useCallback(() => {
     transport.call("chat.threads.list").then(
-      (list) => setThreads([...list].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))),
+      (list) => setThreads(sortThreads(list)),
       () => undefined,
     );
-  }, [transport]);
+  }, [transport, sortThreads]);
   useEffect(() => {
     if (ready) reloadThreads();
   }, [ready, reloadThreads]);
@@ -722,6 +738,19 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       }
     },
     [transport, reloadThreads],
+  );
+
+  const pinThread = useCallback(
+    async (threadId: ThreadId, pinned: boolean) => {
+      const pinnedAt = pinned ? new Date().toISOString() : null;
+      setThreads((t) => sortThreads(t.map((x) => (x.id === threadId ? { ...x, pinnedAt } : x))));
+      try {
+        await transport.call("chat.thread.pin", { threadId, pinned });
+      } finally {
+        reloadThreads();
+      }
+    },
+    [transport, reloadThreads, sortThreads],
   );
 
   // ── Sync all ──
@@ -830,8 +859,10 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     [transport, refresh],
   );
 
+  const settingsReqSeq = useRef(0);
   const updateSettings = useCallback(
     async (patch: AppSettingsPatch) => {
+      const seq = ++settingsReqSeq.current;
       setSettings((prev) => {
         if (!prev) return prev;
         const next: AppSettings = { ...prev };
@@ -839,9 +870,10 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
         return next;
       });
       try {
-        setSettings(await transport.call("settings.update", patch));
+        const updated = await transport.call("settings.update", patch);
+        if (seq === settingsReqSeq.current) setSettings(updated);
       } catch (err) {
-        transport.call("settings.get").then(setSettings, () => undefined);
+        if (seq === settingsReqSeq.current) transport.call("settings.get").then(setSettings, () => undefined);
         throw err;
       }
     },
@@ -877,6 +909,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       reloadThreads,
       deleteThread,
       renameThread,
+      pinThread,
       syncAll,
       signInAndSync,
       syncing,
@@ -898,6 +931,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       reloadThreads,
       deleteThread,
       renameThread,
+      pinThread,
       syncAll,
       signInAndSync,
       syncing,
@@ -927,6 +961,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newChatNonce, setNewChatNonce] = useState(0);
+  const [renameThreadRequest, setRenameThreadRequest] = useState<{ readonly threadId: ThreadId; readonly nonce: number } | null>(null);
   const setSidebarOpen = useCallback((open: boolean) => {
     setSidebarOpenState(open);
     writeFlag("hayzen.sidebar", open);
@@ -938,6 +973,13 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     });
   }, []);
   const requestNewChat = useCallback(() => setNewChatNonce((n) => n + 1), []);
+  const requestRenameThread = useCallback(
+    (threadId: ThreadId) => {
+      setSidebarOpen(true);
+      setRenameThreadRequest((prev) => ({ threadId, nonce: (prev?.nonce ?? 0) + 1 }));
+    },
+    [setSidebarOpen],
+  );
   const ui = useMemo<UiStore>(
     () => ({
       evidenceId,
@@ -954,8 +996,10 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       setPaletteOpen,
       newChatNonce,
       requestNewChat,
+      renameThreadRequest,
+      requestRenameThread,
     }),
-    [evidenceId, openEvidence, closeEvidence, connectOpen, addDialog, setAddDialog, sidebarOpen, setSidebarOpen, toggleSidebar, paletteOpen, newChatNonce, requestNewChat],
+    [evidenceId, openEvidence, closeEvidence, connectOpen, addDialog, setAddDialog, sidebarOpen, setSidebarOpen, toggleSidebar, paletteOpen, newChatNonce, requestNewChat, renameThreadRequest, requestRenameThread],
   );
 
   // ── Clock: one tick per 30s keeps "in progress" / "due today" honest. ──

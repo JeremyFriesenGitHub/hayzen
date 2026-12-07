@@ -12,13 +12,15 @@ import {
   LogIn,
   MessageSquare,
   PanelLeftClose,
+  Pencil,
+  Pin,
+  PinOff,
   RefreshCw,
   RotateCw,
   Search,
   Settings,
   SquarePen,
   Sun,
-  Pencil,
   Trash2,
   WifiOff,
   X,
@@ -124,7 +126,7 @@ function bucketThreads<T extends { readonly updatedAt: string }>(threads: Readon
 }
 
 function ThreadList() {
-  const { threads, deleteThread, renameThread } = useHayzen();
+  const { threads, deleteThread, renameThread, pinThread } = useHayzen();
   const [editing, setEditing] = useState<ThreadId | null>(null);
   // Deleting a thread takes a second click within three seconds.
   const [armedDelete, setArmedDelete] = useState<ThreadId | null>(null);
@@ -133,7 +135,7 @@ function ThreadList() {
     const t = window.setTimeout(() => setArmedDelete(null), 3000);
     return () => window.clearTimeout(t);
   }, [armedDelete]);
-  const { setSidebarOpen } = useUi();
+  const { setSidebarOpen, renameThreadRequest } = useUi();
   const now = useNow();
   const navigate = useNavigate();
   const location = useRouterState({ select: (s) => s.location });
@@ -142,6 +144,16 @@ function ThreadList() {
   const [query, setQuery] = useState("");
   // null = follow the default (collapse a long Older bucket when newer chats exist).
   const [olderOpenPref, setOlderOpenPref] = useState<boolean | null>(null);
+
+  // Command Palette "Rename current chat" opens inline editing on that sidebar row.
+  useEffect(() => {
+    if (!renameThreadRequest) return;
+    if (!threads.some((t) => t.id === renameThreadRequest.threadId)) return;
+    setQuery("");
+    setOlderOpenPref(true);
+    setEditing(renameThreadRequest.threadId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renameThreadRequest]);
 
   const remove = async (id: ThreadId) => {
     setError(null);
@@ -153,11 +165,21 @@ function ThreadList() {
     }
   };
 
+  const togglePin = (id: ThreadId, currentlyPinned: boolean) => {
+    setError(null);
+    pinThread(id, !currentlyPinned).catch((e: unknown) => setError(errorMessage(e)));
+  };
+
   const showFilter = threads.length >= FILTER_MIN_THREADS;
   const q = showFilter ? query.trim().toLowerCase() : "";
   const filtering = q.length > 0;
   const visible = filtering ? threads.filter((t) => (t.title || "Untitled thread").toLowerCase().includes(q)) : threads;
-  const buckets = bucketThreads(visible, now);
+  const pinned = visible.filter((t) => Boolean(t.pinnedAt));
+  const unpinned = visible.filter((t) => !t.pinnedAt);
+  const buckets: ReadonlyArray<{ readonly key: "pinned" | BucketKey; readonly label: string; readonly threads: ReadonlyArray<(typeof threads)[number]> }> = [
+    ...(pinned.length > 0 ? [{ key: "pinned" as const, label: "Pinned", threads: pinned }] : []),
+    ...bucketThreads(unpinned, now),
+  ];
   const older = buckets.find((b) => b.key === "older");
   const hasNewer = buckets.some((b) => b.key !== "older");
   const activeInOlder = older?.threads.some((t) => t.id === activeThread) ?? false;
@@ -174,9 +196,10 @@ function ThreadList() {
 
   const row = (t: (typeof threads)[number]) => {
     const active = t.id === activeThread;
+    const isPinned = Boolean(t.pinnedAt);
     if (editing === t.id) {
       return (
-        <li key={t.id} className="relative">
+        <li key={t.id} data-sidebar-row="true" className="relative">
           <input
             autoFocus
             aria-label="Thread name"
@@ -201,22 +224,23 @@ function ThreadList() {
     }
     const armed = armedDelete === t.id;
     return (
-      <li key={t.id} className="group/thread relative">
+      <li key={t.id} data-sidebar-row="true" className="group/thread relative">
         <Link
           to="/"
           search={{ thread: t.id }}
+          aria-current={active ? "page" : undefined}
           onClick={() => closeOnNarrow(setSidebarOpen)}
           onDoubleClick={(e) => {
             e.preventDefault();
             setEditing(t.id);
           }}
-          className={cx(ROW, "pr-14 font-normal", active && ROW_ACTIVE)}
+          className={cx(ROW, "pr-14 font-normal group-hover/thread:pr-20 group-focus-within/thread:pr-20", active && ROW_ACTIVE)}
           title={t.title}
         >
           <span className="min-w-0 flex-1">
             <span className="block truncate">{t.title || "Untitled thread"}</span>
           </span>
-          <span className={cx("flex-none text-2xs tabular-nums text-sidebar-muted-foreground/60 group-hover/thread:opacity-0", armed && "opacity-0")}>
+          <span className={cx("flex-none text-2xs tabular-nums text-sidebar-muted-foreground/60 group-hover/thread:opacity-0 group-focus-within/thread:opacity-0", armed && "opacity-0")}>
             {relativeTime(t.updatedAt, now).replace(" ago", "")}
           </span>
         </Link>
@@ -227,15 +251,27 @@ function ThreadList() {
           )}
         >
           {!armed && (
-            <button
-              type="button"
-              aria-label={`Rename thread "${t.title}"`}
-              title="Rename (or double-click)"
-              onClick={() => setEditing(t.id)}
-              className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <Pencil className="size-3.5" />
-            </button>
+            <>
+              <button
+                type="button"
+                aria-label={isPinned ? `Unpin thread "${t.title}"` : `Pin thread "${t.title}"`}
+                aria-pressed={isPinned}
+                title={isPinned ? "Unpin thread" : "Pin to top"}
+                onClick={() => togglePin(t.id, isPinned)}
+                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                {isPinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+              </button>
+              <button
+                type="button"
+                aria-label={`Rename thread "${t.title}"`}
+                title="Rename (or double-click)"
+                onClick={() => setEditing(t.id)}
+                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <Pencil className="size-3.5" />
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -266,11 +302,17 @@ function ThreadList() {
           <Search aria-hidden className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-sidebar-muted-foreground/60" />
           <input
             type="search"
+            data-sidebar-filter="true"
             value={query}
             maxLength={120}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") setQuery("");
+              if (e.key === "Enter" && visible.length > 0) {
+                e.preventDefault();
+                void navigate({ to: "/", search: { thread: visible[0]!.id } });
+                closeOnNarrow(setSidebarOpen);
+              }
             }}
             placeholder="Filter chats…"
             aria-label="Filter chats"
