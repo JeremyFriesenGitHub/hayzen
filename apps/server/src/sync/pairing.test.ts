@@ -9,9 +9,11 @@ import { cleanupTempDirs, connectRpc, makeTempDir, startTestServer } from "../te
 import { IPAD_MANIFEST_JSON, IPAD_PWA_HTML } from "./ipad-pwa.js";
 import {
   CURSOR_STALE_MS,
+  LAN_MARKER_FILE,
   PAIRING_GRANT_TTL_MS,
   createPairingService,
   listLanAddresses,
+  listRankedLanAddresses,
   type DeviceCursor,
 } from "./pairing.js";
 
@@ -153,6 +155,25 @@ describe("listLanAddresses", () => {
     });
     expect(addrs).toEqual(["10.0.0.7", "192.168.1.42"]);
     expect(Array.isArray(listLanAddresses())).toBe(true);
+  });
+
+  it("ranks Wi-Fi and Ethernet ahead of Tailscale and virtual adapters (WSL, Hyper-V, Docker)", () => {
+    const iface = (address: string) =>
+      ({ address, family: "IPv4", internal: false, netmask: "255.255.255.0", mac: "00:00:00:00:00:00", cidr: null }) as never;
+    const ranked = listRankedLanAddresses({
+      "vEthernet (WSL (Hyper-V firewall))": [iface("172.24.80.1")],
+      docker0: [iface("172.17.0.1")],
+      Tailscale: [iface("100.88.12.34")],
+      Ethernet: [iface("10.0.0.5")],
+      "Wi-Fi": [iface("192.168.1.42")],
+    });
+    expect(ranked.map((r) => [r.kind, r.label, r.address])).toEqual([
+      ["wifi", "Wi-Fi", "192.168.1.42"],
+      ["ethernet", "Ethernet", "10.0.0.5"],
+      ["vpn", "Tailscale", "100.88.12.34"],
+      ["virtual", "docker0", "172.17.0.1"],
+      ["virtual", "vEthernet (WSL (Hyper-V firewall))", "172.24.80.1"],
+    ]);
   });
 });
 
@@ -335,6 +356,81 @@ describe("HTTP pairing → paired device access", () => {
       desktopClient.close();
 
       expect(existsSync(join(server.dir, "paired-devices.json"))).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("toggles the dedicated companion-only LAN listener live without exposing desktop admin or MCP routes", async () => {
+    const server = await startTestServer();
+    const { rpc } = server;
+    const desktop = { authorization: `Bearer ${rpc.token}` };
+    const json = { "content-type": "application/json" };
+    try {
+      // Loopback-only by default.
+      const before = (await (await fetch(`${rpc.httpUrl}/pair/status`, { headers: desktop })).json()) as {
+        lanEnabled: boolean;
+        lanPort: number | null;
+      };
+      expect(before).toMatchObject({ lanEnabled: false, lanPort: null });
+      expect(existsSync(join(server.dir, LAN_MARKER_FILE))).toBe(false);
+
+      // Keep a desktop WS open across the LAN toggle to verify loopback never drops.
+      const desktopWs = await connectRpc(rpc.wsUrl, rpc.token, "app://hayzen");
+
+      // Turn on LAN pairing via desktop-only endpoint.
+      const enabledRes = await fetch(`${rpc.httpUrl}/pair/lan`, {
+        method: "POST",
+        headers: { ...desktop, ...json },
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(enabledRes.status).toBe(200);
+      const enabled = (await enabledRes.json()) as { lanEnabled: boolean; lanPort: number | null; lanUrls: string[] };
+      expect(enabled.lanEnabled).toBe(true);
+      expect(enabled.lanPort).toBeGreaterThan(0);
+      expect(existsSync(join(server.dir, LAN_MARKER_FILE))).toBe(true);
+
+      const lanBase = `http://127.0.0.1:${enabled.lanPort}`;
+
+      // LAN listener serves /ipad, blocks desktop admin routes & /mcp, and rejects the desktop launch token.
+      expect((await fetch(`${lanBase}/ipad`)).status).toBe(200);
+      expect((await fetch(`${lanBase}/mcp`)).status).toBe(403);
+      expect((await fetch(`${lanBase}/pair/grant`, { method: "POST", headers: desktop })).status).toBe(403);
+      expect((await fetch(`${lanBase}/pair/lan`, { method: "POST", headers: { ...desktop, ...json }, body: '{"enabled":false}' })).status).toBe(403);
+      expect((await fetch(`${lanBase}/devices`, { headers: desktop })).status).toBe(403);
+      expect((await fetch(`${lanBase}/cursors`, { headers: desktop })).status).toBe(401);
+      await expect(connectRpc(`ws://127.0.0.1:${enabled.lanPort}/rpc`, rpc.token)).rejects.toBe(401);
+
+      // Mint grant on loopback, redeem + connect over the LAN listener.
+      const grant = (await (await fetch(`${rpc.httpUrl}/pair/grant`, { method: "POST", headers: desktop })).json()) as {
+        code: string;
+        lanEnabled: boolean;
+        lanPort: number;
+      };
+      expect(grant.lanEnabled).toBe(true);
+      expect(grant.lanPort).toBe(enabled.lanPort);
+
+      const redeemed = (await (
+        await fetch(`${lanBase}/pair/redeem`, {
+          method: "POST",
+          headers: json,
+          body: JSON.stringify({ code: grant.code, deviceName: "iPad", platform: "ipados" }),
+        })
+      ).json()) as { deviceToken: string };
+      const ipadWs = await connectRpc(`ws://127.0.0.1:${enabled.lanPort}/rpc`, redeemed.deviceToken);
+      expect((await ipadWs.call("server.hello")).ok).toBe(true);
+
+      // Turning LAN off disconnects paired devices with 1001 (preserving their token), removes marker, and leaves desktop WS open.
+      const disabledRes = await fetch(`${rpc.httpUrl}/pair/lan`, {
+        method: "POST",
+        headers: { ...desktop, ...json },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(disabledRes.status).toBe(200);
+      expect(await ipadWs.closed).toBe(1001);
+      expect(existsSync(join(server.dir, LAN_MARKER_FILE))).toBe(false);
+      expect((await desktopWs.call("settings.get")).ok).toBe(true);
+      desktopWs.close();
     } finally {
       await server.close();
     }

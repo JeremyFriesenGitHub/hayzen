@@ -393,10 +393,11 @@ if (!gotLock) {
       }
     }
 
-    const lanEnabled = process.env.HAYZEN_ALLOW_LAN === "1" || existsSync(join(dataDir, "lan-pairing.enabled"));
-    const startServer = () =>
-      createServer({
-        ...(lanEnabled ? { host: "0.0.0.0" } : {}),
+    const startServer = () => {
+      const lanEnabled =
+        process.env.HAYZEN_ALLOW_LAN === "1" || existsSync(join(dataDir, "lan-pairing.enabled"));
+      return createServer({
+        lanEnabled,
         dataDir,
         workerScriptPath,
         secrets,
@@ -409,6 +410,7 @@ if (!gotLock) {
         allowedOrigins,
         notifier: { show: showNotice },
       });
+    };
     serverInstance = await startServer();
 
     startUpdateController({

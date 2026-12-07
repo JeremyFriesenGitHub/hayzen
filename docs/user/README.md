@@ -44,17 +44,15 @@ Hayzen pairs your AI workspace with a resizable **Side View** (`Ctrl+J` / `⌘+J
 
 Use your iPad as a fullscreen **Apple Pencil** companion synced live over your local Wi-Fi—no App Store, Mac, or Apple Developer account required.
 
-For security, Hayzen listens on loopback (`127.0.0.1`) only by default. To pair an iPad:
+For security, Hayzen stays loopback-only (`127.0.0.1`) until you turn on iPad pairing. To connect your iPad:
 
-1. **Enable local Wi-Fi pairing** (choose either method, then restart Hayzen):
-   - Launch Hayzen with the environment variable `HAYZEN_ALLOW_LAN=1`, **or**
-   - Create an empty file named `lan-pairing.enabled` inside your `hayzen-data/` folder.
-2. Make sure your laptop and iPad are on the same local Wi-Fi (or Tailscale) network.
-3. On your laptop, open **Settings → iPad & Tablets** (Devices) and click **Generate pairing link** to mint a 5-minute single-use pairing code and QR link.
-4. On your iPad, scan the QR code (or open the `/ipad` link) in **Safari**, then tap **Share → Add to Home Screen** to launch the fullscreen companion.
+1. Make sure your computer and iPad are on the same local Wi-Fi (or Tailscale) network.
+2. On your computer, open **Settings → Devices** and click **Show QR code** (this automatically enables local Wi-Fi access for paired tablets; if your OS firewall prompts, allow Hayzen on private networks).
+3. Point your iPad's **Camera** app at the QR code and tap the **Safari** banner — it pairs automatically with a 5-minute single-use code.
+4. Optional: tap Safari's **Share → Add to Home Screen** for fullscreen Apple Pencil mode.
 5. Annotate lecture slides with **Apple Pencil** and use **Follow-Me** sync to mirror your active page between iPad and laptop in real time.
 
-Paired devices only receive scoped study access (materials, annotations, and flashcards—never AI keys, university cookies, or grade edits). You can revoke any paired device immediately from **Settings → iPad & Tablets**.
+Paired devices only receive scoped study access (materials, annotations, and flashcards — never AI keys, university cookies, MCP, or grade edits). You can toggle local Wi-Fi access off or revoke any paired device anytime in **Settings → Devices**.
 
 ## 4. Choose Any AI Provider (Zero API Key Needed)
 

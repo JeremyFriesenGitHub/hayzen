@@ -1387,13 +1387,26 @@ export const IPAD_PWA_HTML = `<!doctype html>
   window.addEventListener("resize", resizeCanvas);
   window.addEventListener("online", () => { if (token) connectWs(); });
 
-  async function redeem(code) {
+  function detectDeviceInfo() {
+    const ua = navigator.userAgent || "";
+    const plat = navigator.platform || "";
+    const touch = (navigator.maxTouchPoints || 0) > 1;
+    if (ua.indexOf("iPad") >= 0 || (touch && plat.indexOf("Mac") >= 0)) {
+      return { deviceName: "iPad", platform: "ipados" };
+    }
+    if (ua.indexOf("iPhone") >= 0) return { deviceName: "iPhone", platform: "ios" };
+    if (ua.indexOf("Android") >= 0) return { deviceName: "Android Tablet", platform: "android" };
+    return { deviceName: plat || "Tablet", platform: "web" };
+  }
+
+  async function redeem(code, fallbackToExisting) {
     $("pairErr").textContent = "";
     try {
+      const info = detectDeviceInfo();
       const res = await fetch("/pair/redeem", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: code.trim(), deviceName: navigator.platform || "iPad", platform: "ipados" }),
+        body: JSON.stringify({ code: code.trim(), deviceName: info.deviceName, platform: info.platform }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Invalid or expired pairing code.");
@@ -1403,6 +1416,12 @@ export const IPAD_PWA_HTML = `<!doctype html>
       showWork();
       connectWs();
     } catch (e) {
+      if (fallbackToExisting && token) {
+        history.replaceState({}, "", "/ipad");
+        showWork();
+        connectWs();
+        return;
+      }
       $("pairErr").textContent = e.message || String(e);
     }
   }
@@ -1429,12 +1448,12 @@ export const IPAD_PWA_HTML = `<!doctype html>
     renderSync();
   }
 
-  $("btnPair").onclick = () => redeem($("codeInput").value);
+  $("btnPair").onclick = () => redeem($("codeInput").value, false);
   const urlCode = new URLSearchParams(location.search).get("code");
-  if (urlCode && !token) {
+  if (urlCode) {
     showPair();
     $("codeInput").value = urlCode;
-    redeem(urlCode);
+    redeem(urlCode, true);
   } else if (token) {
     showWork();
     connectWs();

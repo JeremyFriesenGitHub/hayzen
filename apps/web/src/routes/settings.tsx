@@ -24,6 +24,7 @@ import {
   Monitor,
   Moon,
   Plug,
+  QrCode as QrCodeIcon,
   RefreshCw,
   RotateCcw,
   Star,
@@ -82,6 +83,7 @@ import { errorMessage } from "~/rpc/client";
 import { downloadText } from "~/lib/download";
 import { THEME_PRESETS, type ThemeSwatch } from "~/lib/themes";
 import { ThemeGallery } from "~/components/ThemeGallery";
+import { QrCode } from "~/components/QrCode";
 import { useThemeGallery } from "~/lib/useThemeGallery";
 import { themePreference, useHayzen, useNow, useStudy, useUi, type ThemePreference } from "~/state/store";
 
@@ -1313,24 +1315,55 @@ interface PairedDeviceView {
   readonly lastSeenAt: string;
 }
 
+interface LanTargetView {
+  readonly address: string;
+  readonly label: string;
+  readonly kind: string;
+  readonly url: string;
+  readonly ipadUrl?: string;
+}
+
+interface LanStatusView {
+  readonly lanEnabled: boolean;
+  readonly lanPort: number | null;
+  readonly lanUrls: ReadonlyArray<string>;
+  readonly lanTargets?: ReadonlyArray<LanTargetView>;
+}
+
 interface PairingGrantView {
   readonly code: string;
   readonly expiresAt: string;
+  readonly lanEnabled?: boolean;
+  readonly lanPort?: number | null;
   readonly lanUrls: ReadonlyArray<string>;
   readonly ipadUrls?: ReadonlyArray<string>;
+  readonly lanTargets?: ReadonlyArray<LanTargetView>;
+}
+
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${String(sec).padStart(2, "0")}`;
 }
 
 function DevicesGroup() {
   const { transport, mode } = useHayzen();
   const [devices, setDevices] = useState<ReadonlyArray<PairedDeviceView>>([]);
+  const [lanStatus, setLanStatus] = useState<LanStatusView | null>(null);
   const [grant, setGrant] = useState<PairingGrantView | null>(null);
+  const [selectedAddress, setSelectedAddress] = useState<string | null>(null);
+  const [justPairedName, setJustPairedName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [lanBusy, setLanBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(() => Date.now());
   const now = useNow();
 
   const aliveRef = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const knownDeviceIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -1343,23 +1376,101 @@ function DevicesGroup() {
     if (mode === "offline" || !transport.httpJson) return;
     transport
       .httpJson<{ devices: PairedDeviceView[] }>("/devices")
-      .then((res) => aliveRef.current && setDevices(res.devices ?? []))
+      .then((res) => {
+        if (!aliveRef.current) return;
+        setDevices(res.devices ?? []);
+      })
       .catch(() => undefined);
   }, [mode, transport]);
 
-  useEffect(loadDevices, [loadDevices]);
+  const loadLanStatus = useCallback(() => {
+    if (mode === "offline" || !transport.httpJson) return;
+    transport
+      .httpJson<LanStatusView>("/pair/status")
+      .then((res) => {
+        if (aliveRef.current) setLanStatus(res);
+      })
+      .catch(() => undefined);
+  }, [mode, transport]);
 
-  const createGrant = async () => {
+  useEffect(() => {
+    loadDevices();
+    loadLanStatus();
+  }, [loadDevices, loadLanStatus]);
+
+  const grantRemainingMs = grant ? Date.parse(grant.expiresAt) - tick : 0;
+  const grantExpired = Boolean(grant && grantRemainingMs <= 0);
+
+  // Countdown tick + auto-detect when the iPad redeems the active QR code.
+  useEffect(() => {
+    const httpJson = transport.httpJson;
+    if (!grant || mode === "offline" || !httpJson) return;
+    setTick(Date.now());
+    const clockTimer = setInterval(() => setTick(Date.now()), 1000);
+    const pollTimer = setInterval(() => {
+      if (Date.now() >= Date.parse(grant.expiresAt)) return;
+      httpJson<{ devices: PairedDeviceView[] }>("/devices")
+        .then((res) => {
+          if (!aliveRef.current) return;
+          const next = res.devices ?? [];
+          setDevices(next);
+          const added = next.find((d) => !knownDeviceIdsRef.current.has(d.deviceId));
+          if (added) {
+            knownDeviceIdsRef.current = new Set(next.map((d) => d.deviceId));
+            setGrant(null);
+            setJustPairedName(added.deviceName);
+          }
+        })
+        .catch(() => undefined);
+    }, 2000);
+    return () => {
+      clearInterval(clockTimer);
+      clearInterval(pollTimer);
+    };
+  }, [grant, mode, transport]);
+
+  const showQrCode = async () => {
     if (!transport.httpJson) return;
     setBusy(true);
     setError(null);
+    setJustPairedName(null);
     try {
+      if (!lanStatus?.lanEnabled) {
+        const nextLan = await transport.httpJson<LanStatusView>("/pair/lan", {
+          method: "POST",
+          body: { enabled: true },
+        });
+        if (aliveRef.current) setLanStatus(nextLan);
+      }
+      knownDeviceIdsRef.current = new Set(devices.map((d) => d.deviceId));
       const res = await transport.httpJson<PairingGrantView>("/pair/grant", { method: "POST" });
+      if (!aliveRef.current) return;
       setGrant(res);
+      setTick(Date.now());
+      setSelectedAddress(res.lanTargets?.[0]?.address ?? null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (aliveRef.current) setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      if (aliveRef.current) setBusy(false);
+    }
+  };
+
+  const toggleLan = async (enabled: boolean) => {
+    if (!transport.httpJson) return;
+    setLanBusy(true);
+    setError(null);
+    try {
+      const next = await transport.httpJson<LanStatusView>("/pair/lan", {
+        method: "POST",
+        body: { enabled },
+      });
+      if (!aliveRef.current) return;
+      setLanStatus(next);
+      if (!enabled) setGrant(null);
+    } catch (e) {
+      if (aliveRef.current) setError(errorMessage(e));
+    } finally {
+      if (aliveRef.current) setLanBusy(false);
     }
   };
 
@@ -1374,10 +1485,13 @@ function DevicesGroup() {
     }
   };
 
-  const origin = transport.httpOrigin?.() ?? null;
+  const targets = grant?.lanTargets ?? [];
+  const activeTarget =
+    targets.find((t) => t.address === selectedAddress) ?? targets[0] ?? null;
   const ipadUrl =
+    activeTarget?.ipadUrl ??
     grant?.ipadUrls?.[0] ??
-    (grant && origin ? `${origin}/ipad?code=${encodeURIComponent(grant.code)}` : null);
+    null;
 
   const copyUrl = async () => {
     if (!ipadUrl) return;
@@ -1405,39 +1519,139 @@ function DevicesGroup() {
       <SettingsGroup>
         <SettingsRow
           title="Pair an iPad or tablet"
-          description="Open Hayzen's fullscreen Apple Pencil companion in iPad Safari (Share → Add to Home Screen) — no Apple Developer account or cloud needed."
+          description="Scan a QR code with the iPad Camera to open the fullscreen Apple Pencil companion in Safari. No App Store or cloud needed."
           control={
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void createGrant()}>
-              {busy ? <Spinner /> : <Tablet />}
-              {grant ? "New pairing code" : "Generate pairing link"}
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void showQrCode()}>
+              {busy ? <Spinner /> : <QrCodeIcon />}
+              {grant ? "New QR code" : "Show QR code"}
             </Button>
           }
         />
 
+        {justPairedName && !grant && (
+          <div className="flex items-center gap-2 bg-success/10 px-4 py-2.5 text-xs text-success-foreground">
+            <CheckCircle2 className="size-4 flex-none text-success" />
+            <span>
+              Paired <strong>{justPairedName}</strong>. Tap Safari&apos;s Share &rarr; Add to Home Screen on your iPad for fullscreen mode.
+            </span>
+          </div>
+        )}
+
         {grant && (
-          <div className="space-y-2 bg-muted/20 px-4 py-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-muted-foreground">One-time code (5 min):</span>
-              <code className="rounded bg-card px-2 py-0.5 font-mono text-sm font-semibold text-foreground ring-1 ring-border">
-                {grant.code}
-              </code>
-              {ipadUrl && (
-                <Button size="xs" variant="outline" className="ml-auto" onClick={() => void copyUrl()}>
-                  {copied ? <Check className="text-success" /> : <Copy />}
-                  {copied ? "Copied link" : "Copy iPad link"}
-                </Button>
-              )}
-            </div>
-            {ipadUrl && (
-              <p className="break-all font-mono text-[0.7rem] text-muted-foreground">{ipadUrl}</p>
-            )}
-            {grant.lanUrls.length === 0 && (
-              <p className="text-[0.72rem] text-warning-foreground">
-                Listening on loopback only right now. Launch Hayzen with <code className="font-mono">HAYZEN_ALLOW_LAN=1</code> (or create <code className="font-mono">lan-pairing.enabled</code> in your data folder) to expose over local Wi-Fi.
-              </p>
+          <div className="bg-muted/20 px-4 py-4">
+            {ipadUrl ? (
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                <div className="relative flex-none self-center sm:self-start">
+                  <div
+                    className={cx(
+                      "overflow-hidden rounded-xl bg-white p-2 shadow-xs ring-1 ring-border transition-opacity",
+                      grantExpired && "opacity-25",
+                    )}
+                  >
+                    <QrCode value={ipadUrl} size={172} label="iPad pairing QR code" />
+                  </div>
+                  {grantExpired && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-xl bg-background/70 p-2 text-center">
+                      <span className="text-xs font-medium text-foreground">Code expired</span>
+                      <Button size="xs" variant="default" disabled={busy} onClick={() => void showQrCode()}>
+                        <RefreshCw /> Refresh QR
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">Scan with your iPad Camera</span>
+                    <span className="font-mono text-[0.72rem] text-muted-foreground">
+                      {grantExpired ? "Expired" : `Expires in ${formatCountdown(grantRemainingMs)}`}
+                    </span>
+                  </div>
+
+                  <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+                    <li>Make sure your iPad is on the same Wi-Fi network.</li>
+                    <li>Point the Camera app at the QR code and tap the Safari banner.</li>
+                    <li>
+                      Optional: tap <strong className="font-medium text-foreground">Share &rarr; Add to Home Screen</strong> for fullscreen Apple Pencil mode.
+                    </li>
+                  </ol>
+
+                  {targets.length > 1 && (
+                    <div className="space-y-1 pt-0.5">
+                      <div className="text-[0.7rem] text-muted-foreground">Network address</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {targets.map((t) => {
+                          const active = t.address === activeTarget?.address;
+                          return (
+                            <button
+                              key={t.address}
+                              type="button"
+                              onClick={() => setSelectedAddress(t.address)}
+                              className={cx(
+                                "rounded-md border px-2 py-1 font-mono text-[0.68rem] transition-colors",
+                                active
+                                  ? "border-primary bg-primary/10 text-foreground"
+                                  : "border-border bg-card text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              {t.label} · {t.address}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button size="xs" variant="outline" onClick={() => void copyUrl()}>
+                      {copied ? <Check className="text-success" /> : <Copy />}
+                      {copied ? "Copied link" : "Copy link"}
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => setGrant(null)}>
+                      Hide
+                    </Button>
+                    <span className="ml-auto text-[0.68rem] text-muted-foreground">
+                      Code:{" "}
+                      <code className="rounded bg-card px-1.5 py-0.5 font-mono text-foreground ring-1 ring-border">
+                        {grant.code}
+                      </code>
+                    </span>
+                  </div>
+
+                  <p className="text-[0.68rem] text-muted-foreground">
+                    If your firewall asks, allow Hayzen on private networks.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2 text-xs">
+                <p className="font-medium text-warning-foreground">
+                  No Wi-Fi or local network address detected.
+                </p>
+                <p className="text-muted-foreground">
+                  Connect this computer to Wi-Fi (same network as your iPad), then click <strong>New QR code</strong>.
+                </p>
+              </div>
             )}
           </div>
         )}
+
+        <SettingsRow
+          title="Allow iPad over local Wi-Fi"
+          description={
+            lanStatus?.lanEnabled
+              ? `Listening on local Wi-Fi (port ${lanStatus.lanPort ?? 47821}) for paired tablets only. Settings, AI keys, and MCP stay loopback-only.`
+              : "Off (loopback only). Turns on automatically when you show a QR code."
+          }
+          control={
+            <Switch
+              checked={lanStatus?.lanEnabled ?? false}
+              disabled={lanBusy}
+              onCheckedChange={(checked) => void toggleLan(checked)}
+              aria-label="Allow iPad over local Wi-Fi"
+            />
+          }
+        />
 
         {devices.map((d) => (
           <SettingsRow

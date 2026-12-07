@@ -15,8 +15,12 @@ export interface CreateServerOptions {
   readonly port?: number | undefined;
   readonly token?: string | undefined;
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
-  /** Bind address; loopback by default. `0.0.0.0` only when iPad pairing over Wi-Fi is enabled. */
+  /** Bind address; loopback by default. */
   readonly host?: string | undefined;
+  /** Start the companion-only LAN listener (`0.0.0.0`) on startup for iPad QR pairing. */
+  readonly lanEnabled?: boolean | undefined;
+  /** Preferred port for the LAN listener (defaults to 47821, falls back to ephemeral if busy). */
+  readonly lanPort?: number | undefined;
   /** Desktop notifications (Electron main). Without one, nothing is scheduled. */
   readonly notifier?: DesktopNotifier | undefined;
 }
@@ -100,6 +104,8 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     token: options.token,
     allowedOrigins: options.allowedOrigins,
     host: options.host,
+    lanEnabled: options.lanEnabled,
+    lanPort: options.lanPort,
     notifications,
   });
 

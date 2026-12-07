@@ -1,4 +1,5 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   createServer as createHttpServer,
@@ -30,8 +31,11 @@ import { getMcpToolDescriptors } from "../tools/registry.js";
 import { resolveBlobPath, serveBlobHttpRange } from "../materials/blob-store.js";
 import { downloadBrightspaceMaterial, importLocalMaterial } from "../materials/service.js";
 import {
+  DEFAULT_LAN_PORT,
+  LAN_MARKER_FILE,
   createPairingService,
-  listLanAddresses,
+  listRankedLanAddresses,
+  type LanAddressKind,
   type PairedDevice,
   type PairingService,
 } from "../sync/pairing.js";
@@ -121,10 +125,14 @@ export interface RpcServerDeps {
   readonly token?: string | undefined;
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
   /**
-   * Interface to bind. Defaults to loopback (`127.0.0.1`). The desktop opts into `0.0.0.0` only when the
-   * student enables iPad pairing; every route still requires the launch token or a paired device token.
+   * Interface to bind for the primary RPC server. Defaults to loopback (`127.0.0.1`).
+   * Desktop keeps the primary server on loopback and opts into a dedicated LAN listener via `lanEnabled`.
    */
   readonly host?: string | undefined;
+  /** Start the companion-only LAN listener (`0.0.0.0`) on startup. */
+  readonly lanEnabled?: boolean | undefined;
+  /** Preferred port for the LAN listener (defaults to 47821, falls back to ephemeral if busy). */
+  readonly lanPort?: number | undefined;
   readonly pairing?: PairingService | undefined;
   /** Present only when the desktop attached a notifier. */
   readonly notifications?: NotificationScheduler | undefined;
@@ -136,6 +144,8 @@ export interface StartedRpcServer {
   readonly httpUrl: string;
   readonly token: string;
   readonly pairing: PairingService;
+  readonly getLanPort: () => number | null;
+  readonly isLanEnabled: () => boolean;
   readonly close: () => Promise<void>;
 }
 
@@ -161,22 +171,51 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
   const pairing = deps.pairing ?? createPairingService({ dataDir: deps.dataDir });
   const listenHost = deps.host ?? "127.0.0.1";
-  /** Open sockets per paired device so revocation disconnects them immediately. */
+  /** Open sockets per paired device so revocation or disabling LAN disconnects them immediately. */
   const deviceSockets = new Map<string, Set<WebSocket>>();
   const socketPrincipals = new WeakMap<WebSocket, Principal>();
 
-  const authenticate = (presented: string): Principal | null => {
+  type ListenerSurface = "loopback" | "lan";
+
+  let boundPort = 0;
+  let lanServer: Server | null = null;
+  let lanBoundPort = 0;
+  let lanTransition: Promise<void> = Promise.resolve();
+
+  const lanActive = (): boolean => !LOOPBACK_HOSTS.has(listenHost) || lanServer !== null;
+  const activeLanPort = (): number =>
+    lanServer ? lanBoundPort : !LOOPBACK_HOSTS.has(listenHost) ? boundPort : 0;
+
+  const authenticateFor = (surface: ListenerSurface, presented: string): Principal | null => {
     if (!presented) return null;
-    if (safeEquals(presented, token)) return { kind: "desktop" };
+    // The desktop launch token is strictly loopback-only; LAN clients must authenticate with a paired device token.
+    if (surface === "loopback" && safeEquals(presented, token)) return { kind: "desktop" };
     const device = pairing.verifyDeviceToken(presented);
     return device ? { kind: "device", device } : null;
   };
 
-  const lanUrls = (): string[] => {
-    if (LOOPBACK_HOSTS.has(listenHost)) return [];
-    const hosts = listenHost === "0.0.0.0" || listenHost === "::" ? listLanAddresses() : [listenHost];
-    return hosts.map((h) => `http://${h.includes(":") ? `[${h}]` : h}:${boundPort}`);
+  interface LanTarget {
+    readonly address: string;
+    readonly label: string;
+    readonly kind: LanAddressKind;
+    readonly url: string;
+  }
+
+  const rankedLanTargets = (): LanTarget[] => {
+    if (!lanActive()) return [];
+    const port = activeLanPort();
+    if (!port) return [];
+    if (lanServer || listenHost === "0.0.0.0" || listenHost === "::") {
+      return listRankedLanAddresses().map((entry) => ({
+        ...entry,
+        url: `http://${entry.address}:${port}`,
+      }));
+    }
+    const hostFmt = listenHost.includes(":") ? `[${listenHost}]` : listenHost;
+    return [{ address: listenHost, label: "LAN", kind: "other", url: `http://${hostFmt}:${port}` }];
   };
+
+  const lanUrls = (): string[] => rankedLanTargets().map((t) => t.url);
 
   const sendJson = (
     req: IncomingMessage,
@@ -199,6 +238,9 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     if (!host) return false;
     if (origin !== `http://${host}` && origin !== `https://${host}`) return false;
     if (host === `127.0.0.1:${boundPort}` || host === `localhost:${boundPort}`) return true;
+    if (lanBoundPort && (host === `127.0.0.1:${lanBoundPort}` || host === `localhost:${lanBoundPort}`)) {
+      return true;
+    }
     return lanUrls().some((u) => u === `http://${host}`);
   };
 
@@ -210,11 +252,116 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     return origin && isTrustedBrowserOrigin(origin, req) ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
   };
 
+  const listenOn = (srv: Server, port: number, host: string): Promise<number> =>
+    new Promise<number>((resolve, reject) => {
+      const onError = (err: Error) => {
+        srv.off("listening", onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        srv.off("error", onError);
+        const addr = srv.address();
+        resolve(typeof addr === "object" && addr ? addr.port : 0);
+      };
+      srv.once("error", onError);
+      srv.once("listening", onListening);
+      srv.listen(port, host);
+    });
+
+  const startLanListener = async (): Promise<void> => {
+    if (lanServer || !LOOPBACK_HOSTS.has(listenHost)) return;
+    const srv = createHttpServer((req, res) => handleHttpRequest(req, res, "lan"));
+    srv.on("upgrade", (req, socket, head) => handleUpgrade(req, socket, head, "lan"));
+    const preferred = deps.lanPort ?? DEFAULT_LAN_PORT;
+    try {
+      lanBoundPort = await listenOn(srv, preferred, "0.0.0.0");
+      lanServer = srv;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (deps.lanPort === undefined && (code === "EADDRINUSE" || code === "EACCES")) {
+        lanBoundPort = await listenOn(srv, 0, "0.0.0.0");
+        lanServer = srv;
+        return;
+      }
+      throw err;
+    }
+  };
+
+  const stopLanListener = async (closeDeviceSockets = true): Promise<void> => {
+    if (closeDeviceSockets) {
+      for (const sockets of deviceSockets.values()) {
+        for (const ws of sockets) ws.close(1001, "Wi-Fi pairing disabled");
+      }
+      deviceSockets.clear();
+    }
+    const srv = lanServer;
+    lanServer = null;
+    lanBoundPort = 0;
+    if (!srv) return;
+    srv.closeAllConnections?.();
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  };
+
+  const setLanEnabled = (enabled: boolean): Promise<void> => {
+    const next = lanTransition.then(async () => {
+      if (enabled) {
+        await startLanListener();
+        if (deps.dataDir) {
+          mkdirSync(deps.dataDir, { recursive: true });
+          writeFileSync(join(deps.dataDir, LAN_MARKER_FILE), "", { encoding: "utf8", mode: 0o600 });
+        }
+      } else {
+        if (!LOOPBACK_HOSTS.has(listenHost)) {
+          throw new HayzenRpcError("Conflict", "Server was started with an explicit non-loopback host.");
+        }
+        await stopLanListener(true);
+        if (deps.dataDir) {
+          rmSync(join(deps.dataDir, LAN_MARKER_FILE), { force: true });
+        }
+      }
+    });
+    lanTransition = next.catch(() => undefined);
+    return next;
+  };
+
+  const lanStatusPayload = () => {
+    const targets = rankedLanTargets();
+    return {
+      lanEnabled: lanActive(),
+      lanPort: activeLanPort() || null,
+      lanUrls: targets.map((t) => t.url),
+      lanTargets: targets,
+    };
+  };
+
   /** Pairing, device management, and Follow-Me cursor routes. Returns false when the path isn't ours. */
-  const handlePairingRoutes = (req: IncomingMessage, res: ServerResponse, url: URL): boolean => {
+  const handlePairingRoutes = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    surface: ListenerSurface,
+  ): boolean => {
     const path = url.pathname;
     const isDeviceItem = path.startsWith("/devices/");
-    if (!["/pair/grant", "/pair/redeem", "/devices", "/cursors"].includes(path) && !isDeviceItem) return false;
+    if (
+      !["/pair/grant", "/pair/redeem", "/pair/status", "/pair/lan", "/devices", "/cursors"].includes(path) &&
+      !isDeviceItem
+    ) {
+      return false;
+    }
+
+    // Desktop-only administration routes are never exposed on the LAN listener.
+    if (
+      surface === "lan" &&
+      (path === "/pair/grant" ||
+        path === "/pair/status" ||
+        path === "/pair/lan" ||
+        path === "/devices" ||
+        isDeviceItem)
+    ) {
+      sendJson(req, res, 403, { error: "Desktop only" });
+      return true;
+    }
 
     // Browsers from unknown origins never reach these routes (CSRF / DNS-rebinding defense in depth).
     const origin = req.headers.origin;
@@ -234,20 +381,45 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     }
 
     const route = `${req.method ?? "GET"} ${isDeviceItem ? "/devices/:id" : path}`;
-    const principal = route === "POST /pair/redeem" ? null : authenticate(presentedTokenOf(req, url));
+    const principal = route === "POST /pair/redeem" ? null : authenticateFor(surface, presentedTokenOf(req, url));
     const requireDesktop = () => {
       if (principal?.kind !== "desktop") throw new HayzenRpcError("Unauthorized", "Unauthorized");
     };
 
     const run = async (): Promise<unknown> => {
       switch (route) {
+        case "GET /pair/status":
+          requireDesktop();
+          return lanStatusPayload();
+        case "POST /pair/lan": {
+          requireDesktop();
+          const body = await readSmallJsonBody(req);
+          if (typeof body.enabled !== "boolean") {
+            throw new HayzenRpcError("Invalid", "enabled must be a boolean.");
+          }
+          await setLanEnabled(body.enabled);
+          return lanStatusPayload();
+        }
         case "POST /pair/grant": {
           requireDesktop();
           const grant = pairing.createPairingGrant();
-          const urls = lanUrls();
+          const targets = rankedLanTargets();
+          const urls = targets.map((t) => t.url);
           const qr = new URLSearchParams({ v: "1", code: grant.code });
           for (const u of urls) qr.append("url", u);
-          return { code: grant.code, expiresAt: grant.expiresAt, lanUrls: urls, ipadUrls: urls.map((u) => `${u}/ipad?code=${encodeURIComponent(grant.code)}`), qrPayload: `hayzen://pair?${qr.toString()}` };
+          return {
+            code: grant.code,
+            expiresAt: grant.expiresAt,
+            lanEnabled: lanActive(),
+            lanPort: activeLanPort() || null,
+            lanUrls: urls,
+            ipadUrls: urls.map((u) => `${u}/ipad?code=${encodeURIComponent(grant.code)}`),
+            lanTargets: targets.map((t) => ({
+              ...t,
+              ipadUrl: `${t.url}/ipad?code=${encodeURIComponent(grant.code)}`,
+            })),
+            qrPayload: `hayzen://pair?${qr.toString()}`,
+          };
         }
         case "POST /pair/redeem": {
           const body = await readSmallJsonBody(req);
@@ -311,9 +483,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     return true;
   };
 
-  let boundPort = 0;
-
-  const httpServer: Server = createHttpServer((req, res) => {
+  const handleHttpRequest = (req: IncomingMessage, res: ServerResponse, surface: ListenerSurface) => {
     let url: URL;
     try {
       url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -322,7 +492,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       res.end(JSON.stringify({ error: "Malformed request URL" }));
       return;
     }
-    if (handlePairingRoutes(req, res, url)) return;
+    if (handlePairingRoutes(req, res, url, surface)) return;
     if ((url.pathname === "/ipad" || url.pathname === "/ipad/") && req.method === "GET") {
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
@@ -351,6 +521,11 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       return;
     }
     if (url.pathname === "/mcp") {
+      if (surface === "lan") {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "MCP is loopback only" }));
+        return;
+      }
       const origin = req.headers.origin;
       if (origin && !isTrustedBrowserOrigin(origin, req)) {
         res.writeHead(403, { "content-type": "application/json" });
@@ -375,7 +550,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         res.end(JSON.stringify({ error: "Forbidden origin" }));
         return;
       }
-      if (!authenticate(presentedTokenOf(req, url))) {
+      if (!authenticateFor(surface, presentedTokenOf(req, url))) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "Unauthorized" }));
         return;
@@ -402,7 +577,9 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     }
     res.writeHead(404);
     res.end();
-  });
+  };
+
+  const httpServer: Server = createHttpServer((req, res) => handleHttpRequest(req, res, "loopback"));
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 28 * 1024 * 1024 });
 
@@ -412,32 +589,38 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     return isTrustedBrowserOrigin(origin, req);
   };
 
-  httpServer.on("upgrade", (req, socket, head) => {
+  const handleUpgrade = (
+    req: IncomingMessage,
+    socket: Parameters<Server["emit"]>[2],
+    head: Buffer,
+    surface: ListenerSurface,
+  ) => {
+    const sock = socket as import("node:stream").Duplex;
     let url: URL;
     try {
       url = new URL(req.url ?? "/", "http://127.0.0.1");
     } catch {
-      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-      socket.destroy();
+      sock.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      sock.destroy();
       return;
     }
     if (url.pathname !== "/rpc") {
-      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-      socket.destroy();
+      sock.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      sock.destroy();
       return;
     }
     if (!isOriginAllowed(req)) {
-      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
-      socket.destroy();
+      sock.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      sock.destroy();
       return;
     }
-    const principal = authenticate(presentedTokenOf(req, url));
+    const principal = authenticateFor(surface, presentedTokenOf(req, url));
     if (!principal) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-      socket.destroy();
+      sock.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      sock.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.handleUpgrade(req, sock, head, (ws) => {
       socketPrincipals.set(ws, principal);
       if (principal.kind === "device") {
         const set = deviceSockets.get(principal.device.deviceId) ?? new Set<WebSocket>();
@@ -452,7 +635,9 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       }
       wss.emit("connection", ws, req);
     });
-  });
+  };
+
+  httpServer.on("upgrade", (req, socket, head) => handleUpgrade(req, socket, head, "loopback"));
 
   const sendFrame = (ws: WebSocket, frame: RpcServerFrame) => {
     if (ws.readyState === ws.OPEN) {
@@ -709,14 +894,10 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    httpServer.once("error", reject);
-    httpServer.listen(deps.port ?? 0, listenHost, () => {
-      const addr = httpServer.address();
-      boundPort = typeof addr === "object" && addr ? addr.port : 0;
-      resolve();
-    });
-  });
+  boundPort = await listenOn(httpServer, deps.port ?? 0, listenHost);
+  if (deps.lanEnabled && LOOPBACK_HOSTS.has(listenHost)) {
+    await startLanListener();
+  }
 
   const httpUrl = `http://127.0.0.1:${boundPort}`;
   const wsUrl = `ws://127.0.0.1:${boundPort}/rpc`;
@@ -727,8 +908,13 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     wsUrl,
     token,
     pairing,
+    getLanPort: () => activeLanPort() || null,
+    isLanEnabled: lanActive,
     async close() {
+      await lanTransition;
+      await stopLanListener(false);
       for (const client of wss.clients) client.close();
+      httpServer.closeAllConnections?.();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     },
