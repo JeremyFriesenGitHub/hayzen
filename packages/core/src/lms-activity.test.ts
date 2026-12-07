@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   brightspaceDropboxUrl,
   createCompletionLookup,
+  isSubmittedLate,
   mergeSyncedAssessment,
   parseBrightspaceInstructors,
   parseBrightspaceMyItems,
@@ -102,5 +103,25 @@ describe("mergeSyncedAssessment", () => {
     expect(mergeSyncedAssessment({ ...base, state: "excused" }, { ...base, submissionTracked: true }).state).toBe("excused");
     expect(mergeSyncedAssessment({ ...base, score: 80, state: "graded" }, base)).toMatchObject({ score: 80, state: "graded" });
     expect(mergeSyncedAssessment({ ...base, state: "excused" }, { ...base, score: 90, state: "graded" }).state).toBe("graded");
+  });
+});
+
+describe("isSubmittedLate", () => {
+  const due = { date: "2026-10-16", instant: "2026-10-17T03:59:00.000Z", tz: "America/Toronto", dateOnly: false } as const;
+  it("compares the LMS hand-in time with the due instant, with a one-minute grace", () => {
+    expect(isSubmittedLate({ due, submittedAt: "2026-10-17T03:30:00.000Z" })).toBe(false);
+    expect(isSubmittedLate({ due, submittedAt: "2026-10-17T03:59:45.000Z" })).toBe(false);
+    expect(isSubmittedLate({ due, submittedAt: "2026-10-17T04:05:00.000Z" })).toBe(true);
+  });
+  it("treats a date-only due as ending at 23:59:59 local time", () => {
+    const dateOnly = { date: "2026-10-16", tz: "America/Toronto", dateOnly: true } as const;
+    // 23:30 EDT on the due day is on time; 00:30 the next day is late.
+    expect(isSubmittedLate({ due: dateOnly, submittedAt: "2026-10-17T03:30:00.000Z" })).toBe(false);
+    expect(isSubmittedLate({ due: dateOnly, submittedAt: "2026-10-17T04:30:00.000Z" })).toBe(true);
+  });
+  it("says nothing without a submission time or a due date", () => {
+    expect(isSubmittedLate({ due })).toBeNull();
+    expect(isSubmittedLate({ submittedAt: "2026-10-17T04:05:00.000Z" })).toBeNull();
+    expect(isSubmittedLate({ due, submittedAt: "not a date" })).toBeNull();
   });
 });

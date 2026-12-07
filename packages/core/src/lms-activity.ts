@@ -1,4 +1,5 @@
 import type { Assessment } from "@hayzen/contracts";
+import { dueSortKeyMs } from "./time.js";
 
 /**
  * Brightspace "Work To Do" (`/d2l/api/le/{v}/content/myItems/`) reports, per student, whether each
@@ -140,6 +141,21 @@ export function brightspaceDropboxUrl(origin: string, orgId: string, folderId: s
 
 export function brightspaceQuizUrl(origin: string, orgId: string, quizId: string): string {
   return `${origin}/d2l/lms/quizzing/user/quiz_summary.d2l?qi=${encodeURIComponent(quizId)}&ou=${encodeURIComponent(orgId)}`;
+}
+
+/** Brightspace stamps a hand-in a few seconds after the click, so a minute past due still counts as on time. */
+export const LATE_SUBMISSION_GRACE_MS = 60_000;
+
+/**
+ * True when the LMS recorded the hand-in after the due time (a date-only due ends at 23:59:59 in its
+ * timezone); false when on time; null when there is no submission time or no due date to compare.
+ */
+export function isSubmittedLate(a: Pick<Assessment, "submittedAt" | "due">): boolean | null {
+  if (!a.submittedAt || !a.due) return null;
+  const at = Date.parse(a.submittedAt);
+  const due = dueSortKeyMs(a.due);
+  if (!Number.isFinite(at) || due === Number.MAX_SAFE_INTEGER) return null;
+  return at > due + LATE_SUBMISSION_GRACE_MS;
 }
 
 /**

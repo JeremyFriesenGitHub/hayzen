@@ -294,6 +294,9 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       weight: 10,
       score: 95,
       displayedGrade: "19 / 20",
+      submissionTracked: true,
+      // Handed in 40 minutes after the 17:00 deadline, so the demo shows a late hand-in.
+      submittedAt: dueAt(-7, 17, 40).instant,
       state: "graded",
       sourceIds: [],
     },
