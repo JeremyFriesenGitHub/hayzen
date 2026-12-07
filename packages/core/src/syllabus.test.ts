@@ -45,6 +45,25 @@ describe("syllabus drop-lowest & best-N-of-M parser", () => {
     expect(byKind.get("Lab")).toMatchObject({ dropLowest: 1, expectedItems: 6, weight: 24 });
     expect(byKind.get("Assignment")).toMatchObject({ dropLowest: 2 });
   });
+
+  it("ignores negated drop-lowest policies instead of falsely creating a drop rule", () => {
+    const syllabus = [
+      "Evaluation Policy:",
+      "- 5 Labs (20%): We do not drop the lowest lab grade.",
+      "- Weekly Quizzes (15%): Your worst quiz will not be dropped.",
+      "- 4 Assignments (25%): No assignments are dropped in this course.",
+      "- Midterm Tests (20%): No drop-lowest policy applies to tests.",
+      "- Projects (20%): Students cannot drop your lowest project.",
+    ].join("\n");
+
+    expect(parseSyllabusDropRules(syllabus)).toEqual([]);
+
+    const positiveAfterNegation = parseSyllabusDropRules(
+      "If you miss a lab and do not file a deferral, your worst lab is dropped.",
+    );
+    expect(positiveAfterNegation).toHaveLength(1);
+    expect(positiveAfterNegation[0]).toMatchObject({ kind: "Lab", dropLowest: 1 });
+  });
 });
 
 describe("deterministic grade engine drop-lowest with missed & unattempted work", () => {

@@ -191,6 +191,17 @@ export function parseSyllabusDropRules(text: string): ParsedDropRule[] {
     return best ? { kind: best.kind, categoryName: best.categoryName } : inferCategoryKind(clause);
   };
 
+  const NEGATION_BEFORE_RE =
+    /\b(?:no|not|never|without|cannot|can't|won't|don't|doesn't|isn't|aren't)\s+(?:a\s+|an\s+|any\s+|be\s+)?$/i;
+  const NEGATION_INSIDE_RE = /\b(?:not|never|no|cannot|can't|won't|isn't|aren't)\b/i;
+
+  const isNegatedDropMatch = (clause: string, matchIndex: number, matchedText: string): boolean => {
+    if (NEGATION_INSIDE_RE.test(matchedText)) return true;
+    const prefix = clause.slice(Math.max(0, matchIndex - 32), matchIndex);
+    const segment = prefix.split(/[,;:()—–]/).pop() ?? prefix;
+    return NEGATION_BEFORE_RE.test(segment);
+  };
+
   for (const clause of clauses) {
     // 1. "best N of M" / "top N out of M"
     const bestOf = clause.match(bestOfRe);
@@ -244,7 +255,7 @@ export function parseSyllabusDropRules(text: string): ParsedDropRule[] {
     const mLowestDropped = clause.match(lowestDroppedRe);
     const mSimple = clause.match(dropLowestSimpleRe);
     const match = mDropVerb ?? mLowestDropped ?? mSimple;
-    if (match) {
+    if (match && !isNegatedDropMatch(clause, match.index ?? 0, match[0])) {
       const kindInfo = inferClosestCategoryKind(clause, match.index ?? 0);
       if (kindInfo) {
         const kindSpec = KIND_SPECS.find((s) => s.kind === kindInfo.kind)!;
