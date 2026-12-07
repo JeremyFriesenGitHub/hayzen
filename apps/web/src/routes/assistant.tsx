@@ -32,6 +32,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { ChatMarkdown, type ChatMarkdownRenderers } from "~/components/chat/ChatMarkdown";
 import { SendButton, StopButton } from "~/components/chat/ComposerActions";
 import { ComposerContextChips, ComposerDropHint, MessageContextChips, useComposerDrop } from "~/components/chat/ComposerContextChips";
+import { ComposerSlashMenu } from "~/components/chat/ComposerSlashMenu";
 import { DictateButton } from "~/components/chat/DictateButton";
 import { Elapsed } from "~/components/chat/Elapsed";
 import { citationOrder } from "~/components/chat/markdown";
@@ -40,6 +41,7 @@ import { MessageCopyButton } from "~/components/chat/MessageCopyButton";
 import { ModelPicker } from "~/components/chat/ModelPicker";
 import { canRecall, PROMPT_HISTORY_IDLE, promptHistory, stepPromptHistory, type PromptHistoryState } from "~/components/chat/promptHistory";
 import { PROVIDER_SHORT, useProviders } from "~/components/chat/providers";
+import { expandSlashCommand, filterSlashCommands, parseSlashQuery, type SlashCommand } from "~/components/chat/slashCommands";
 import { ScrollToEndButton, useTimelineFollow } from "~/components/chat/TimelineFollow";
 import { ChangeCard } from "~/components/ChangeCard";
 import { countdownLabel, cx, formatDay, clockLabel } from "~/lib/format";
@@ -529,7 +531,7 @@ const THREAD_SKELETON_DELAY_MS = 120;
 
 export default function AssistantPage() {
   const { transport, mode, reloadThreads } = useHayzen();
-  const { newChatNonce } = useUi();
+  const { newChatNonce, requestNewChat } = useUi();
   const { composerContext, clearContextItems, composerFocusNonce } = useStudy();
   const drop = useComposerDrop();
   const search = useSearch({ from: "/" });
@@ -547,6 +549,8 @@ export default function AssistantPage() {
   /** Set while the composer holds an edit of the latest question. */
   const [editing, setEditing] = useState<ChatMessage | null>(null);
   const [history, setHistory] = useState<PromptHistoryState>(PROMPT_HISTORY_IDLE);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   const cancelRef = useRef<(() => void) | null>(null);
   const stopTimer = useRef<number | undefined>(undefined);
   const turnThread = useRef<ThreadId | null>(null);
@@ -881,6 +885,37 @@ export default function AssistantPage() {
   };
 
   const recallable = useMemo(() => promptHistory(messages.filter((m) => m.role === "user").map((m) => m.content)), [messages]);
+  const slashQuery = !editing && !running ? parseSlashQuery(draft) : null;
+  const slashItems = useMemo(() => (slashQuery !== null && !slashDismissed ? filterSlashCommands(slashQuery) : []), [slashQuery, slashDismissed]);
+  const slashOpen = slashItems.length > 0;
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashQuery]);
+
+  const applySlashCommand = useCallback(
+    (cmd: SlashCommand, mode: "enter" | "tab") => {
+      setSlashDismissed(false);
+      if (cmd.mode === "action") {
+        setDraft("");
+        requestNewChat();
+        void navigate({ search: {} });
+        return;
+      }
+      if (mode === "enter" && cmd.mode === "send" && providerReady !== false) {
+        send(cmd.prompt);
+        return;
+      }
+      setDraft(cmd.prompt);
+      setHistory(PROMPT_HISTORY_IDLE);
+      window.requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      });
+    },
+    [navigate, providerReady, requestNewChat, send],
+  );
 
   const empty = !loadingThread && loadError === null && messages.length === 0 && !turn;
 
@@ -996,10 +1031,32 @@ export default function AssistantPage() {
 
       <div className="flex-none px-(--workspace-gutter-start) pb-3 sm:pb-4">
         <ComposerSurface.Shell {...drop.handlers}>
+          {slashOpen && (
+            <ComposerSlashMenu
+              items={slashItems}
+              activeIndex={slashIndex}
+              onHover={setSlashIndex}
+              onSelect={applySlashCommand}
+            />
+          )}
           {drop.over && <ComposerDropHint full={drop.full} />}
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (!editing) {
+                const expanded = expandSlashCommand(draft);
+                if (expanded?.kind === "action") {
+                  setDraft("");
+                  setSlashDismissed(false);
+                  requestNewChat();
+                  void navigate({ search: {} });
+                  return;
+                }
+                if (expanded?.kind === "prompt") {
+                  send(expanded.prompt);
+                  return;
+                }
+              }
               send(draft, editing ? { replace: editing, ...(composerContext.length > 0 ? {} : { contextItems: editing.contextItems }) } : {});
             }}
           >
@@ -1023,12 +1080,45 @@ export default function AssistantPage() {
                       value={draft}
                       maxLength={16000}
                       autoFocus
+                      aria-expanded={slashOpen || undefined}
+                      aria-controls={slashOpen ? "composer-slash-menu" : undefined}
+                      aria-activedescendant={slashOpen && slashItems[slashIndex] ? `composer-slash-${slashItems[slashIndex].command}` : undefined}
                       onChange={(e) => {
                         setDraft(e.target.value);
+                        setSlashDismissed(false);
                         if (history.index !== null && recallable[history.index] !== e.target.value) setHistory(PROMPT_HISTORY_IDLE);
                       }}
                       onKeyDown={(e) => {
                         if (e.nativeEvent.isComposing) return;
+                        if (slashOpen) {
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            setSlashIndex((i) => (i + 1) % slashItems.length);
+                            return;
+                          }
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
+                            return;
+                          }
+                          if (e.key === "Tab") {
+                            e.preventDefault();
+                            const item = slashItems[slashIndex];
+                            if (item) applySlashCommand(item, "tab");
+                            return;
+                          }
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            const item = slashItems[slashIndex];
+                            if (item) applySlashCommand(item, "enter");
+                            return;
+                          }
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setSlashDismissed(true);
+                            return;
+                          }
+                        }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           e.currentTarget.form?.requestSubmit();
