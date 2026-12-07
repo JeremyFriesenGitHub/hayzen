@@ -1,18 +1,25 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { extname, isAbsolute, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, Notification, protocol, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, Notification, protocol, shell, type IpcMainInvokeEvent } from "electron";
 import {
   NOTIFICATION_ROUTE_PATTERN,
   PROTOCOL_VERSION,
+  UniversityIdSchema,
   type DesktopNotice,
   type HayzenDesktopBootstrap,
-  type UniversityId,
 } from "@hayzen/contracts";
 import { createServer, type HayzenServerInstance } from "@hayzen/server";
 import { createElectronBrightspaceBridge } from "./browser-session.js";
 import { createElectronSafeStorage } from "./safe-storage.js";
+import {
+  isTrustedRendererOrigin,
+  parseWindowBounds,
+  resolveAppProtocolPath,
+  validateExternalHttpUrl,
+  type WindowBounds,
+} from "./security.js";
 import { startUpdateController } from "./updates/controller.js";
 
 const currentDir = __dirname;
@@ -40,14 +47,6 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-
-interface WindowBounds {
-  width: number;
-  height: number;
-  x?: number;
-  y?: number;
-  maximized?: boolean;
-}
 
 const MIME_BY_EXT: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -163,15 +162,7 @@ function getBoundsPath(): string {
 
 function loadBounds(): WindowBounds {
   try {
-    const raw = readFileSync(getBoundsPath(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<WindowBounds>;
-    return {
-      width: Math.max(820, parsed.width ?? 1240),
-      height: Math.max(600, parsed.height ?? 820),
-      ...(typeof parsed.x === "number" ? { x: parsed.x } : {}),
-      ...(typeof parsed.y === "number" ? { y: parsed.y } : {}),
-      ...(typeof parsed.maximized === "boolean" ? { maximized: parsed.maximized } : {}),
-    };
+    return parseWindowBounds(readFileSync(getBoundsPath(), "utf8"));
   } catch {
     return { width: 1240, height: 820 };
   }
@@ -197,34 +188,11 @@ function resolveIconPath(): string | undefined {
 function registerAppProtocol(): void {
   const webDist = resolve(resolveWebDistDir());
   protocol.handle("app", (request) => {
-    let url: URL;
-    try {
-      url = new URL(request.url);
-    } catch {
-      return new Response("Bad Request", { status: 400 });
+    const resolved = resolveAppProtocolPath(webDist, request.url);
+    if (!resolved.ok) {
+      return new Response(resolved.message, { status: resolved.status });
     }
-    if (url.hostname !== "hayzen") {
-      return new Response("Not Found", { status: 404 });
-    }
-    let reqPath: string;
-    try {
-      reqPath = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
-    } catch {
-      return new Response("Bad Request", { status: 400 });
-    }
-    const safePath = resolve(webDist, normalize(reqPath).replace(/^[/\\]+/, ""));
-    const rel = relative(webDist, safePath);
-    const isInside = !rel.startsWith("..") && !isAbsolute(rel);
-    let isRegularFile = false;
-    if (isInside) {
-      try {
-        isRegularFile = statSync(safePath).isFile();
-      } catch {
-        isRegularFile = false;
-      }
-    }
-    const resolvedPath = isRegularFile ? safePath : join(webDist, "index.html"); // SPA fallback for client routes
-
+    const resolvedPath = resolved.filePath;
     const ext = extname(resolvedPath).toLowerCase();
     const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
     return net.fetch(pathToFileURL(resolvedPath).href).then((res) => {
@@ -296,18 +264,8 @@ async function createMainWindow(): Promise<BrowserWindow> {
     mainWindow = null;
   });
 
-  const isTrustedRendererUrl = (candidate: string): boolean => {
-    try {
-      const parsed = new URL(candidate);
-      if (parsed.origin === "app://hayzen") return true;
-      if (isDev && devUrl) {
-        return parsed.origin === new URL(devUrl).origin;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  };
+  const isTrustedRendererUrl = (candidate: string): boolean =>
+    isTrustedRendererOrigin(candidate, isDev ? devUrl : undefined);
 
   // Allow microphone dictation strictly for our own renderer origin; deny everything else.
   // Notifications come from the main process (showNotice), so the renderer never needs that permission.
@@ -470,36 +428,68 @@ if (!gotLock) {
       },
     });
 
-    ipcMain.handle("hayzen:bootstrap", (): HayzenDesktopBootstrap => ({
-      wsUrl: serverInstance!.wsUrl,
-      token: serverInstance!.token,
-      protocolVersion: PROTOCOL_VERSION,
-      platform: process.platform,
-    }));
+    const assertTrustedSender = (evt: IpcMainInvokeEvent): void => {
+      const senderUrl = evt.senderFrame?.url ?? evt.sender.getURL();
+      if (!isTrustedRendererOrigin(senderUrl, isDev ? devUrl : undefined)) {
+        throw new Error("Unauthorized IPC sender.");
+      }
+    };
 
-    ipcMain.handle("hayzen:openBrightspace", async (_evt, universityId?: UniversityId) => {
-      const settings = await serverInstance!.store.getSettings();
-      await bridge.openSignInWindow(universityId ?? settings.universityId);
+    ipcMain.handle("hayzen:bootstrap", (evt): HayzenDesktopBootstrap => {
+      assertTrustedSender(evt);
+      if (!serverInstance) {
+        throw new Error("Local server is temporarily unavailable.");
+      }
+      return {
+        wsUrl: serverInstance.wsUrl,
+        token: serverInstance.token,
+        protocolVersion: PROTOCOL_VERSION,
+        platform: process.platform,
+      };
     });
 
-    ipcMain.handle("hayzen:openExternal", async (_evt, rawUrl: string) => {
-      if (typeof rawUrl === "string" && /^https?:\/\//i.test(rawUrl)) {
-        await shell.openExternal(rawUrl);
+    ipcMain.handle("hayzen:openBrightspace", async (evt, rawUniversityId?: unknown) => {
+      assertTrustedSender(evt);
+      if (!serverInstance) {
+        throw new Error("Local server is temporarily unavailable.");
+      }
+      let universityId: string;
+      if (rawUniversityId !== undefined && rawUniversityId !== null) {
+        const parsed = UniversityIdSchema.safeParse(rawUniversityId);
+        if (!parsed.success) {
+          throw new Error("Invalid university identifier.");
+        }
+        universityId = parsed.data;
+      } else {
+        const settings = await serverInstance.store.getSettings();
+        universityId = settings.universityId;
+      }
+      await bridge.openSignInWindow(universityId);
+    });
+
+    ipcMain.handle("hayzen:openExternal", async (evt, rawUrl: unknown) => {
+      assertTrustedSender(evt);
+      const safeUrl = validateExternalHttpUrl(rawUrl);
+      if (safeUrl) {
+        await shell.openExternal(safeUrl);
       }
     });
 
-    ipcMain.handle("hayzen:showDataFolder", async () => {
+    ipcMain.handle("hayzen:showDataFolder", async (evt) => {
+      assertTrustedSender(evt);
       await shell.openPath(dataDir);
     });
 
     ipcMain.handle("hayzen:setTitleBarTheme", (evt, dark: unknown) => {
+      assertTrustedSender(evt);
       const win = BrowserWindow.fromWebContents(evt.sender);
       if (!win || win.isDestroyed() || typeof dark !== "boolean") return;
       win.setBackgroundColor(dark ? "#0c0c0e" : "#ffffff");
       if (process.platform !== "darwin") win.setTitleBarOverlay(titleBarOverlay(dark));
     });
 
-    ipcMain.handle("hayzen:getMemoryUsage", () => {
+    ipcMain.handle("hayzen:getMemoryUsage", (evt) => {
+      assertTrustedSender(evt);
       const mem = process.memoryUsage();
       return {
         rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
