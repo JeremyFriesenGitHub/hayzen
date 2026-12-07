@@ -486,7 +486,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       }
 
       const methodName = frame.method as RpcMethodName;
-      const def = RPC_METHODS[methodName];
+      // Own keys only: "toString" or "__proto__" would otherwise resolve to Object.prototype members.
+      const def = Object.hasOwn(RPC_METHODS, methodName) ? RPC_METHODS[methodName] : undefined;
       if (!def) {
         sendFrame(ws, {
           type: "response",
