@@ -474,6 +474,7 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
   const [actionError, setActionError] = useState<string | null>(null);
   const [attachedPage, setAttachedPage] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [lassoOn, setLassoOn] = useState(false);
   const docScroller = useRef<HTMLDivElement | null>(null);
   const pageCard = useRef<HTMLDivElement | null>(null);
   const [pageWidthRef, pageWidth] = useElementWidth<HTMLDivElement>();
@@ -482,6 +483,7 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
 
   useEffect(() => {
     setSelection(null);
+    setLassoOn(false);
     docScroller.current?.scrollTo({ top: 0 });
   }, [page]);
   useEffect(() => {
@@ -746,7 +748,6 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
           );
 
   // ── Lasso: draw around part of the page and ask Hayzen about it ──
-  const [lassoOn, setLassoOn] = useState(false);
   const canLasso = Boolean(notebook) || (showDocument && isPdf);
   const askAbout = async (points: ReadonlyArray<LassoPoint>) => {
     setLassoOn(false);
