@@ -1,10 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream";
-import { crc32, inflateRawSync, inflateSync } from "node:zlib";
+import { promisify } from "node:util";
+import { crc32, inflate, inflateRaw, inflateRawSync, inflateSync } from "node:zlib";
 import { extractTextFromPdfStream, segmentTextDocument, type ExtractedPageDraft } from "@hayzen/core";
+
+const inflateAsync = promisify(inflate);
+const inflateRawAsync = promisify(inflateRaw);
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const PDF_MAX_STREAM_BYTES = 4 * 1024 * 1024;
@@ -55,6 +60,72 @@ export function writeBlob(dataDir: string, bytes: Buffer): { sha256: string; byt
     }
   }
   return { sha256, byteSize: bytes.byteLength, path: filePath };
+}
+
+/** Async counterpart to `writeBlob` so background downloads never stall Electron's main thread on disk I/O. */
+export async function writeBlobAsync(
+  dataDir: string,
+  bytes: Buffer,
+): Promise<{ sha256: string; byteSize: number; path: string }> {
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const dir = join(dataDir, "blobs", sha256.slice(0, 2));
+  await mkdir(dir, { recursive: true });
+  const filePath = join(dir, sha256);
+  const exists = await access(filePath).then(
+    () => true,
+    () => false,
+  );
+  if (!exists) {
+    const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      await writeFile(tmp, bytes, { mode: 0o600 });
+      await rename(tmp, filePath);
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      // Blobs are content-addressed and immutable: if a concurrent writer just landed the
+      // same sha256 file (which causes EPERM/EACCES on Windows rename), treat it as success.
+      const nowExists = await access(filePath).then(
+        () => true,
+        () => false,
+      );
+      if (!nowExists) throw err;
+    }
+  }
+  return { sha256, byteSize: bytes.byteLength, path: filePath };
+}
+
+function groupPdfStreamTexts(
+  detectedPages: number,
+  streamTexts: ReadonlyArray<string>,
+): { pageCount: number; pages: ExtractedPageDraft[] } {
+  const pageCount = Math.max(1, detectedPages, streamTexts.length);
+  if (streamTexts.length === 0) {
+    return {
+      pageCount,
+      pages: [
+        {
+          pageNumber: 1,
+          heading: "Page 1",
+          textContent: "(PDF cached — scanned or font-encoded pages can be viewed and annotated visually.)",
+        },
+      ],
+    };
+  }
+
+  // Group streams evenly across detected page count when a PDF splits a page across multiple content streams
+  const targetPages = detectedPages > 0 && detectedPages < streamTexts.length ? detectedPages : streamTexts.length;
+  const pages: ExtractedPageDraft[] = [];
+  const perPage = Math.ceil(streamTexts.length / targetPages);
+  for (let p = 0; p < targetPages; p++) {
+    const joined = streamTexts.slice(p * perPage, (p + 1) * perPage).join("\n").trim();
+    const firstLine = joined.split(/\r?\n/)[0]?.trim().slice(0, 90);
+    pages.push({
+      pageNumber: p + 1,
+      heading: firstLine || `Page ${p + 1}`,
+      textContent: joined,
+    });
+  }
+  return { pageCount: Math.max(pageCount, pages.length), pages };
 }
 
 /**
@@ -119,34 +190,82 @@ function extractPdfPages(bytes: Buffer): { pageCount: number; pages: ExtractedPa
     }
   }
 
-  const pageCount = Math.max(1, detectedPages, streamTexts.length);
-  if (streamTexts.length === 0) {
-    return {
-      pageCount,
-      pages: [
-        {
-          pageNumber: 1,
-          heading: "Page 1",
-          textContent: "(PDF cached — scanned or font-encoded pages can be viewed and annotated visually.)",
-        },
-      ],
-    };
+  return groupPdfStreamTexts(detectedPages, streamTexts);
+}
+
+/**
+ * Async PDF text extractor: offloads FlateDecode inflation to libuv's worker pool and yields
+ * between slices so large PDFs do not freeze Electron's main thread during background prefetch.
+ */
+async function extractPdfPagesAsync(
+  bytes: Buffer,
+  signal?: AbortSignal,
+): Promise<{ pageCount: number; pages: ExtractedPageDraft[] }> {
+  const latin1 = bytes.toString("latin1");
+  const pageMarkers = latin1.match(/\/Type\s*\/Page\b(?!s)/g);
+  const detectedPages = pageMarkers?.length ?? 0;
+
+  const streamTexts: string[] = [];
+  let cursor = 0;
+  const maxStreams = 240;
+  let scannedStreams = 0;
+  let inflateBudget = PDF_MAX_TOTAL_INFLATE_BYTES;
+  let sliceStart = Date.now();
+
+  while (streamTexts.length < maxStreams && scannedStreams < PDF_MAX_SCANNED_STREAMS) {
+    if (signal?.aborted) break;
+    const startIdx = latin1.indexOf("stream", cursor);
+    if (startIdx === -1) break;
+    scannedStreams += 1;
+    let bodyStart = startIdx + 6;
+    if (latin1[bodyStart] === "\r" && latin1[bodyStart + 1] === "\n") bodyStart += 2;
+    else if (latin1[bodyStart] === "\n" || latin1[bodyStart] === "\r") bodyStart += 1;
+
+    const endIdx = latin1.indexOf("endstream", bodyStart);
+    if (endIdx === -1) break;
+    cursor = endIdx + 9;
+
+    const headerLookback = latin1.slice(Math.max(0, startIdx - 400), startIdx);
+    const isFlate = /\/FlateDecode\b/.test(headerLookback);
+    const isImage = /\/Subtype\s*\/Image\b/.test(headerLookback);
+    if (isImage) continue;
+
+    const rawSlice = bytes.subarray(bodyStart, endIdx);
+    let decodedText = "";
+    if (isFlate) {
+      if (inflateBudget <= 0) break;
+      const cap = Math.min(PDF_MAX_STREAM_BYTES, inflateBudget);
+      let inflated: Buffer;
+      try {
+        inflated = await inflateAsync(rawSlice, { maxOutputLength: cap });
+      } catch {
+        try {
+          inflated = await inflateRawAsync(rawSlice, { maxOutputLength: cap });
+        } catch {
+          continue;
+        }
+      }
+      if (signal?.aborted) break;
+      inflateBudget -= inflated.byteLength;
+      decodedText = inflated.toString("latin1");
+      sliceStart = Date.now();
+    } else {
+      if (rawSlice.byteLength > PDF_MAX_STREAM_BYTES) continue;
+      decodedText = rawSlice.toString("latin1");
+    }
+
+    if (decodedText.includes("Tj") || decodedText.includes("TJ")) {
+      const extracted = extractTextFromPdfStream(decodedText);
+      if (extracted.length >= 2) streamTexts.push(extracted);
+    }
+
+    if (Date.now() - sliceStart >= 8) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sliceStart = Date.now();
+    }
   }
 
-  // Group streams evenly across detected page count when a PDF splits a page across multiple content streams
-  const targetPages = detectedPages > 0 && detectedPages < streamTexts.length ? detectedPages : streamTexts.length;
-  const pages: ExtractedPageDraft[] = [];
-  const perPage = Math.ceil(streamTexts.length / targetPages);
-  for (let p = 0; p < targetPages; p++) {
-    const joined = streamTexts.slice(p * perPage, (p + 1) * perPage).join("\n").trim();
-    const firstLine = joined.split(/\r?\n/)[0]?.trim().slice(0, 90);
-    pages.push({
-      pageNumber: p + 1,
-      heading: firstLine || `Page ${p + 1}`,
-      textContent: joined,
-    });
-  }
-  return { pageCount: Math.max(pageCount, pages.length), pages };
+  return groupPdfStreamTexts(detectedPages, streamTexts);
 }
 
 // ── Zero-dependency ZIP reader (OOXML .pptx / .docx) ─────────────────────────
@@ -475,6 +594,20 @@ export function extractDocumentPages(
     pageCount: 1,
     pages: [{ pageNumber: 1, heading: fileName, textContent: "" }],
   };
+}
+
+export async function extractDocumentPagesAsync(
+  bytes: Buffer,
+  mimeType: string,
+  fileName: string,
+  signal?: AbortSignal,
+): Promise<{ pageCount: number; pages: ExtractedPageDraft[] }> {
+  const lowerMime = mimeType.toLowerCase();
+  const lowerName = fileName.toLowerCase();
+  if (lowerMime.includes("pdf") || lowerName.endsWith(".pdf")) {
+    return extractPdfPagesAsync(bytes, signal);
+  }
+  return extractDocumentPages(bytes, mimeType, fileName);
 }
 
 /**

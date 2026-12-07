@@ -7,7 +7,7 @@ import type { AnnotationOp, CourseId, FolderId, MaterialId } from "@hayzen/contr
 import { CURRENT_SCHEMA_VERSION } from "../db/schema.js";
 import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import { cleanupTempDirs, makeTempDir, startTestServer } from "../test-support.js";
-import { decodeXmlEntities, extractDocumentPages, resolveBlobPath } from "./blob-store.js";
+import { decodeXmlEntities, extractDocumentPages, resolveBlobPath, writeBlobAsync } from "./blob-store.js";
 import { createNotebook, deleteFolder, deleteNotebook, saveFolder, updateNotebook } from "./notebooks.js";
 import type { CourseMaterial, SemesterOrigin } from "@hayzen/contracts";
 import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
@@ -988,5 +988,43 @@ describe("prefetchBrightspacePdfs", () => {
     } finally {
       await store.close();
     }
+  });
+
+  it("yields to the event loop while decompressing PDF streams and writing blobs", async () => {
+    const dir = makeTempDir("hayzen-async-pdf-");
+    const pdfBytes = buildSyntheticPdf(Array.from({ length: 40 }, (_, i) => `Lecture page ${i + 1} content text`));
+    const store = fakeStore([remote("mat_big")]);
+    let done = false;
+    let eventLoopTurnsDuringWork = 0;
+
+    const pump = () => {
+      if (done) return;
+      eventLoopTurnsDuringWork += 1;
+      setImmediate(pump);
+    };
+
+    const bridge = {
+      fetchBinary: vi.fn(async () => {
+        // Start counting event-loop turns from the moment download bytes arrive until upsert finishes.
+        setImmediate(pump);
+        return { status: 200, bytes: pdfBytes, contentType: "application/pdf", redirectedToSso: false };
+      }),
+    } as unknown as BrightspaceBridge;
+
+    const mat = await downloadBrightspaceMaterial(dir, store, bridge, "carleton", "mat_big" as MaterialId);
+    done = true;
+
+    expect(mat.downloadState).toBe("indexed");
+    expect(mat.pageCount).toBe(40);
+    expect(eventLoopTurnsDuringWork).toBeGreaterThanOrEqual(2);
+  });
+
+  it("handles concurrent writeBlobAsync calls for identical content-addressed blobs cleanly", async () => {
+    const dir = makeTempDir("hayzen-concurrent-blob-");
+    const payload = Buffer.from("identical-pdf-content-for-two-topics", "utf8");
+    const results = await Promise.all(Array.from({ length: 10 }, () => writeBlobAsync(dir, payload)));
+    const first = results[0]!;
+    expect(results.every((r) => r.sha256 === first.sha256 && r.byteSize === payload.byteLength)).toBe(true);
+    expect(readFileSync(first.path).equals(payload)).toBe(true);
   });
 });

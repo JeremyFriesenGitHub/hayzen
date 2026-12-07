@@ -9,7 +9,7 @@ import {
 } from "@hayzen/contracts";
 import { mapWithConcurrency } from "@hayzen/core";
 import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
-import { extractDocumentPages, writeBlob } from "./blob-store.js";
+import { extractDocumentPages, extractDocumentPagesAsync, writeBlob, writeBlobAsync } from "./blob-store.js";
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024; // 20 MiB per dropped or downloaded file
 const MAX_BASE64_CHARS = Math.ceil((MAX_IMPORT_BYTES * 4) / 3) + 1024;
@@ -286,7 +286,7 @@ async function runDownloadBrightspaceMaterial(
   }
 
   const mimeType = guessMimeType(latest.fileName, res.contentType);
-  const { pageCount, pages } = extractDocumentPages(res.bytes, mimeType, latest.fileName);
+  const { pageCount, pages } = await extractDocumentPagesAsync(res.bytes, mimeType, latest.fileName, signal);
   if (signal.aborted) {
     throw new HayzenRpcError("Unavailable", "Download cancelled.");
   }
@@ -298,7 +298,7 @@ async function runDownloadBrightspaceMaterial(
     throw new HayzenRpcError("NotFound", `Material ${id} not found.`);
   }
 
-  const { sha256, byteSize } = writeBlob(dataDir, res.bytes);
+  const { sha256, byteSize } = await writeBlobAsync(dataDir, res.bytes);
   const indexed: CourseMaterial = {
     ...current,
     mimeType,
@@ -442,7 +442,7 @@ export async function prefetchBrightspacePdfs(
         }
       }
       if (stop || signal?.aborted) return;
-      // PDF text extraction is synchronous; yield so RPCs and the UI stay responsive between files.
+      // Yield between files so RPCs and the UI stay responsive.
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
     return downloaded;
