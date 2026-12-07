@@ -9,7 +9,9 @@ import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import { cleanupTempDirs, makeTempDir, startTestServer } from "../test-support.js";
 import { decodeXmlEntities, extractDocumentPages, resolveBlobPath } from "./blob-store.js";
 import { createNotebook, deleteFolder, deleteNotebook, saveFolder, updateNotebook } from "./notebooks.js";
-import { importLocalMaterial, parseBrightspaceContentToc } from "./service.js";
+import type { CourseMaterial, SemesterOrigin } from "@hayzen/contracts";
+import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
+import { importLocalMaterial, parseBrightspaceContentToc, prefetchBrightspacePdfs } from "./service.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -723,5 +725,78 @@ describe("GET /files/:sha256 byte-range streaming", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("prefetchBrightspacePdfs", () => {
+  const remote = (id: string, over: Partial<CourseMaterial> = {}): CourseMaterial => ({
+    id: id as MaterialId,
+    courseId: "crs_comp" as CourseId,
+    sourceKind: "brightspace_content",
+    modulePath: "Week 1",
+    title: id,
+    fileName: `${id}.pdf`,
+    mimeType: "application/pdf",
+    byteSize: 0,
+    pageCount: 0,
+    downloadState: "metadata",
+    remoteOrgUnitId: "123",
+    remoteTopicId: String(id.length),
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...over,
+  });
+
+  const fakeStore = (materials: CourseMaterial[], origin: SemesterOrigin = "real") => {
+    const byId = new Map(materials.map((m) => [m.id, m]));
+    return {
+      getOrigin: async () => origin,
+      listMaterials: async () => [...byId.values()],
+      getMaterial: async (id: MaterialId) => byId.get(id) ?? null,
+      upsertMaterial: async (m: CourseMaterial) => {
+        byId.set(m.id, m);
+        return m;
+      },
+    } as unknown as SemesterStore & { listMaterials: () => Promise<CourseMaterial[]> };
+  };
+
+  const bridgeReturning = (res: { status: number; redirectedToSso: boolean; bytes?: Buffer }) => {
+    const fetchBinary = vi.fn(async () => ({
+      status: res.status,
+      bytes: res.bytes ?? Buffer.alloc(0),
+      contentType: "application/pdf",
+      redirectedToSso: res.redirectedToSso,
+    }));
+    return { bridge: { fetchBinary } as unknown as BrightspaceBridge, fetchBinary };
+  };
+
+  it("downloads only listed-but-unfetched Brightspace PDFs", async () => {
+    const store = fakeStore([
+      remote("mat_a"),
+      remote("mat_bb"),
+      remote("mat_failed", { downloadState: "error" }),
+      remote("mat_slides", { fileName: "w1.pptx", mimeType: "application/vnd.ms-powerpoint" }),
+      remote("mat_local", { sourceKind: "local_import" }),
+    ]);
+    const { bridge, fetchBinary } = bridgeReturning({ status: 200, redirectedToSso: false, bytes: buildSyntheticPdf(["hello"]) });
+
+    expect(await prefetchBrightspacePdfs(makeTempDir(), store, bridge, "carleton")).toBe(2);
+    expect(fetchBinary).toHaveBeenCalledTimes(2);
+    const states = Object.fromEntries((await store.listMaterials()).map((m) => [m.id, m.downloadState]));
+    expect(states).toMatchObject({ mat_a: "indexed", mat_bb: "indexed", mat_failed: "error", mat_slides: "metadata" });
+  });
+
+  it("stops at the first expired session instead of hammering Brightspace", async () => {
+    const store = fakeStore(["mat_a", "mat_bb", "mat_ccc", "mat_dddd", "mat_eeeee", "mat_ffffff"].map((id) => remote(id)));
+    const { bridge, fetchBinary } = bridgeReturning({ status: 302, redirectedToSso: true });
+
+    expect(await prefetchBrightspacePdfs(makeTempDir(), store, bridge, "carleton")).toBe(0);
+    expect(fetchBinary.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("never touches demo materials", async () => {
+    const { bridge, fetchBinary } = bridgeReturning({ status: 200, redirectedToSso: false });
+    expect(await prefetchBrightspacePdfs(makeTempDir(), fakeStore([remote("mat_a")], "demo"), bridge, "carleton")).toBe(0);
+    expect(fetchBinary).not.toHaveBeenCalled();
   });
 });

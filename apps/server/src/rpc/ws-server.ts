@@ -22,6 +22,7 @@ import {
   type RpcMethodName,
   type RpcErrorCode,
   type RpcServerFrame,
+  type UniversityId,
 } from "@hayzen/contracts";
 import type { AiService, BrightspaceBridge, SemesterStore, SecretStore } from "../interfaces.js";
 import { listUniversitySummaries, semesterCalendarFile } from "@hayzen/core";
@@ -31,7 +32,7 @@ import { handleMcpHttpRequest } from "../mcp/mcp-http.js";
 import { getMcpToolDescriptors } from "../tools/registry.js";
 import { resolveBlobPath, serveBlobHttpRange } from "../materials/blob-store.js";
 import { createNotebook, deleteFolder, deleteNotebook, saveFolder, updateNotebook } from "../materials/notebooks.js";
-import { downloadBrightspaceMaterial, importLocalMaterial } from "../materials/service.js";
+import { downloadBrightspaceMaterial, importLocalMaterial, prefetchBrightspacePdfs } from "../materials/service.js";
 import {
   DEFAULT_LAN_PORT,
   LAN_MARKER_FILE,
@@ -959,6 +960,18 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
   };
 }
 
+/** Fire-and-forget: the sync RPC returns immediately while PDFs download in the background. */
+async function prefetchAfterSync(ctx: { readonly deps: RpcServerDeps }, requested: UniversityId | undefined): Promise<void> {
+  const { store, bridge, dataDir } = ctx.deps;
+  if (!dataDir) return;
+  try {
+    const universityId = requested ?? (await store.getSettings()).universityId;
+    await prefetchBrightspacePdfs(dataDir, store, bridge, universityId);
+  } catch {
+    // Prefetch is a bonus; any file can still be downloaded on open.
+  }
+}
+
 async function dispatchUnary(
   method: RpcMethodName,
   input: Record<string, unknown>,
@@ -1021,14 +1034,17 @@ async function dispatchUnary(
 
     case "university.list":
       return listUniversitySummaries();
-    case "university.syncAll":
-      return syncUniversityAll({
+    case "university.syncAll": {
+      const result = await syncUniversityAll({
         store,
         bridge,
         brightspace,
         universityId: input.universityId as never,
         onProgress: brightspace.emitProgress,
       });
+      void prefetchAfterSync(ctx, input.universityId as UniversityId | undefined);
+      return result;
+    }
 
     case "brightspace.status":
       return brightspace.status();
@@ -1037,8 +1053,11 @@ async function dispatchUnary(
         input.universityId as never,
         input.platform as ConnectionProvider | undefined,
       );
-    case "brightspace.syncNow":
-      return brightspace.syncNow(input.universityId as never);
+    case "brightspace.syncNow": {
+      const result = await brightspace.syncNow(input.universityId as never);
+      void prefetchAfterSync(ctx, input.universityId as UniversityId | undefined);
+      return result;
+    }
     case "brightspace.disconnect":
       return brightspace.disconnect();
 

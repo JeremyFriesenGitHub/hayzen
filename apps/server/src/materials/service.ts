@@ -7,6 +7,7 @@ import {
   type MaterialId,
   type UniversityId,
 } from "@hayzen/contracts";
+import { mapWithConcurrency } from "@hayzen/core";
 import type { BrightspaceBridge, SemesterStore } from "../interfaces.js";
 import { extractDocumentPages, writeBlob } from "./blob-store.js";
 
@@ -263,4 +264,44 @@ export async function downloadBrightspaceMaterial(
   };
   delete (indexed as { error?: string }).error;
   return store.upsertMaterial(indexed, pages);
+}
+
+const prefetching = new Set<string>();
+
+/**
+ * Sync only lists Brightspace files; this downloads the PDFs among them while the session is
+ * still live, so they open later without signing in. Files that failed before are left for a
+ * manual retry, and the run stops at the first expired session. One run per data dir at a time.
+ */
+export async function prefetchBrightspacePdfs(
+  dataDir: string,
+  store: SemesterStore,
+  bridge: BrightspaceBridge | null,
+  universityId: UniversityId,
+): Promise<number> {
+  if (!bridge?.fetchBinary || prefetching.has(dataDir)) return 0;
+  prefetching.add(dataDir);
+  try {
+    // Demo materials point at made-up Brightspace ids.
+    if ((await store.getOrigin()) !== "real") return 0;
+    const pending = (await store.listMaterials()).filter(
+      (m) => m.sourceKind === "brightspace_content" && m.downloadState === "metadata" && m.mimeType === "application/pdf",
+    );
+    let downloaded = 0;
+    let sessionGone = false;
+    await mapWithConcurrency(pending, 2, async (m) => {
+      if (sessionGone) return;
+      try {
+        const res = await downloadBrightspaceMaterial(dataDir, store, bridge, universityId, m.id);
+        if (res.downloadState === "indexed") downloaded += 1;
+      } catch (err) {
+        if (err instanceof HayzenRpcError && err.code === "Unauthorized") sessionGone = true;
+      }
+      // PDF text extraction is synchronous; yield so RPCs and the UI stay responsive between files.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    return downloaded;
+  } finally {
+    prefetching.delete(dataDir);
+  }
 }

@@ -70,7 +70,7 @@ When a student sits at their desk studying or working on an assignment, **each s
    - Upsert `materials` rows with `modulePath`, `title`, `mimeType`, `remoteTopicId`, `remoteModifiedAt`, `downloadState = 'metadata'`.
 2. **Stage B — On-Demand & Smart Prefetch Download:**
    - Download binary content via `/d2l/api/le/{le}/{orgUnitId}/content/topics/{topicId}/file?stream=1` inside the authenticated Electron session.
-   - Auto-prefetch syllabi and small PDFs (`< 25 MB`) for active courses; stream larger files on first open (Desktop, iPad, or AI tool).
+   - Prefetch (2026-12-07): after every successful `university.syncAll` / `brightspace.syncNow`, `prefetchBrightspacePdfs` downloads the PDFs still in `metadata` state (20 MiB cap each, 2 at a time) while the session is live, so they open later without signing in. It skips `error` rows, demo data, and other file types, and stops at the first expired session. Everything else downloads on first open (Desktop, iPad, or AI tool).
    - Store immutably under `hayzen-data/blobs/<sha256[0..2]>/<sha256>.<ext>`.
    - Re-uploading an identical file is a zero-byte no-op; updated files create a new revision while preserving and re-anchoring existing annotations by quote/page similarity.
 
