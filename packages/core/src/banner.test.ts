@@ -303,4 +303,46 @@ describe("Banner SSB & Carleton parsers", () => {
     expect(parsed.requirements[1]).toMatchObject({ title: "Upper-Year Electives", status: "in_progress" });
     expect(parsed.requirements[2]).toMatchObject({ title: "Breadth Requirement", status: "incomplete" });
   });
+
+  it("rejects prototype-key grade names in CGPA simulation and handles midnight-crossing meetings & duplicate days in study slots", () => {
+    const sim = simulateCgpa([], [{ credits: 0.5, expectedGrade: "toString" }], "carleton");
+    expect(sim.projectedGpa).toBeNull();
+    expect(sim.unmappedGrades).toEqual(["toString"]);
+
+    const summary = computeCgpaSummary(
+      [
+        {
+          termCode: "202630",
+          termLabel: "Fall 2026",
+          courseCode: "COMP 1001",
+          title: "Intro",
+          finalGrade: "constructor",
+          attemptedCredits: 0.5,
+          earnedCredits: 0,
+          gpaHours: 0,
+          qualityPoints: 0,
+        },
+      ],
+      "carleton",
+    );
+    expect(summary.cumulativeGpa).toBeNull();
+
+    const lateMeeting = {
+      id: "m_late" as never,
+      courseId: "c1" as never,
+      kind: "Lab" as const,
+      day: "Mon" as const,
+      startTime: "19:30",
+      endTime: "00:30",
+    };
+    const slots = findFreeStudySlots([lateMeeting], {
+      days: ["Mon", "Mon"],
+      dayStart: "18:00",
+      dayEnd: "21:00",
+      minDurationMinutes: 60,
+      bufferMinutes: 15,
+    });
+    // 18:00-19:15 (75m) is free; 19:15-21:00 is blocked by the midnight-crossing lab, and Mon is not duplicated.
+    expect(slots).toEqual([{ day: "Mon", startTime: "18:00", endTime: "19:15", durationMinutes: 75 }]);
+  });
 });

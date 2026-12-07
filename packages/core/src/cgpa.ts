@@ -28,6 +28,13 @@ export interface CgpaSummary {
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+function lookupGradePoints(gradePoints: Readonly<Record<string, number>>, rawGrade: string): number | undefined {
+  const grade = rawGrade.trim().toUpperCase();
+  if (!grade || !Object.hasOwn(gradePoints, grade)) return undefined;
+  const pts = gradePoints[grade];
+  return typeof pts === "number" && Number.isFinite(pts) ? pts : undefined;
+}
+
 export function computeCgpaSummary(
   transcript: ReadonlyArray<TranscriptCourse>,
   universityId: UniversityId = "carleton",
@@ -60,7 +67,7 @@ export function computeCgpaSummary(
       } else if (!hasTranscriptGpaHours) {
         // Fallback only when the transcript source omits GPA hours entirely;
         // when GPA hours are present, gpaHours === 0 denotes repeated/excluded courses.
-        const pts = uni.gradePoints[c.finalGrade.trim().toUpperCase()];
+        const pts = lookupGradePoints(uni.gradePoints, c.finalGrade);
         if (pts !== undefined && c.attemptedCredits > 0) {
           gpaHours += c.attemptedCredits;
           qp += pts * c.attemptedCredits;
@@ -120,8 +127,7 @@ export function simulateCgpa(
   const unmappedGrades: string[] = [];
 
   for (const p of planned) {
-    const grade = p.expectedGrade.trim().toUpperCase();
-    const pts = uni.gradePoints[grade];
+    const pts = lookupGradePoints(uni.gradePoints, p.expectedGrade);
     if (pts === undefined) {
       unmappedGrades.push(p.expectedGrade);
       continue;
@@ -159,8 +165,12 @@ export interface FreeStudySlot {
 const WEEKDAYS: ReadonlyArray<Weekday> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 function toMinutes(hhmm: string): number {
-  const [h, m] = hhmm.split(":").map(Number);
-  return (h ?? 0) * 60 + (m ?? 0);
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return Number.NaN;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return Number.NaN;
+  return h * 60 + min;
 }
 
 function fromMinutes(total: number): string {
@@ -183,18 +193,29 @@ export function findFreeStudySlots(
     readonly bufferMinutes?: number;
   },
 ): FreeStudySlot[] {
-  const targetDays = opts?.days ?? WEEKDAYS.slice(0, 5);
+  const targetDays = [...new Set(opts?.days ?? WEEKDAYS.slice(0, 5))];
   const startMin = toMinutes(opts?.dayStart ?? "08:30");
   const endMin = toMinutes(opts?.dayEnd ?? "21:00");
-  const minDur = opts?.minDurationMinutes ?? 60;
-  const buffer = opts?.bufferMinutes ?? 15;
+  if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
+    return [];
+  }
+  const minDur = Math.max(1, opts?.minDurationMinutes ?? 60);
+  const buffer = Math.max(0, opts?.bufferMinutes ?? 15);
   const slots: FreeStudySlot[] = [];
 
   for (const day of targetDays) {
     const busy = meetings
       .filter((m) => m.day === day)
-      .map((m) => [Math.max(startMin, toMinutes(m.startTime) - buffer), Math.min(endMin, toMinutes(m.endTime) + buffer)] as const)
-      .filter(([a, b]) => b > a)
+      .flatMap((m): Array<readonly [number, number]> => {
+        const rawStart = toMinutes(m.startTime);
+        const rawEnd = toMinutes(m.endTime);
+        if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawStart === rawEnd) return [];
+        // Midnight-crossing meeting (e.g. 19:30–00:30) blocks until end-of-day on its start day.
+        const effectiveEnd = rawEnd < rawStart ? rawEnd + 1440 : rawEnd;
+        const clampedStart = Math.max(startMin, rawStart - buffer);
+        const clampedEnd = Math.min(endMin, effectiveEnd + buffer);
+        return clampedEnd > clampedStart ? [[clampedStart, clampedEnd] as const] : [];
+      })
       .sort((a, b) => a[0] - b[0]);
 
     const merged: Array<[number, number]> = [];
