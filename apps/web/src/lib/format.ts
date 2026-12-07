@@ -11,18 +11,23 @@ export function setClockFormat(clock: "12h" | "24h"): void {
 export function clockLabel(clock: string): string {
   return formatClock(clock as never, hour12);
 }
-/** "Tomorrow · 11:59 p.m." in the student's chosen clock. */
-export function dueLabel(due: DueAt | undefined, now: Date, tz?: string): string {
-  return formatDueLabel(due, now, tz, { hour12 });
+/** Intl's en-CA writes "p.m."; class and exam times (formatClock) write "PM". Deadlines match them. */
+function sameMeridiem(text: string): string {
+  return text.replace(/\b([ap])\.m\./g, (_, x: string) => `${x.toUpperCase()}M`);
 }
 
-/** "Submitted Sep 21, 3:04 p.m." from the LMS submission time, with "· late" after the due time. */
+/** "Tomorrow · 11:59 PM" in the student's chosen clock. */
+export function dueLabel(due: DueAt | undefined, now: Date, tz?: string): string {
+  return sameMeridiem(formatDueLabel(due, now, tz, { hour12 }));
+}
+
+/** "Submitted Sep 21, 3:04 PM" from the LMS submission time, with "· late" after the due time. */
 export function submittedLabel(a: Pick<Assessment, "submittedAt" | "due">, tz = DEFAULT_TIMEZONE): string | null {
   if (!a.submittedAt) return null;
   const at = Date.parse(a.submittedAt);
   if (!Number.isFinite(at)) return null;
   const when = new Intl.DateTimeFormat("en-CA", { timeZone: tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12 }).format(at);
-  return `Submitted ${when}${isSubmittedLate(a) ? " · late" : ""}`;
+  return `Submitted ${sameMeridiem(when)}${isSubmittedLate(a) ? " · late" : ""}`;
 }
 
 // ── Course colours: static class strings so Tailwind can see them ─────────────

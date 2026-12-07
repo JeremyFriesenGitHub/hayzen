@@ -369,7 +369,9 @@ function AssessmentTable(props: {
           {props.items.map((a) => {
             const cat = a.categoryId ? categories.get(a.categoryId) : undefined;
             const dropped = props.droppedIds.has(a.id);
-            const isMissed = a.state === "missed" || (a.score === null && classifyUrgency(a, now).missed);
+            const urgency = classifyUrgency(a, now);
+            const isMissed = a.state === "missed" || (a.score === null && urgency.missed);
+            const overdue = !isMissed && (a.state === "upcoming" || a.state === "missing") && a.score === null && urgency.status === "overdue";
             return (
               <tr key={a.id} className={cx("group border-b border-line last:border-b-0 hover:bg-hover", dropped && "opacity-60")}>
                 <td className="py-2 pl-4 pr-2">
@@ -391,7 +393,10 @@ function AssessmentTable(props: {
                   </div>
                   <AssessmentDetails a={a} category={cat?.name} />
                 </td>
-                <td className="nums whitespace-nowrap px-2 py-2 text-fg-subtle">{a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}</td>
+                <td className={cx("nums whitespace-nowrap px-2 py-2", overdue ? "font-medium text-bad" : "text-fg-subtle")}>
+                  {overdue && "Overdue · "}
+                  {a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}
+                </td>
                 <td className="px-2 py-2 text-right">
                   {props.categoryMode ? (
                     <span className="nums text-fg-muted" title={cat ? `${cat.name}: ${cat.weight}% of the course` : undefined}>
