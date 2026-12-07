@@ -11,7 +11,7 @@ import {
   type RankedAssessment,
 } from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, CalendarClock, ChevronRight, CircleCheck, Clock, ExternalLink, Inbox, Layers, ListChecks, MapPin, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronRight, CircleCheck, Clock, ExternalLink, Inbox, Layers, ListChecks, MapPin, MessageSquareText, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { CourseTag, EmptyNote, InlineError, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button, buttonVariants } from "~/components/ui/button";
@@ -500,6 +500,25 @@ function GroupToggle({ open, onToggle, label, count }: { readonly open: boolean;
   );
 }
 
+/** Overdue work first under its own label, then the next three days; one plain list when only one kind exists. */
+function DueSoon({ items }: { readonly items: ReadonlyArray<RankedAssessment> }) {
+  const overdue = items.filter((i) => i.status === "overdue");
+  const soon = items.filter((i) => i.status !== "overdue");
+  const split = overdue.length > 0 && soon.length > 0;
+  return (
+    <ul className="card divided overflow-hidden">
+      {split && <li className="eyebrow bg-bad-soft/50 px-3.5 py-1.5 text-[0.6rem] !text-bad">Overdue</li>}
+      {overdue.map((item) => (
+        <DeadlineRow key={item.assessment.id} item={item} />
+      ))}
+      {split && <li className="eyebrow bg-surface-2/60 px-3.5 py-1.5 text-[0.6rem]">Next 3 days</li>}
+      {soon.map((item) => (
+        <DeadlineRow key={item.assessment.id} item={item} />
+      ))}
+    </ul>
+  );
+}
+
 function ComingUp({ items }: { readonly items: ReadonlyArray<RankedAssessment> }) {
   const [course, setCourse] = useState<string | null>(null);
   const [laterPref, setLaterPref] = useState<boolean | null>(null);
@@ -668,6 +687,36 @@ function Tasks() {
   );
 }
 
+/**
+ * Courses where Brightspace has feedback the student hasn't opened yet (counted at the last sync).
+ * Each row goes to the course page, where the feedback sits under its assessment.
+ */
+function NewFeedback() {
+  const semester = useSemester();
+  const courses = semester.courses
+    .filter((c) => (c.lmsUpdates?.unreadFeedback ?? 0) > 0)
+    .sort((a, b) => (b.lmsUpdates?.unreadFeedback ?? 0) - (a.lmsUpdates?.unreadFeedback ?? 0));
+  if (courses.length === 0) return null;
+  return (
+    <Section title="New feedback" icon={<MessageSquareText size={13} />}>
+      <ul className="card divided overflow-hidden">
+        {courses.map((c) => {
+          const n = c.lmsUpdates?.unreadFeedback ?? 0;
+          return (
+            <li key={c.id}>
+              <Link to="/courses/$courseId" params={{ courseId: c.id }} className="group flex items-center gap-2.5 px-3.5 py-2 text-[0.78rem] transition-colors hover:bg-hover">
+                <CourseTag course={c} className="flex-none" />
+                <span className="min-w-0 flex-1 truncate text-fg-muted group-hover:text-fg">{c.name}</span>
+                <span className="nums flex-none font-medium text-brand-ink">{n} unread</span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
+  );
+}
+
 function PendingChanges() {
   const semester = useSemester();
   const pending = semester.changes.filter((c) => c.status === "pending");
@@ -750,11 +799,7 @@ export default function TodayPage() {
             <ExamStrip />
             <Section title="Due soon" icon={<Clock size={13} />} aside={<span className="nums">next 3 days</span>}>
               {snap.urgentAssessments.length > 0 ? (
-                <ul className="card divided overflow-hidden">
-                  {snap.urgentAssessments.map((item) => (
-                    <DeadlineRow key={item.assessment.id} item={item} />
-                  ))}
-                </ul>
+                <DueSoon items={snap.urgentAssessments} />
               ) : (
                 <EmptyNote>Nothing due in the next three days.</EmptyNote>
               )}
@@ -788,6 +833,7 @@ export default function TodayPage() {
             <div className="mb-7">
               <NextClassCard />
             </div>
+            <NewFeedback />
             <PendingChanges />
           </div>
         </div>
