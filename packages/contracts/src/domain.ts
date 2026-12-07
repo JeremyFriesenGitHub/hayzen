@@ -83,6 +83,9 @@ export type CategoryId = z.infer<typeof CategoryIdSchema>;
 export const ExamIdSchema = z.string().min(1).max(200).brand<"ExamId">();
 export type ExamId = z.infer<typeof ExamIdSchema>;
 
+export const AnnouncementIdSchema = z.string().min(1).max(200).brand<"AnnouncementId">();
+export type AnnouncementId = z.infer<typeof AnnouncementIdSchema>;
+
 // ── Time & DueAt (never a bare Date) ─────────────────────────────────────────
 
 export const IsoDateSchema = z
@@ -190,11 +193,12 @@ export const CourseSchema = z.object({
   email: z.string().max(160).optional(),
   brightspaceOrgId: z.string().max(64).optional(),
   grading: CourseGradingRulesSchema.optional(),
-  /** Unread counts the LMS reports for this course at the last sync (feedback, discussion posts). */
+  /** Unread counts the LMS reports for this course at the last sync (feedback, discussion posts, unattempted quizzes). */
   lmsUpdates: z
     .object({
       unreadFeedback: z.number().int().min(0).max(10_000),
       unreadDiscussions: z.number().int().min(0).max(100_000),
+      unattemptedQuizzes: z.number().int().min(0).max(10_000).optional(),
       observedAt: z.string().datetime({ offset: true }),
     })
     .optional(),
@@ -221,6 +225,8 @@ export const AssessmentSchema = z.object({
   rawTitle: z.string().max(300).optional(),
   kind: AssessmentKindSchema,
   due: DueAtSchema.optional(),
+  /** Optional availability start time (e.g. Brightspace Dropbox/Quiz StartDate). */
+  availableFrom: DueAtSchema.optional(),
   /** Optional hard submission close time (e.g. Brightspace Dropbox/Quiz EndDate). */
   closesAt: DueAtSchema.optional(),
   /** Explicitly false when the LMS reports the dropbox/quiz is closed and no longer accepts submissions. */
@@ -371,6 +377,25 @@ export const TaskSchema = z.object({
   completedAt: z.string().datetime({ offset: true }).optional(),
 });
 export type Task = z.infer<typeof TaskSchema>;
+
+export const AnnouncementSchema = z.object({
+  id: AnnouncementIdSchema,
+  courseId: CourseIdSchema,
+  title: z.string().min(1).max(240),
+  /** Plain-text, HTML-stripped snippet of the course announcement body (bounded). */
+  body: z.string().max(1600),
+  /** ISO-8601 instant when the LMS published or started the announcement. */
+  postedAt: z.string().datetime({ offset: true }),
+  /** Stable LMS key (e.g. `${orgId}:news:${newsId}`) for idempotent sync upserts. */
+  externalId: z.string().min(1).max(200),
+  /** Direct link to the course announcements page on the LMS. */
+  url: HttpUrlSchema.optional(),
+  /** Archived official Source ID backing this announcement for citations and Evidence drawer. */
+  sourceId: SourceIdSchema.optional(),
+  /** Preserved across resyncs when the student dismisses/reads an announcement. */
+  dismissed: z.boolean().optional(),
+});
+export type Announcement = z.infer<typeof AnnouncementSchema>;
 
 // ── Evidence & Sources ───────────────────────────────────────────────────────
 
@@ -528,6 +553,7 @@ export const SemesterViewSchema = z.object({
   profile: StudentProfileSchema.optional(),
   degreeAudit: DegreeAuditSummarySchema.optional(),
   tasks: z.array(TaskSchema),
+  announcements: z.array(AnnouncementSchema).default([]),
   changes: z.array(ChangeSchema),
   sources: z.array(SourceSchema),
   connections: z.array(ConnectionSchema),
