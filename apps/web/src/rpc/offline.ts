@@ -272,6 +272,7 @@ export class OfflinePreviewTransport implements RpcTransport {
           transcript: [],
           holds: [],
           tasks: [],
+          announcements: [],
           changes: [],
           sources: [],
           connections: [],

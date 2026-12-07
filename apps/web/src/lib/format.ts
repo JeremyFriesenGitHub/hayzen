@@ -1,5 +1,14 @@
 import type { Assessment, ClassMeeting, CourseColor, DueAt, IsoDate, Weekday } from "@hayzen/contracts";
-import { DEFAULT_TIMEZONE, formatClock, formatDueLabel, getLocalParts, isSubmittedLate, type AssessmentUrgencyStatus } from "@hayzen/core";
+import {
+  DEFAULT_TIMEZONE,
+  describeAvailabilityWindow,
+  formatClock,
+  formatDueLabel,
+  getLocalParts,
+  isSubmittedLate,
+  type AssessmentUrgencyStatus,
+  type AvailabilityWindowInfo,
+} from "@hayzen/core";
 
 // ── Clock preference (Settings → Appearance). The store sets it while rendering, so every
 // time printed in the same render pass already follows the new setting. ─────────────────
@@ -19,6 +28,16 @@ function sameMeridiem(text: string): string {
 /** "Tomorrow · 11:59 PM" in the student's chosen clock. */
 export function dueLabel(due: DueAt | undefined, now: Date, tz?: string): string {
   return sameMeridiem(formatDueLabel(due, now, tz, { hour12 }));
+}
+
+/** Informative availability window note ("Opens Thu · 8:00 AM", "Late submissions open until …"), or null. */
+export function availabilityLabel(
+  a: Pick<Assessment, "due" | "availableFrom" | "closesAt" | "submittable" | "state" | "score">,
+  now: Date,
+  tz = DEFAULT_TIMEZONE,
+): AvailabilityWindowInfo | null {
+  const info = describeAvailabilityWindow(a, now, tz, { hour12 });
+  return info ? { ...info, label: sameMeridiem(info.label) } : null;
 }
 
 /** "Submitted Sep 21, 3:04 PM" from the LMS submission time, with "· late" after the due time. */

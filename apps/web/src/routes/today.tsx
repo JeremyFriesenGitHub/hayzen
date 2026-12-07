@@ -5,18 +5,19 @@ import {
   dueSortKeyMs,
   getLocalParts,
   rankStudyRoi,
+  selectRecentAnnouncements,
   selectToday,
   type AssessmentUrgencyStatus,
   type ExamConflictFinding,
   type RankedAssessment,
 } from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, CalendarClock, ChevronRight, CircleCheck, Clock, ExternalLink, Inbox, Layers, ListChecks, MapPin, MessageSquareText, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronRight, CircleCheck, Clock, ExternalLink, Inbox, Layers, ListChecks, MapPin, Megaphone, MessageSquareText, Plus, Sparkles, Target, Timer, Trash2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { CourseTag, EmptyNote, InlineError, PageHeader, Section, SourceChip, UrgencyTag } from "~/components/bits";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { DiffBlock } from "~/components/ChangeCard";
-import { countdownLabel, cx, durationLabel, formatDay, MEETING_KIND_SHORT, pct, clockLabel, dueLabel } from "~/lib/format";
+import { availabilityLabel, countdownLabel, cx, durationLabel, formatDay, MEETING_KIND_SHORT, pct, relativeTime, clockLabel, dueLabel } from "~/lib/format";
 import { findNextClass, minutesLabel, upcomingExams, type UpcomingExam } from "~/lib/schedule";
 import { openExternal } from "~/lib/external";
 import { toast } from "~/lib/toast";
@@ -413,7 +414,9 @@ function MarkSubmittedButton({ assessment }: { readonly assessment: Assessment }
 
 function DeadlineRow({ item }: { readonly item: RankedAssessment }) {
   const now = useNow();
+  const { settings } = useHayzen();
   const { assessment: a, course } = item;
+  const avail = availabilityLabel(a, now, a.due?.tz ?? settings?.timezone);
   return (
     <li className="group flex items-center gap-3 px-3.5 py-2">
       <div className="w-[5.4rem] flex-none">
@@ -426,6 +429,11 @@ function DeadlineRow({ item }: { readonly item: RankedAssessment }) {
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.7rem] text-fg-subtle">
           <CourseTag course={course} />
           <span className="nums">{dueLabel(a.due, now, a.due?.tz)}</span>
+          {avail && (
+            <span className={cx("nums", avail.kind === "late_open" ? "font-medium text-warn" : "text-fg-muted")}>
+              · {avail.label}
+            </span>
+          )}
           {a.weight !== null && <span className="nums">· {pct(a.weight)}</span>}
         </div>
       </div>
@@ -717,6 +725,72 @@ function NewFeedback() {
   );
 }
 
+/** Recent Brightspace course announcements from the last 7 days; hidden when quiet. */
+function RecentAnnouncements() {
+  const semester = useSemester();
+  const now = useNow();
+  const { openEvidence } = useUi();
+  const [expanded, setExpanded] = useState(false);
+  const recent = useMemo(() => selectRecentAnnouncements(semester.announcements ?? [], now, 7), [semester.announcements, now]);
+  const courses = useMemo(() => new Map(semester.courses.map((c) => [c.id, c])), [semester.courses]);
+  if (recent.length === 0) return null;
+  const shown = expanded ? recent : recent.slice(0, 3);
+
+  return (
+    <Section title="Recent announcements" icon={<Megaphone size={13} />} aside={<span className="nums">last 7 days</span>}>
+      <ul className="card divided overflow-hidden">
+        {shown.map((ann) => {
+          const course = courses.get(ann.courseId);
+          const content = (
+            <>
+              <div className="flex items-center gap-2">
+                <CourseTag course={course} className="flex-none" />
+                <span className="nums ml-auto flex-none text-[0.68rem] text-fg-subtle">{relativeTime(ann.postedAt, now)}</span>
+              </div>
+              <p className="mt-1 truncate text-[0.8rem] font-medium text-fg group-hover:text-brand-ink">{ann.title}</p>
+              {ann.body && (
+                <p className="mt-0.5 line-clamp-2 text-[0.72rem] leading-snug text-fg-muted">{ann.body}</p>
+              )}
+            </>
+          );
+          return (
+            <li key={ann.id}>
+              {ann.sourceId ? (
+                <button
+                  type="button"
+                  onClick={() => openEvidence(ann.sourceId!)}
+                  className="group block w-full cursor-pointer px-3.5 py-2.5 text-left transition-colors hover:bg-hover"
+                >
+                  {content}
+                </button>
+              ) : (
+                <Link
+                  to="/courses/$courseId"
+                  params={{ courseId: ann.courseId }}
+                  className="group block px-3.5 py-2.5 transition-colors hover:bg-hover"
+                >
+                  {content}
+                </Link>
+              )}
+            </li>
+          );
+        })}
+        {recent.length > 3 && (
+          <li>
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="w-full cursor-pointer px-3.5 py-1.5 text-left text-[0.72rem] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+            >
+              {expanded ? "Show fewer" : `+${recent.length - 3} more this week`}
+            </button>
+          </li>
+        )}
+      </ul>
+    </Section>
+  );
+}
+
 function PendingChanges() {
   const semester = useSemester();
   const pending = semester.changes.filter((c) => c.status === "pending");
@@ -834,6 +908,7 @@ export default function TodayPage() {
               <NextClassCard />
             </div>
             <NewFeedback />
+            <RecentAnnouncements />
             <PendingChanges />
           </div>
         </div>

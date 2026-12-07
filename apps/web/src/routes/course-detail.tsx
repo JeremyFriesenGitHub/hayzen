@@ -1,5 +1,6 @@
-import type { Assessment, AssessmentKind, AssessmentState, Course, Source, SourceKind } from "@hayzen/contracts";
+import type { Announcement, Assessment, AssessmentKind, AssessmentState, Course, Source, SourceKind } from "@hayzen/contracts";
 import {
+  brightspaceQuizzesListUrl,
   classifyMaterialCategory,
   classifyUrgency,
   dueSortKeyMs,
@@ -13,7 +14,7 @@ import {
   type MaterialCategory,
 } from "@hayzen/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Ban, ChevronRight, CircleCheck, Copy, ExternalLink, FolderOpen, Layers, Mail, MapPin, MessageSquareText, MoreHorizontal, Pencil, Plus, RotateCcw, Sparkles, Timer, Trash2, Undo2, User } from "lucide-react";
+import { ArrowLeft, Ban, ChevronRight, CircleCheck, Copy, ExternalLink, FolderOpen, Layers, Mail, MapPin, Megaphone, MessageSquareText, MoreHorizontal, Pencil, Plus, RotateCcw, Sparkles, Timer, Trash2, Undo2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { isManualAssessment } from "~/components/AddDialogs";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
@@ -22,7 +23,7 @@ import { Slider } from "~/components/controls";
 import { Badge } from "~/components/ui/badge";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
-import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER, clockLabel, dueLabel, submittedLabel } from "~/lib/format";
+import { availabilityLabel, COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, relativeTime, WEEK_ORDER, clockLabel, dueLabel, submittedLabel } from "~/lib/format";
 import { openExternal } from "~/lib/external";
 import { examCourse, findNextClass, minutesLabel } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
@@ -232,14 +233,16 @@ function AssessmentActions({ a }: { readonly a: Assessment }) {
   );
 }
 
-/** Unread Brightspace feedback and discussion posts, each opening the right Brightspace page. */
+/** Unread Brightspace feedback, discussion posts, and unattempted quizzes, each opening the right Brightspace page. */
 function LmsUpdates({ course }: { readonly course: Course }) {
   const u = course.lmsUpdates;
-  if (!u || (u.unreadFeedback === 0 && u.unreadDiscussions === 0)) return null;
+  const unattemptedQuizzes = u?.unattemptedQuizzes ?? 0;
+  if (!u || (u.unreadFeedback === 0 && u.unreadDiscussions === 0 && unattemptedQuizzes === 0)) return null;
   const origin = getUniversity(course.universityId).brightspaceOrigin;
   const org = course.brightspaceOrgId ? encodeURIComponent(course.brightspaceOrgId) : null;
   const feedbackUrl = org ? `${origin}/d2l/lms/dropbox/user/folders_list.d2l?ou=${org}` : `${origin}/d2l/home`;
   const discussionsUrl = org ? `${origin}/d2l/le/${org}/discussions/List` : `${origin}/d2l/home`;
+  const quizzesUrl = course.brightspaceOrgId ? brightspaceQuizzesListUrl(origin, course.brightspaceOrgId) : `${origin}/d2l/home`;
   const link = "inline-flex cursor-pointer items-center gap-1 text-brand-ink hover:underline";
   return (
     <>
@@ -251,6 +254,11 @@ function LmsUpdates({ course }: { readonly course: Course }) {
       {u.unreadDiscussions > 0 && (
         <button type="button" className={link} onClick={() => openExternal(discussionsUrl)} title="Open discussions on Brightspace">
           {u.unreadDiscussions} unread {u.unreadDiscussions === 1 ? "post" : "posts"}
+        </button>
+      )}
+      {unattemptedQuizzes > 0 && (
+        <button type="button" className={link} onClick={() => openExternal(quizzesUrl)} title="Open quizzes on Brightspace">
+          {unattemptedQuizzes} unattempted {unattemptedQuizzes === 1 ? "quiz" : "quizzes"}
         </button>
       )}
     </>
@@ -287,19 +295,37 @@ function InstructorEmail({ email }: { readonly email: string }) {
   );
 }
 
-/** Second line under an assessment: category, LMS hand-in time, notes, then instructor feedback. */
+/** Second line under an assessment: availability window, LMS hand-in time, category, notes, then instructor feedback. */
 function AssessmentDetails({ a, category }: { readonly a: Assessment; readonly category: string | undefined }) {
   const { settings } = useHayzen();
+  const now = useNow();
+  const tz = a.due?.tz ?? settings?.timezone;
   const submitted = submittedLabel(a, settings?.timezone);
+  const avail = availabilityLabel(a, now, tz);
   const late = isSubmittedLate(a) === true;
   const parts = [category, a.notes].filter((p): p is string => Boolean(p));
-  if (!submitted && parts.length === 0 && !a.feedback) return null;
+  if (!submitted && !avail && parts.length === 0 && !a.feedback) return null;
   return (
     <div className="pl-8 text-xs text-fg-subtle">
-      {(submitted || parts.length > 0) && (
-        <div className="truncate" title={a.notes}>
+      {(submitted || avail || parts.length > 0) && (
+        <div className="truncate" title={a.notes ?? avail?.label}>
           {submitted && <span className={cx("nums", late ? "text-warn" : "text-ok")}>{submitted}</span>}
-          {submitted && parts.length > 0 ? " · " : ""}
+          {submitted && (avail || parts.length > 0) ? " · " : ""}
+          {avail && (
+            <span
+              className={cx(
+                "nums",
+                avail.kind === "late_open"
+                  ? "font-medium text-warn"
+                  : avail.kind === "not_open_yet"
+                    ? "text-fg-muted"
+                    : "text-fg-subtle",
+              )}
+            >
+              {avail.label}
+            </span>
+          )}
+          {avail && parts.length > 0 ? " · " : ""}
           {parts.join(" · ")}
         </div>
       )}
@@ -695,6 +721,87 @@ const SOURCE_GROUPS: ReadonlyArray<{ readonly id: string; readonly label: string
 ];
 const SOURCE_PREVIEW = 4;
 
+/** Recent course announcements from Brightspace, clicking opens the full text in the Evidence drawer. */
+function AnnouncementsSection({ announcements }: { readonly announcements: ReadonlyArray<Announcement> }) {
+  const now = useNow();
+  const { openEvidence } = useUi();
+  const [showAll, setShowAll] = useState(false);
+  if (announcements.length === 0) return null;
+  const shown = showAll ? announcements : announcements.slice(0, 3);
+  const boardUrl = announcements.find((a) => a.url)?.url;
+
+  return (
+    <Section
+      title="Announcements"
+      icon={<Megaphone size={13} />}
+      className="!mb-0"
+      aside={
+        <span className="flex items-center gap-2">
+          <span className="nums">{announcements.length}</span>
+          {boardUrl && (
+            <button
+              type="button"
+              onClick={() => openExternal(boardUrl)}
+              title="Open course announcements on Brightspace"
+              className="inline-flex cursor-pointer items-center gap-1 text-brand-ink hover:underline"
+            >
+              <ExternalLink size={11} /> Brightspace
+            </button>
+          )}
+        </span>
+      }
+    >
+      <ul className="card divided overflow-hidden">
+        {shown.map((ann) => {
+          const inner = (
+            <>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="min-w-0 truncate text-[0.8rem] font-medium text-fg group-hover:text-brand-ink">
+                  {ann.title}
+                </span>
+                <span className="nums flex-none text-[0.68rem] text-fg-subtle">
+                  {relativeTime(ann.postedAt, now)}
+                </span>
+              </div>
+              {ann.body && (
+                <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-[0.74rem] leading-snug text-fg-muted">
+                  {ann.body}
+                </p>
+              )}
+            </>
+          );
+          return (
+            <li key={ann.id}>
+              {ann.sourceId ? (
+                <button
+                  type="button"
+                  onClick={() => openEvidence(ann.sourceId!)}
+                  className="group block w-full cursor-pointer px-3.5 py-2.5 text-left transition-colors hover:bg-hover"
+                >
+                  {inner}
+                </button>
+              ) : (
+                <div className="px-3.5 py-2.5">{inner}</div>
+              )}
+            </li>
+          );
+        })}
+        {announcements.length > 3 && (
+          <li>
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              className="w-full cursor-pointer px-3.5 py-1.5 text-left text-[0.72rem] text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+            >
+              {showAll ? "Show fewer" : `Show all ${announcements.length} announcements`}
+            </button>
+          </li>
+        )}
+      </ul>
+    </Section>
+  );
+}
+
 /** Evidence the course data came from, grouped by kind so a long sync history never becomes a wall of chips. */
 function SourcesSection({ sources }: { readonly sources: ReadonlyArray<Source> }) {
   const [showAll, setShowAll] = useState(false);
@@ -817,6 +924,9 @@ export default function CourseDetailPage() {
   const gradedScores = graded.flatMap((a) => (a.score === null || droppedIds.has(a.id) ? [] : [a.score]));
   const gradedAverage = gradedScores.length > 0 ? gradedScores.reduce((sum, v) => sum + v, 0) / gradedScores.length : null;
   const sources = semester.sources.filter((s) => s.courseId === course.id);
+  const announcements = (semester.announcements ?? [])
+    .filter((a) => a.courseId === course.id && !a.dismissed)
+    .sort((a, b) => Date.parse(b.postedAt) - Date.parse(a.postedAt));
   const meetings = semester.meetings
     .filter((m) => m.courseId === course.id)
     .sort((a, b) => WEEK_ORDER.indexOf(a.day) - WEEK_ORDER.indexOf(b.day) || a.startTime.localeCompare(b.startTime));
@@ -925,6 +1035,7 @@ export default function CourseDetailPage() {
         <div className="space-y-6">
           <MaterialsSection course={course} />
           {items.length > 0 && <Simulator course={course} items={items} />}
+          {announcements.length > 0 && <AnnouncementsSection announcements={announcements} />}
           {exams.length > 0 && (
             <Section title="Exams" icon={<Timer size={13} />} className="!mb-0">
               <ul className="space-y-2">
