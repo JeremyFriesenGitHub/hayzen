@@ -1,7 +1,7 @@
 import { classifyUrgency, dueSortKeyMs, evaluateCourseGrades, getLocalParts, universityLetterGrade } from "@hayzen/core";
 import { Link } from "@tanstack/react-router";
 import type { Course, MaterialSearchHit } from "@hayzen/contracts";
-import { Loader2, MapPin, Plus, Search, Timer, X } from "lucide-react";
+import { Loader2, MapPin, MessageSquareText, Plus, Search, Timer, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CourseTag, EmptyNote, PageHeader, Progress, UrgencyTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
@@ -154,9 +154,10 @@ function MaterialsSearch() {
 export default function CoursesPage() {
   const semester = useSemester();
   const now = useNow();
-  const { settings } = useHayzen();
+  const { settings, mode } = useHayzen();
   const { setAddDialog, setConnectOpen } = useUi();
-  const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
+  const tz = settings?.timezone ?? "America/Toronto";
+  const today = getLocalParts(now, tz).date;
 
   const cards = useMemo(
     () =>
@@ -169,7 +170,7 @@ export default function CoursesPage() {
               a.score === null &&
               (a.state === "upcoming" || a.state === "missing") &&
               Boolean(a.due) &&
-              !classifyUrgency(a, now).missed,
+              !classifyUrgency(a, now, tz).missed,
           )
           .sort((a, b) => dueSortKeyMs(a.due) - dueSortKeyMs(b.due))[0];
         const exam = (semester.exams ?? [])
@@ -180,7 +181,7 @@ export default function CoursesPage() {
           .sort((a, b) => WEEK_ORDER.indexOf(a.day) - WEEK_ORDER.indexOf(b.day) || a.startTime.localeCompare(b.startTime));
         return { course, grades, next, exam, meetings, count: items.length };
       }),
-    [semester, today, now],
+    [semester, today, now, tz],
   );
 
   return (
@@ -200,9 +201,11 @@ export default function CoursesPage() {
       {cards.length === 0 ? (
         <EmptyNote
           action={
-            <Button size="sm" onClick={() => setConnectOpen(true)}>
-              Connect your university
-            </Button>
+            mode === "live" ? (
+              <Button size="sm" onClick={() => setConnectOpen(true)}>
+                Connect your university
+              </Button>
+            ) : undefined
           }
         >
           Courses appear here after your first sync.
@@ -212,7 +215,8 @@ export default function CoursesPage() {
           {cards.map(({ course, grades, next, exam, meetings, count }) => {
             const s = grades.summary;
             const current = s.currentPercent;
-            const urgency = next ? classifyUrgency(next, now) : null;
+            const urgency = next ? classifyUrgency(next, now, tz) : null;
+            const unreadFeedback = course.lmsUpdates?.unreadFeedback ?? 0;
             const days = Array.from(new Set(meetings.map((m) => m.day)));
             return (
               <li key={course.id}>
@@ -256,6 +260,11 @@ export default function CoursesPage() {
                     <Progress value={s.gradedWeight / 100} tone="accent" className="h-1" />
                   </div>
                   <div className="mt-auto space-y-1.5 px-4 pb-3 pt-3 text-[0.75rem]">
+                    {unreadFeedback > 0 && (
+                      <p className="flex items-center gap-1.5 font-medium text-brand-ink">
+                        <MessageSquareText size={12} aria-hidden /> {unreadFeedback} new feedback on Brightspace
+                      </p>
+                    )}
                     {next && urgency ? (
                       <div className="flex items-center gap-2">
                         <UrgencyTag urgency={urgency.status} daysUntil={urgency.daysUntil} />
