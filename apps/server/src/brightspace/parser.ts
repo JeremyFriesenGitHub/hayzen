@@ -27,6 +27,7 @@ import {
   inferAssessmentKind,
   isAssessmentMissed,
   isDueAtInPast,
+  normalizeActivityName,
   parseAcademicTerm,
   parseDueAt,
   parseSyllabusDropRules,
@@ -506,8 +507,21 @@ export function parseCourseBrightspacePayload(input: {
     });
   }
 
+  // Several folders (or quizzes) can share one name; Work To Do then needs a due-date match.
+  const namesSeenTwice = (rows: ReadonlyArray<Record<string, unknown>>) => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      if (typeof r.Name !== "string") continue;
+      const key = normalizeActivityName(r.Name);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return (name: string) => (counts.get(normalizeActivityName(name)) ?? 0) > 1;
+  };
+
   // Assignments (Dropboxes)
-  for (const r of unwrapList(input.assignmentsRaw)) {
+  const assignmentRows = unwrapList(input.assignmentsRaw);
+  const folderNameShared = namesSeenTwice(assignmentRows);
+  for (const r of assignmentRows) {
     if (r.Id == null || typeof r.Name !== "string" || !r.Name.trim()) continue;
     const idStr = String(r.Id);
     const title = cleanAssessmentTitle(r.Name);
@@ -530,7 +544,13 @@ export function parseCourseBrightspacePayload(input: {
     const srcId = `src_bs_${orgId}_asmt_${idStr}` as SourceId;
     const folderOpen = r.IsHidden !== true && !isClosed && !startsLater(availability?.StartDate);
     const itemUrl = brightspaceDropboxUrl(origin, orgId, idStr, folderOpen);
-    const completion = input.completions?.find(orgId, "dropbox", r.Name, typeof r.DueDate === "string" ? r.DueDate : undefined);
+    const completion = input.completions?.find(
+      orgId,
+      "dropbox",
+      r.Name,
+      typeof r.DueDate === "string" ? r.DueDate : undefined,
+      folderNameShared(r.Name),
+    );
     const fullText = `${r.Name}\n${due?.date ? `Due: ${due.date}\n` : ""}${body}`.trim();
     sources.push({
       id: srcId,
@@ -574,7 +594,9 @@ export function parseCourseBrightspacePayload(input: {
   }
 
   // Quizzes
-  for (const r of unwrapList(input.quizzesRaw)) {
+  const quizRows = unwrapList(input.quizzesRaw).filter((r) => r.IsActive !== false);
+  const quizNameShared = namesSeenTwice(quizRows);
+  for (const r of quizRows) {
     if (r.IsActive === false || r.QuizId == null || typeof r.Name !== "string" || !r.Name.trim()) {
       continue;
     }
@@ -591,7 +613,13 @@ export function parseCourseBrightspacePayload(input: {
     const body = extractRichText(r.Description);
     const srcId = `src_bs_${orgId}_quiz_${idStr}` as SourceId;
     const itemUrl = brightspaceQuizUrl(origin, orgId, idStr);
-    const completion = input.completions?.find(orgId, "quiz", r.Name, typeof r.DueDate === "string" ? r.DueDate : undefined);
+    const completion = input.completions?.find(
+      orgId,
+      "quiz",
+      r.Name,
+      typeof r.DueDate === "string" ? r.DueDate : undefined,
+      quizNameShared(r.Name),
+    );
     const fullText = `${r.Name}\n${due?.date ? `Due: ${due.date}\n` : ""}${body}`.trim();
     sources.push({
       id: srcId,

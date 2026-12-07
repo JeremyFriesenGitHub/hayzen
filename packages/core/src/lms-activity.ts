@@ -56,7 +56,18 @@ export function parseBrightspaceMyItems(raw: unknown): { readonly items: LmsComp
 }
 
 export interface CompletionLookup {
-  readonly find: (orgId: string, activity: LmsActivityKind, name: string, due?: string) => LmsCompletion | undefined;
+  /**
+   * `ambiguous` is true when the caller has several folders (or quizzes) with this name in the org
+   * unit. Work To Do may list only one of them, so a lone item must then match the due date too, or
+   * every same-named folder would inherit its "submitted".
+   */
+  readonly find: (
+    orgId: string,
+    activity: LmsActivityKind,
+    name: string,
+    due?: string,
+    ambiguous?: boolean,
+  ) => LmsCompletion | undefined;
   readonly size: number;
 }
 
@@ -70,10 +81,10 @@ export function createCompletionLookup(items: ReadonlyArray<LmsCompletion>): Com
   }
   return {
     size: items.length,
-    find(orgId, activity, name, due) {
+    find(orgId, activity, name, due, ambiguous = false) {
       const list = byKey.get(`${orgId}|${activity}|${normalizeActivityName(name)}`);
       if (!list || list.length === 0) return undefined;
-      if (list.length === 1) return list[0];
+      if (list.length === 1 && !ambiguous) return list[0];
       const dueIso = isoOrUndefined(due);
       // Two items with one name: only trust an exact due-date match.
       return dueIso ? list.find((i) => i.due === dueIso) : undefined;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateCourseGrades } from "@hayzen/core";
+import { createCompletionLookup, evaluateCourseGrades } from "@hayzen/core";
 import {
   computeTrustedWeights,
   enrollmentToCourse,
@@ -372,5 +372,34 @@ describe("Brightspace D2L parser", () => {
     expect(grades.droppedAssessmentIds).toEqual(["asmt_bs_811_grade_1"]);
     // Labs: 100% * 20% = 20; Final: 80% * 80% = 64 -> 84%
     expect(grades.summary.earned).toBeCloseTo(84, 5);
+  });
+  it("never marks a same-named folder submitted from another folder's Work To Do item", () => {
+    const course = enrollmentToCourse(
+      { orgId: "720", code: "CS 210", name: "Synthetic Systems", term: "Fall 2026", canAccess: true },
+      0,
+      "carleton",
+    );
+    // Work To Do only lists the folder with a due date in its window; the resubmission folder
+    // shares the name but is a different hand-in the student has not made.
+    const completions = createCompletionLookup([
+      { orgId: "720", activity: "dropbox", name: "Lab Report", due: "2026-10-01T03:59:00.000Z", completedAt: "2026-09-30T20:00:00.000Z", exempt: false },
+    ]);
+    const payload = parseCourseBrightspacePayload({
+      course,
+      universityId: "carleton",
+      timezone: "America/Toronto",
+      observedAt: "2026-10-14T18:00:00.000Z",
+      assignmentsRaw: [
+        { Id: 1, Name: "Lab Report", DueDate: "2026-10-01T03:59:00Z" },
+        { Id: 2, Name: "Lab Report", DueDate: "2026-10-29T03:59:00Z" },
+        { Id: 3, Name: "Lab Report" },
+      ],
+      completions,
+    });
+    const byId = (id: string) => payload.assessments.find((a) => a.id === `asmt_bs_720_drop_${id}`)!;
+    expect(byId("1")).toMatchObject({ state: "submitted", submissionTracked: true });
+    expect(byId("2").state).toBe("upcoming");
+    expect(byId("2").submissionTracked).toBeUndefined();
+    expect(byId("3").submissionTracked).toBeUndefined();
   });
 });
