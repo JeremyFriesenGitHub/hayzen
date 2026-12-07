@@ -1,6 +1,6 @@
 import type { Assessment, AssessmentKind, AssessmentState, CourseColor, CourseId, DueAt, IsoDate } from "@hayzen/contracts";
 import { getLocalParts } from "@hayzen/core";
-import { AlertCircle, Check, Trash2 } from "lucide-react";
+import { AlertCircle, Check, ExternalLink, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
@@ -17,6 +17,7 @@ import { Input } from "~/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Textarea } from "~/components/ui/textarea";
 import { COURSE_COLOR, cx, makeDueAt, parseScoreInput, submittedLabel } from "~/lib/format";
+import { openExternal } from "~/lib/external";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useUi, type EditorRequest } from "~/state/store";
 import { DatePicker, TimeSelect } from "./controls";
@@ -294,10 +295,17 @@ function ItemEditor({ req, close }: { readonly req: Extract<EditorRequest, { kin
 
           {assessment?.submissionTracked && (
             <Field label="Status">
-              <p className="text-[0.8125rem] text-fg-muted">
-                {trackedStatus(assessment, settings?.timezone)}
-                <span className="block text-xs text-fg-subtle">Brightspace reports this one, so it updates on each sync.</span>
-              </p>
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-[0.8125rem] text-fg-muted">
+                  {trackedStatus(assessment, settings?.timezone)}
+                  <span className="block text-xs text-fg-subtle">Brightspace reports this one, so it updates on each sync.</span>
+                </p>
+                {assessment.url && (
+                  <Button type="button" size="xs" variant="outline" className="flex-none" onClick={() => openExternal(assessment.url)}>
+                    <ExternalLink /> Open on Brightspace
+                  </Button>
+                )}
+              </div>
             </Field>
           )}
 
