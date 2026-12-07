@@ -2,6 +2,7 @@ import type { MaterialAnnotation } from "@hayzen/contracts";
 import { simplifyInkPoints } from "@hayzen/core";
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { drawAnnotations, drawStroke, HIGHLIGHTER_WIDTH, HIGHLIGHTERS, PEN_COLORS, PEN_WIDTHS, type Point } from "./ink";
+import { isPalmContact, pen } from "./palm";
 
 export type Tool =
   | { readonly kind: "pen"; readonly color: string; readonly width: number }
@@ -38,7 +39,8 @@ function strokeStyle(tool: Tool): { color: string; width: number; highlighter: b
 
 /**
  * The writing layer over one page: committed ink below, the stroke in progress on top.
- * Apple Pencil (and a mouse) always writes; a finger scrolls unless `fingerDraws` is on.
+ * Apple Pencil (and a mouse) always writes; a finger scrolls unless `fingerDraws` is on, and even then
+ * never while the Pencil is in use (see palm.ts).
  */
 export function InkSurface({
   annotations,
@@ -61,7 +63,7 @@ export function InkSurface({
 }) {
   const baseRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
-  const gesture = useRef<{ pointerId: number; points: Array<[number, number]>; frame: number } | null>(null);
+  const gesture = useRef<{ pointerId: number; touch: boolean; points: Array<[number, number]>; frame: number } | null>(null);
   const clearFrame = useRef(0);
   const penDownRef = useRef(onPenDown);
   penDownRef.current = onPenDown;
@@ -123,7 +125,23 @@ export function InkSurface({
     ctx.clearRect(0, 0, canvas.width, canvas.height);
   };
 
-  const accepts = (e: ReactPointerEvent) => e.pointerType !== "touch" || fingerDraws;
+  // A finger writes only when it's alone on the glass, fingertip-sized, and the Pencil isn't in use.
+  const accepts = (e: ReactPointerEvent) =>
+    e.pointerType !== "touch" || (fingerDraws && !pen.active() && pen.touchCount <= 1 && !isPalmContact(e.nativeEvent));
+
+  /** Throw away a finger stroke that turned out to be the hand: nothing reaches the page. */
+  const dropTouchStroke = () => {
+    const g = gesture.current;
+    if (!g?.touch) return;
+    if (g.frame) cancelAnimationFrame(g.frame);
+    gesture.current = null;
+    penDownRef.current?.(false);
+    clearLive();
+  };
+  const dropRef = useRef(dropTouchStroke);
+  dropRef.current = dropTouchStroke;
+  // The Pencil landing, or a second contact, means the "finger" writing was a resting hand.
+  useEffect(() => pen.subscribe(() => (pen.isDown || pen.touchCount > 1) && dropRef.current()), []);
 
   return (
     <>
@@ -142,7 +160,7 @@ export function InkSurface({
           }
           e.currentTarget.setPointerCapture(e.pointerId);
           const p = toPoint(e);
-          gesture.current = { pointerId: e.pointerId, points: [p], frame: 0 };
+          gesture.current = { pointerId: e.pointerId, touch: e.pointerType === "touch", points: [p], frame: 0 };
           onPenDown?.(true);
           if (tool.kind === "eraser") onErase(p);
           else gesture.current.frame = requestAnimationFrame(paintLive);
@@ -150,6 +168,10 @@ export function InkSurface({
         onPointerMove={(e) => {
           const g = gesture.current;
           if (!g || g.pointerId !== e.pointerId) return;
+          if (g.touch && isPalmContact(e.nativeEvent)) {
+            dropTouchStroke();
+            return;
+          }
           const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
           for (const ev of events.length > 0 ? events : [e.nativeEvent]) {
             const p = toPoint(ev);

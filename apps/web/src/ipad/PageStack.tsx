@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { observeResize } from "~/lib/observeResize";
+import { isPalmContact, pen, scrollBeforePalm, type TouchStart } from "./palm";
 
 export interface PageStackHandle {
   readonly scrollToPage: (page: number) => void;
@@ -11,8 +12,8 @@ const GAP = 16;
 
 /**
  * A vertical stack of pages, the way a notebook app scrolls: fit-to-width, pinch to zoom, only the
- * pages near the screen rendered. The Pencil never scrolls it; a palm resting on the glass while
- * the Pencil writes doesn't either.
+ * pages near the screen rendered. The Pencil never scrolls it, and neither does the hand holding
+ * it (see palm.ts).
  */
 export function PageStack({
   count,
@@ -124,16 +125,73 @@ export function PageStack({
     el.scrollTop = target.top;
   }, [zoom]);
 
-  // Pencil never scrolls; palms can't scroll mid-stroke; two fingers pinch-zoom the whole stack.
+  // What each touch on the glass found when it landed, and whether it's the hand holding the Pencil.
+  const touches = useRef(new Map<number, TouchStart & { hand: boolean }>());
+
+  // Pencil down: put back whatever the resting hand scrolled, then hold the page still while writing.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    let wasDown = false;
+    const off = pen.subscribe(() => {
+      if (pen.isDown === wasDown) return;
+      wasDown = pen.isDown;
+      if (wasDown) {
+        const back = scrollBeforePalm(touches.current.values(), pen.now());
+        if (back) {
+          el.scrollTop = back.top;
+          el.scrollLeft = back.left;
+        }
+        for (const t of touches.current.values()) t.hand = true;
+        el.style.overflow = "hidden";
+      } else {
+        el.style.overflow = "";
+      }
+    });
+    return () => {
+      off();
+      el.style.overflow = "";
+    };
+  }, []);
+
+  // The Pencil never scrolls, the hand writing with it never scrolls or zooms, and two fingers
+  // pinch-zoom the whole stack.
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
     let pinch: { dist: number; zoom: number; midX: number; midY: number; scale: number } | null = null;
-    const isStylus = (e: TouchEvent) => Array.from(e.touches).some((t) => (t as Touch & { touchType?: string }).touchType === "stylus");
+    const touchType = (t: Touch) => (t as Touch & { touchType?: string }).touchType;
+    const isStylus = (e: TouchEvent) => Array.from(e.touches).some((t) => touchType(t) === "stylus");
     const distance = (e: TouchEvent) => Math.hypot(e.touches[0]!.clientX - e.touches[1]!.clientX, e.touches[0]!.clientY - e.touches[1]!.clientY);
+    /** A palm can widen as it settles, so look again on every event; once a hand, always a hand. */
+    const handOnGlass = (e: TouchEvent) => {
+      let hand = false;
+      for (const t of Array.from(e.touches)) {
+        const known = touches.current.get(t.identifier);
+        if (known && !known.hand && isPalmContact(t)) known.hand = true;
+        if (known?.hand) hand = true;
+      }
+      return hand;
+    };
+    const dropPinch = () => {
+      pinch = null;
+      if (column.current) column.current.style.transform = "";
+    };
     const onStart = (e: TouchEvent) => {
-      if (isStylus(e) || penDownRef.current) {
+      if (isStylus(e)) {
         e.preventDefault();
+        return;
+      }
+      const busy = penDownRef.current || pen.active();
+      // A touch whose page unmounted under it never reports its end here; forget it.
+      const live = new Set(Array.from(e.touches, (t) => t.identifier));
+      for (const id of touches.current.keys()) if (!live.has(id)) touches.current.delete(id);
+      for (const t of Array.from(e.changedTouches)) {
+        touches.current.set(t.identifier, { at: pen.now(), top: el.scrollTop, left: el.scrollLeft, hand: busy || isPalmContact(t) });
+      }
+      // Not preventDefault here: a finger tap on a button inside the stack must still click.
+      if (handOnGlass(e)) {
+        dropPinch();
         return;
       }
       if (e.touches.length === 2) {
@@ -148,8 +206,10 @@ export function PageStack({
       }
     };
     const onMove = (e: TouchEvent) => {
-      if (isStylus(e) || penDownRef.current) {
-        e.preventDefault();
+      if (isStylus(e) || penDownRef.current || handOnGlass(e)) {
+        // Cancelling the first move is what stops Safari from starting a scroll.
+        if (e.cancelable) e.preventDefault();
+        dropPinch();
         return;
       }
       if (!pinch || e.touches.length !== 2 || !column.current) return;
@@ -159,6 +219,7 @@ export function PageStack({
       column.current.style.transform = `scale(${pinch.scale})`;
     };
     const onEnd = (e: TouchEvent) => {
+      for (const t of Array.from(e.changedTouches)) touches.current.delete(t.identifier);
       if (!pinch || e.touches.length >= 2) return;
       const p = pinch;
       pinch = null;

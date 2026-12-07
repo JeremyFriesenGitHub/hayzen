@@ -4,6 +4,7 @@ import "./ipad.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { IpadApp } from "./IpadApp";
+import { installPenTracker } from "./palm";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root");
@@ -13,6 +14,9 @@ const dark = window.matchMedia("(prefers-color-scheme: dark)");
 const applyScheme = () => document.documentElement.classList.toggle("dark", dark.matches);
 applyScheme();
 dark.addEventListener("change", applyScheme);
+
+// Before any page renders: the Pencil-vs-hand rules need to have seen every pointer.
+installPenTracker();
 
 createRoot(root).render(
   <StrictMode>

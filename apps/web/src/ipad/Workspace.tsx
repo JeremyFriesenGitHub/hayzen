@@ -14,6 +14,7 @@ import { isWritable, Library, needsDownload } from "./Library";
 import { MaterialDocument, NotebookDocument, Notice, type WritingProps } from "./MaterialDocument";
 import { NoteSheet, type NoteDraft } from "./NoteSheet";
 import type { PageStackHandle } from "./PageStack";
+import { pen } from "./palm";
 import { clampRatio, EmptyPane, PaneBar, PaneFrame, SplitDivider, type Side } from "./Panes";
 import { Toolbar, ToolButton } from "./Toolbar";
 
@@ -22,6 +23,7 @@ const RIGHT_KEY = "hayzen.ipad.openRight";
 const SPLIT_KEY = "hayzen.ipad.split";
 const RATIO_KEY = "hayzen.ipad.splitRatio";
 const FINGER_KEY = "hayzen.ipad.fingerDraws";
+const PENCIL_KEY = "hayzen.ipad.pencilSeen";
 /** The desktop drops a view it hasn't heard about for a while, so re-announce while idle. */
 const HEARTBEAT_MS = 60_000;
 const ANNOUNCE_MS = 120;
@@ -252,6 +254,18 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
   const [penWidth, setPenWidth] = useState<number>(PEN_WIDTHS[1]);
   const [highlighter, setHighlighter] = useState(0);
   const [fingerDraws, setFingerDraws] = useState(() => readPref(FINGER_KEY) === "1");
+  // The first time a Pencil ever writes, fingers go back to scrolling, so a resting hand can't draw.
+  // Turning finger writing back on after that is the student's call.
+  useEffect(
+    () =>
+      pen.subscribe(() => {
+        if (!pen.isDown || readPref(PENCIL_KEY)) return;
+        writePref(PENCIL_KEY, "1");
+        setFingerDraws(false);
+        writePref(FINGER_KEY, "0");
+      }),
+    [],
+  );
   const ink = useInkActions(sync);
 
   // ── Lasso → Ask Hayzen ──
