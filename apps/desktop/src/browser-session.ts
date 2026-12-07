@@ -182,7 +182,14 @@ export function createElectronBrightspaceBridge(
   const configuredPartitions = new Map<string, Session>();
   /** Resolves once the vault's saved session cookies are back in the partition. */
   const restoredPartitions = new Map<string, Promise<void>>();
-  const saveSessionCookies = new Map<string, () => Promise<void>>();
+  const cookieVaultHandles = new Map<
+    string,
+    {
+      readonly save: () => Promise<void>;
+      readonly beginClear: () => void;
+      readonly endClear: () => void;
+    }
+  >();
   const windowSlots = new Map<string, OriginWindowSlot>();
   const slotLocks = new KeyedLock();
   let activeSignInWindow: BrowserWindow | null = null;
@@ -239,19 +246,42 @@ export function createElectronBrightspaceBridge(
       // A broken snapshot only means signing in again.
     }
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let version = 0;
+    let clearingCount = 0;
+    const cancelPending = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
     const save = async () => {
+      if (clearingCount > 0) return;
+      cancelPending();
+      const v = ++version;
       try {
-        vault.save(key, pickSessionCookies(await bsSession.cookies.get({})));
+        const cookies = pickSessionCookies(await bsSession.cookies.get({}));
+        if (clearingCount > 0 || version !== v) return;
+        vault.save(key, cookies);
       } catch {
         // Non-fatal: the next cookie change retries.
       }
     };
-    saveSessionCookies.set(partition, save);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    cookieVaultHandles.set(partition, {
+      save,
+      beginClear() {
+        clearingCount += 1;
+        version += 1;
+        cancelPending();
+      },
+      endClear() {
+        clearingCount = Math.max(0, clearingCount - 1);
+        version += 1;
+        cancelPending();
+      },
+    });
     bsSession.cookies.on("changed", (_event, cookie) => {
       // Cookies with an expiry already survive restarts in Chromium's own store.
-      if (cookie.expirationDate !== undefined) return;
-      clearTimeout(timer);
+      if (clearingCount > 0 || cookie.expirationDate !== undefined) return;
+      cancelPending();
       timer = setTimeout(() => void save(), 1_000);
     });
   };
@@ -1056,7 +1086,7 @@ export function createElectronBrightspaceBridge(
         settled = true;
         try {
           await bsSession.cookies.flushStore();
-          await saveSessionCookies.get(partitionOf(universityId))?.();
+          await cookieVaultHandles.get(partitionOf(universityId))?.save();
         } catch {
           // Non-fatal flush error
         }
@@ -1142,11 +1172,22 @@ export function createElectronBrightspaceBridge(
 
   const clearSession = async (universityId: UniversityId): Promise<void> => {
     destroyAllSyncWindows(universityId);
+    const safeUniId = getUniversity(universityId).id;
+    const partition = partitionOf(universityId);
+    if (!configuredPartitions.has(partition)) {
+      cookieVault?.clear(safeUniId);
+    }
     const bsSession = await getReadySession(universityId);
-    await bsSession.clearStorageData({
-      storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"],
-    });
-    cookieVault?.clear(getUniversity(universityId).id);
+    const vaultHandle = cookieVaultHandles.get(partition);
+    vaultHandle?.beginClear();
+    try {
+      await bsSession.clearStorageData({
+        storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"],
+      });
+      cookieVault?.clear(safeUniId);
+    } finally {
+      vaultHandle?.endClear();
+    }
   };
 
   const executePortalFetch = async (

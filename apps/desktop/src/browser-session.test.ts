@@ -270,6 +270,7 @@ describe("session cookie vault", () => {
     mockSession.cookies.get.mockImplementation(async () => []);
     mockSession.cookies.set.mockImplementation(async () => undefined);
     mockSession.cookies.on.mockReset();
+    mockSession.clearStorageData.mockImplementation(async () => undefined);
   });
 
   it("restores saved session cookies before the first session check reads the jar", async () => {
@@ -310,5 +311,87 @@ describe("session cookie vault", () => {
     await bridge.clearSession("carleton");
     expect(mockSession.clearStorageData).toHaveBeenCalled();
     expect(vault.clear).toHaveBeenCalledWith("carleton");
+  });
+
+  it("cancels a pending debounced save and ignores removal events during clearSession", async () => {
+    vi.useFakeTimers();
+    const vault = { load: vi.fn(() => []), save: vi.fn(), clear: vi.fn() };
+    mockSession.cookies.get.mockImplementation(async () => [{ ...saved, session: true }]);
+    const bridge = createElectronBrightspaceBridge(() => null, vault);
+    await bridge.hasSessionCookies!("carleton");
+    const onChanged = mockSession.cookies.on.mock.calls[0]![1] as (e: unknown, c: { expirationDate?: number }) => void;
+
+    // A session cookie changed just before sign-out, arming the 1s debounce timer.
+    onChanged({}, {});
+    // Chromium also emits cookie-changed removal events while clearStorageData runs.
+    mockSession.clearStorageData.mockImplementation(async () => {
+      onChanged({}, {});
+    });
+
+    await bridge.clearSession("carleton");
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(vault.clear).toHaveBeenCalledWith("carleton");
+    expect(vault.save).not.toHaveBeenCalled();
+  });
+
+  it("never lets an in-flight save resurrect cookies after clearSession", async () => {
+    vi.useFakeTimers();
+    const vault = { load: vi.fn(() => []), save: vi.fn(), clear: vi.fn() };
+    let resolveCookiesGet!: (cookies: unknown[]) => void;
+    const bridge = createElectronBrightspaceBridge(() => null, vault);
+    await bridge.hasSessionCookies!("carleton");
+    const onChanged = mockSession.cookies.on.mock.calls[0]![1] as (e: unknown, c: { expirationDate?: number }) => void;
+
+    // Next cookies.get() (inside the debounced save) hangs until after clearSession completes.
+    mockSession.cookies.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCookiesGet = resolve;
+        }),
+    );
+
+    onChanged({}, {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(resolveCookiesGet).toBeDefined();
+
+    await bridge.clearSession("carleton");
+    expect(vault.clear).toHaveBeenCalledWith("carleton");
+
+    // Pre-clear cookies finally arrive from Chromium: must NOT overwrite the cleared vault.
+    resolveCookiesGet([{ ...saved, session: true }]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(vault.save).not.toHaveBeenCalled();
+  });
+
+  it("never lets an older slow save overwrite a newer save", async () => {
+    vi.useFakeTimers();
+    const vault = { load: vi.fn(() => []), save: vi.fn(), clear: vi.fn() };
+    const bridge = createElectronBrightspaceBridge(() => null, vault);
+    await bridge.hasSessionCookies!("carleton");
+    const onChanged = mockSession.cookies.on.mock.calls[0]![1] as (e: unknown, c: { expirationDate?: number }) => void;
+
+    let resolveFirst!: (cookies: unknown[]) => void;
+    let resolveSecond!: (cookies: unknown[]) => void;
+    mockSession.cookies.get
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+
+    onChanged({}, {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    onChanged({}, {});
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const fresh = { ...saved, value: "fresh-token" };
+    resolveSecond([{ ...fresh, session: true }]);
+    await Promise.resolve();
+    resolveFirst([{ ...saved, value: "stale-token", session: true }]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(vault.save).toHaveBeenCalledTimes(1);
+    expect(vault.save).toHaveBeenLastCalledWith("carleton", [fresh]);
   });
 });
