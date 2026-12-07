@@ -18,6 +18,7 @@ const LINKS = [
   { href: "#how", label: "How it works" },
   { href: "#features", label: "Features" },
   { href: "#universities", label: "Universities" },
+  { href: "#themes", label: "Themes" },
   { href: "#feedback", label: "Feedback" },
   { href: "#faq", label: "FAQ" },
 ];

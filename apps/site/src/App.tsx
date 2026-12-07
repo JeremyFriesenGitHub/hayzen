@@ -7,6 +7,7 @@ import { Footer } from "@/components/sections/footer";
 import { Hero } from "@/components/sections/hero";
 import { HowItWorks } from "@/components/sections/how-it-works";
 import { Nav } from "@/components/sections/nav";
+import { Themes } from "@/components/sections/themes";
 import { Universities } from "@/components/sections/universities";
 
 export function App() {
@@ -22,6 +23,7 @@ export function App() {
         <Features />
         <Computes />
         <Universities />
+        <Themes />
         <Download />
         <Feedback />
         <Faq />
