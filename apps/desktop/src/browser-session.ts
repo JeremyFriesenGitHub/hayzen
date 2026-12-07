@@ -171,7 +171,8 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
   let activeSignInWindow: BrowserWindow | null = null;
 
   const getPersistentSession = (universityId: UniversityId): Session => {
-    const partition = `${PARTITION_PREFIX}${universityId}`;
+    const safeUniId = getUniversity(universityId).id;
+    const partition = `${PARTITION_PREFIX}${safeUniId}`;
     const cached = configuredPartitions.get(partition);
     if (cached) return cached;
 
@@ -503,7 +504,11 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         }
         void (async () => {
           const dom = await inspectSsoPage(win, opts.ssoButtonPattern);
-          if (settled || opts.isCancelled() || win.isDestroyed()) return;
+          if (settled) return;
+          if (opts.isCancelled() || win.isDestroyed()) {
+            finish("cancelled", "");
+            return;
+          }
 
           const state = classifySsoPageState({
             url: dom.url,
@@ -527,7 +532,11 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
               // Brightspace /d2l/home returns an HTTP 200 JS-redirect stub when unauthenticated.
               // Verify real API auth before accepting /d2l/home as landed.
               const authed = await verifyAuthenticatedInWindow(win).catch(() => false);
-              if (settled || opts.isCancelled() || win.isDestroyed()) return;
+              if (settled) return;
+              if (opts.isCancelled() || win.isDestroyed()) {
+                finish("cancelled", "");
+                return;
+              }
               if (authed) {
                 finish("landed", dom.url);
               } else {
@@ -542,7 +551,11 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
             // Brief settle so immediate SPA/client-side redirects (e.g. uAchieve /dashboard -> SAML) aren't missed.
             clearPendingTimer();
             pendingTimer = setTimeout(() => {
-              if (settled || opts.isCancelled() || win.isDestroyed()) return;
+              if (settled) return;
+              if (opts.isCancelled() || win.isDestroyed()) {
+                finish("cancelled", "");
+                return;
+              }
               if (wc.isLoading()) return;
               const cur = wc.getURL();
               if (isPortalOriginReady(cur, opts.expectedOrigin)) {
@@ -557,7 +570,12 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
             clearPendingTimer();
             if (autoPostNudgeCount < 3) {
               pendingTimer = setTimeout(() => {
-                if (settled || opts.isCancelled() || win.isDestroyed() || wc.isLoading()) return;
+                if (settled) return;
+                if (opts.isCancelled() || win.isDestroyed()) {
+                  finish("cancelled", "");
+                  return;
+                }
+                if (wc.isLoading()) return;
                 autoPostNudgeCount += 1;
                 void wc
                   .executeJavaScript(
@@ -598,7 +616,12 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
             // Confirm no immediate auto-navigation fires before declaring interactive sign-in required.
             clearPendingTimer();
             pendingTimer = setTimeout(() => {
-              if (settled || opts.isCancelled() || win.isDestroyed() || wc.isLoading()) return;
+              if (settled) return;
+              if (opts.isCancelled() || win.isDestroyed()) {
+                finish("cancelled", "");
+                return;
+              }
+              if (wc.isLoading()) return;
               finish("needs_reauth", wc.getURL());
             }, 450);
             return;
@@ -607,7 +630,12 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
           // transit_other: wait for next hop, with an idle fallback so we don't hang until overall timeout.
           clearPendingTimer();
           pendingTimer = setTimeout(() => {
-            if (settled || opts.isCancelled() || win.isDestroyed() || wc.isLoading()) return;
+            if (settled) return;
+            if (opts.isCancelled() || win.isDestroyed()) {
+              finish("cancelled", "");
+              return;
+            }
+            if (wc.isLoading()) return;
             const cur = wc.getURL();
             const isReady = opts.isBrightspace
               ? isBrightspaceHomeUrl(cur, opts.universityId)
@@ -733,15 +761,22 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       const win = createHiddenWindow(bsSession);
       slot.win = win;
 
-      const chain = await waitForSsoChain(win, {
-        entryUrl: `${origin}/d2l/home`,
-        expectedOrigin: origin,
-        universityId,
-        isBrightspace: true,
-        ssoButtonPattern: uni.lms?.ssoButtonPattern,
-        isCancelled: () => slot.generation !== gen,
-        signal,
-      });
+      let chain: Awaited<ReturnType<typeof waitForSsoChain>>;
+      try {
+        chain = await waitForSsoChain(win, {
+          entryUrl: `${origin}/d2l/home`,
+          expectedOrigin: origin,
+          universityId,
+          isBrightspace: true,
+          ssoButtonPattern: uni.lms?.ssoButtonPattern,
+          isCancelled: () => slot.generation !== gen,
+          signal,
+        });
+      } catch (err) {
+        if (slot.win === win) destroySlot(slot);
+        else if (!win.isDestroyed()) win.destroy();
+        throw err;
+      }
 
       if (slot.generation !== gen || win.isDestroyed() || chain.outcome === "cancelled") {
         if (slot.win === win) destroySlot(slot);
@@ -763,10 +798,16 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
 
     slot.acquiring = acquisition;
     try {
-      return await acquisition;
+      const res = await acquisition;
+      return res;
     } finally {
       if (slot.acquiring === acquisition) {
         slot.acquiring = null;
+      }
+      // Safety net: if a caller (e.g. beginSync) never starts a fetch or crashes before endSync,
+      // the hidden window still self-destructs to keep idle RAM at 0 MB.
+      if (slot.win && !slot.win.isDestroyed() && slot.inFlight === 0 && !slot.acquiring) {
+        scheduleSlotIdleTeardown(slot, 60_000);
       }
     }
   };
@@ -871,7 +912,9 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
     } finally {
       if (slot.inFlight === 0) {
         destroySlot(slot);
-        windowSlots.delete(slotKey);
+        if (windowSlots.get(slotKey) === slot) {
+          windowSlots.delete(slotKey);
+        }
       }
     }
   };
@@ -1157,23 +1200,46 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       }
 
       if (slot.win) {
-        const prev = slot.win;
-        slot.win = null;
-        if (!prev.isDestroyed()) prev.destroy();
+        if (slot.inFlight === 0 || slot.win.isDestroyed()) {
+          const prev = slot.win;
+          slot.win = null;
+          if (!prev.isDestroyed()) prev.destroy();
+        } else {
+          await new Promise<void>((resolve) => {
+            const deadline = Date.now() + 5_000;
+            const check = () => {
+              if (slot.inFlight === 0 || Date.now() >= deadline) resolve();
+              else setTimeout(check, 25);
+            };
+            check();
+          });
+          if (slot.win) {
+            const prev = slot.win;
+            slot.win = null;
+            if (!prev.isDestroyed()) prev.destroy();
+          }
+        }
       }
 
       const gen = ++slot.generation;
       const win = createHiddenWindow(bsSession);
       slot.win = win;
 
-      const chain = await waitForSsoChain(win, {
-        entryUrl: opts.entryUrl,
-        expectedOrigin: opts.expectedOrigin,
-        universityId,
-        isBrightspace: false,
-        isCancelled: () => slot.generation !== gen,
-        signal,
-      });
+      let chain: Awaited<ReturnType<typeof waitForSsoChain>>;
+      try {
+        chain = await waitForSsoChain(win, {
+          entryUrl: opts.entryUrl,
+          expectedOrigin: opts.expectedOrigin,
+          universityId,
+          isBrightspace: false,
+          isCancelled: () => slot.generation !== gen,
+          signal,
+        });
+      } catch (err) {
+        if (slot.win === win) destroySlot(slot);
+        else if (!win.isDestroyed()) win.destroy();
+        throw err;
+      }
 
       if (slot.generation !== gen || win.isDestroyed() || chain.outcome === "cancelled") {
         if (slot.win === win) destroySlot(slot);
@@ -1192,12 +1258,17 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       return { win, redirectedToSso: false, landedUrl: chain.landedUrl };
     });
 
-    slot.acquiring = acquisition;
+    if (!slot.acquiring) {
+      slot.acquiring = acquisition;
+    }
     try {
       return await acquisition;
     } finally {
       if (slot.acquiring === acquisition) {
         slot.acquiring = null;
+      }
+      if (slot.win && !slot.win.isDestroyed() && slot.inFlight === 0 && !slot.acquiring) {
+        scheduleSlotIdleTeardown(slot, 60_000);
       }
     }
   };
