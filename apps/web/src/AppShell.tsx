@@ -154,6 +154,11 @@ function TopBar() {
     else if (!threadId) title = "New chat";
   }
 
+  // The window title (taskbar, Alt+Tab, window switcher) names the page or thread too.
+  useEffect(() => {
+    document.title = title === "Hayzen" ? "Hayzen" : `${title} · Hayzen`;
+  }, [title]);
+
   return (
     <header
       className={cx(
