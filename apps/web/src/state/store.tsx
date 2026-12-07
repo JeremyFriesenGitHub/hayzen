@@ -16,9 +16,11 @@ import type {
   SourceId,
   SyncProgressEvent,
   TaskId,
+  ThemePack,
   ThreadId,
   UniversityId,
 } from "@hayzen/contracts";
+import { themePackMode, validateThemePack } from "@hayzen/core";
 import {
   createContext,
   useCallback,
@@ -40,6 +42,8 @@ import {
 import { setClockFormat } from "~/lib/format";
 import { OfflinePreviewTransport } from "~/rpc/offline";
 import { contextItemKey, MAX_CONTEXT_ITEMS, readFilePayload } from "~/lib/studyContext";
+import { activeThemePack, cacheThemePack, paintThemePack, readCachedThemePack } from "~/lib/themePacks";
+import { ensureThemeLayers, startThemeEffects } from "~/lib/themeEffects";
 
 export interface HayzenStore {
   readonly transport: RpcTransport;
@@ -119,11 +123,23 @@ function systemTheme(): ResolvedTheme {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
-/** Applies light/dark to <html> and caches it so the next launch paints in the right colours. */
+/** The validated theme pack being painted, if any, and the last preference and palette applied. */
+let activePack: ThemePack | null = null;
+let lastPref: ThemePreference = "dark";
+let lastAppearance: Appearance = DEFAULT_APPEARANCE;
+
+/**
+ * Applies light/dark to <html> and caches it so the next launch paints in the right colours.
+ * A theme pack with only one appearance forces it (the student's preference is still what's cached).
+ */
 export function applyTheme(pref: ThemePreference): ResolvedTheme {
-  const resolved = pref === "system" ? systemTheme() : pref;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.classList.toggle("dark", resolved === "dark");
+  lastPref = pref;
+  const preferred = pref === "system" ? systemTheme() : pref;
+  const resolved = activePack ? themePackMode(activePack, preferred) : preferred;
+  const root = document.documentElement;
+  root.dataset.theme = resolved;
+  root.classList.toggle("dark", resolved === "dark");
+  paintThemePack(root as unknown as Parameters<typeof paintThemePack>[0], activePack, resolved);
   void window.hayzen?.setTitleBarTheme?.(resolved === "dark").catch(() => undefined);
   try {
     localStorage.setItem(THEME_CACHE_KEY, pref);
@@ -133,13 +149,20 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
   return resolved;
 }
 
-/** Applies palette, contrast and text size (styles/themes.css) and caches them for the next launch. */
-export function applyAppearance(a: Appearance): void {
+function applyPalette(): void {
   const root = document.documentElement;
   // Never set data-theme-id: t3code.css maps html[data-theme-id] to --app-theme-* vars Hayzen does not define.
   delete root.dataset.themeId;
-  if (a.themeId === "hayzen") delete root.dataset.palette;
-  else root.dataset.palette = a.themeId;
+  if (activePack) root.dataset.palette = "pack";
+  else if (lastAppearance.themeId === "hayzen") delete root.dataset.palette;
+  else root.dataset.palette = lastAppearance.themeId;
+}
+
+/** Applies palette, contrast and text size (styles/themes.css) and caches them for the next launch. */
+export function applyAppearance(a: Appearance): void {
+  const root = document.documentElement;
+  lastAppearance = a;
+  applyPalette();
   root.dataset.contrast = a.contrast;
   root.dataset.textSize = a.textSize;
   try {
@@ -147,6 +170,18 @@ export function applyAppearance(a: Appearance): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * Paints a theme pack over the palette (null switches back to the stock palette). The pack is
+ * validated again here and cached so the next launch paints it before React mounts.
+ */
+export function applyThemePack(pack: ThemePack | null): void {
+  const checked = pack ? validateThemePack(pack) : null;
+  activePack = checked?.ok ? checked.pack : null;
+  cacheThemePack(activePack);
+  applyPalette();
+  applyTheme(lastPref);
 }
 
 /** Called before first render: paint with the cached preference (dark by default). */
@@ -166,8 +201,11 @@ export function bootTheme(): void {
   } catch {
     // ignore
   }
-  applyTheme(pref);
+  ensureThemeLayers();
+  activePack = readCachedThemePack();
   applyAppearance(appearance);
+  applyTheme(pref);
+  startThemeEffects();
 }
 
 function readFlag(key: string, fallback: boolean): boolean {
@@ -674,6 +712,19 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     if (!themeId || !contrast || !textSize) return;
     applyAppearance({ themeId, contrast, textSize });
   }, [themeId, contrast, textSize]);
+
+  // Theme pack: the installed pack in use, validated, painted over the palette. Waits for settings
+  // so the boot cache isn't cleared before they load; repaints only when the pack itself changes.
+  const settingsLoaded = settings !== null;
+  const installedThemes = settings?.installedThemes;
+  const themePackId = settings?.themePackId;
+  const themePackJson = useMemo(
+    () => (settingsLoaded ? JSON.stringify(activeThemePack({ installedThemes: installedThemes ?? [], themePackId: themePackId ?? null })) : null),
+    [settingsLoaded, installedThemes, themePackId],
+  );
+  useEffect(() => {
+    if (themePackJson !== null) applyThemePack(JSON.parse(themePackJson) as ThemePack | null);
+  }, [themePackJson]);
 
   // 12/24-hour clock for every time Hayzen prints. Set during render so this pass already uses it.
   if (settings?.clock) setClockFormat(settings.clock);

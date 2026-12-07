@@ -52,7 +52,7 @@ function useFirstRun(): FirstRunDecision {
 /** Setup gets the whole window: no sidebar or workspace bars, just a strip to drag the frameless window by. */
 function WelcomeShell() {
   return (
-    <div className="flex h-full flex-col bg-bg">
+    <div className="hz-stage flex h-full flex-col bg-bg">
       <div className="drag-region h-(--titlebar-h) flex-none" />
       <main id="main" className="min-h-0 flex-1 overflow-y-auto">
         <Outlet />
@@ -88,7 +88,7 @@ function Boot() {
     problem = true;
   }
   return (
-    <div className="grid h-full place-items-center bg-bg p-6">
+    <div className="hz-stage grid h-full place-items-center bg-bg p-6">
       <div className="card w-full max-w-sm px-7 py-6 text-center">
         <img src="./icon.png" alt="" width={36} height={36} className="mx-auto mb-3 size-9 rounded-[9px]" />
         <h1 className="text-[0.95rem] font-semibold tracking-tight">{title}</h1>
@@ -261,7 +261,7 @@ export function AppShell() {
   const isAssistant = location === "/";
   const sideMaximized = sideView.open && sideView.maximized;
   return (
-    <div className="flex h-full bg-bg">
+    <div className="hz-stage flex h-full bg-bg">
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />

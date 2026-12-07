@@ -1,4 +1,4 @@
-import { HayzenRpcError } from "@hayzen/contracts/protocol";
+import { HayzenRpcError, THEME_PACK_MAX_INSTALLED } from "@hayzen/contracts/protocol";
 import type {
   AppSettings,
   Assessment,
@@ -10,11 +10,37 @@ import type {
   SemesterView,
   Task,
   TaskId,
+  ThemePack,
 } from "@hayzen/contracts";
-import { createDemoSemester, listUniversitySummaries, semesterCalendarFile } from "@hayzen/core";
+import { createDemoSemester, listUniversitySummaries, semesterCalendarFile, validateThemePack } from "@hayzen/core";
 import { DEFAULT_NOTIFICATION_PREFS } from "~/lib/notifications";
 import type { RpcTransport, StreamHandlers, StreamMethodName, TransportStatus, UnaryMethodName } from "./client";
 import { OfflineStudyData } from "./offline-study";
+
+/** The look survives a reload in the preview: palette, installed theme packs and the one in use. */
+const OFFLINE_LOOK_KEY = "hayzen.offline.look";
+type OfflineLook = Pick<AppSettings, "themeId" | "installedThemes" | "themePackId">;
+
+/** Reads the saved look back, dropping any theme that no longer validates (the file is untrusted). */
+export function readOfflineLook(raw: string | null): Partial<OfflineLook> {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown>;
+    const installedThemes = Array.isArray(v.installedThemes)
+      ? v.installedThemes
+          .map((t) => validateThemePack(t))
+          .filter((r): r is { ok: true; pack: ThemePack } => r.ok)
+          .map((r) => r.pack)
+          .slice(0, THEME_PACK_MAX_INSTALLED)
+      : [];
+    const themePackId = typeof v.themePackId === "string" && installedThemes.some((t) => t.id === v.themePackId) ? v.themePackId : null;
+    const stock = ["hayzen", "paper", "grove", "ocean", "ember", "iris", "rose"] as const;
+    const themeId = stock.find((id) => id === v.themeId);
+    return { installedThemes, themePackId, ...(themeId ? { themeId } : {}) };
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Offline preview: used ONLY when `vite dev` runs with no Hayzen server to talk to.
@@ -43,6 +69,7 @@ export class OfflinePreviewTransport implements RpcTransport {
     universityId: "carleton",
     mcpEnabled: false,
     onboardingCompletedAt: null,
+    ...readOfflineLook(readStorage(OFFLINE_LOOK_KEY)),
   };
   private readonly revisionListeners = new Set<(e: RpcOutput<"semester.subscribe">) => void>();
   private snapshots = new Map<string, unknown>();
@@ -139,6 +166,8 @@ export class OfflinePreviewTransport implements RpcTransport {
             ? { notifications: { ...this.settings.notifications, ...patch.notifications } }
             : {}),
         };
+        const { themeId, installedThemes, themePackId } = this.settings;
+        writeStorage(OFFLINE_LOOK_KEY, JSON.stringify({ themeId, installedThemes, themePackId } satisfies OfflineLook));
         return this.settings;
       }
       case "source.get": {
@@ -363,5 +392,21 @@ export class OfflinePreviewTransport implements RpcTransport {
     const l = onEvent as (e: RpcOutput<"semester.subscribe">) => void;
     this.revisionListeners.add(l);
     return () => this.revisionListeners.delete(l);
+  }
+}
+
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(key, value);
+  } catch {
+    // storage unavailable: the preview simply forgets on reload
   }
 }

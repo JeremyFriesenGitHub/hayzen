@@ -1,0 +1,347 @@
+/*
+ * Theme packs (.hayzen-theme.json): everything a theme file can switch on, implemented here.
+ *
+ * A theme file is untrusted data. It never carries CSS: it names choices from the whitelists in
+ * @hayzen/contracts (theme-pack.ts) and applyThemePack() in lib/themePacks.ts turns them into
+ * attributes on <html>, which only these rules read:
+ *
+ *   data-theme-pack="<id>"          a pack is active (data-palette="pack" drives themes.css)
+ *   data-fx="scanlines vignette"     whitelisted effects, matched with ~=
+ *   data-pack-body / -display        font stacks (system fonts only, nothing is downloaded)
+ *   data-pack-radius / -border / -shadow
+ *   data-backdrop="<id>"             a backdrop bundled with the app, never a URL from the file
+ *
+ * Colours arrive as validated --t-* custom properties plus --hz-glow (the effect colour).
+ *
+ * Legibility rules (DESIGN.md, enforced by @hayzen/core validateThemePack):
+ * - Textures and backdrops paint in #hz-theme-layer, behind the app and never under cards; all
+ *   textures together stay within --hz-tex-alpha (8% split between them) of the glow colour.
+ * - Overlays (#hz-theme-overlay: scanlines, vignette) are faint and never block the pointer.
+ * - Loud display fonts only reach h1/h2; body text keeps a readable stack.
+ * - Animated effects stop under prefers-reduced-motion; calm mode and "More" contrast remove every
+ *   texture, overlay and backdrop while keeping the colours.
+ */
+
+/* ── Layers (created by bootTheme, outside React) ─────────────────────────── */
+#hz-theme-layer,
+#hz-theme-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+#hz-theme-layer {
+  z-index: -1;
+}
+#hz-theme-overlay {
+  z-index: 2147483000;
+}
+#hz-theme-layer::before,
+#hz-theme-layer::after,
+#hz-theme-overlay::before,
+#hz-theme-overlay::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+html[data-theme-pack] {
+  --hz-tex: color-mix(in srgb, var(--hz-glow, var(--t-accent)) var(--hz-tex-alpha, 8%), transparent);
+}
+html[data-theme-pack] #hz-theme-layer,
+html[data-theme-pack] #hz-theme-overlay {
+  display: block;
+}
+/* The shell is transparent so the layer shows through; cards and the sidebar stay opaque. */
+html[data-theme-pack] .hz-stage {
+  background-color: transparent;
+}
+html[data-theme-pack]:is([data-calm="true"], [data-contrast="more"]) :is(#hz-theme-layer, #hz-theme-overlay) {
+  display: none;
+}
+
+/* ── Fonts (system stacks; Inter is the only bundled face, nothing is downloaded) ── */
+/* --hz-stack-<name> is also used by the gallery previews (routes/settings.tsx). */
+:root {
+  --hz-stack-system: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --hz-stack-inter: "Inter Variable", system-ui, sans-serif;
+  --hz-stack-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+  --hz-stack-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --hz-stack-rounded: ui-rounded, "SF Pro Rounded", Nunito, "Segoe UI Variable Display", system-ui, sans-serif;
+  --hz-stack-slab: Rockwell, "Rockwell Nova", "Roboto Slab", "Zilla Slab", Georgia, serif;
+  --hz-stack-retro-ui: Tahoma, "MS Sans Serif", Verdana, "Segoe UI", sans-serif;
+  --hz-stack-condensed: "Bahnschrift SemiCondensed", "Arial Narrow", "Roboto Condensed", "Helvetica Neue", sans-serif;
+  --hz-stack-typewriter: "American Typewriter", "Courier Prime", "Courier New", Courier, monospace;
+  --hz-stack-handwritten: "Segoe Print", "Bradley Hand", "Comic Neue", "Patrick Hand", cursive;
+  --hz-stack-comic: "Comic Sans MS", "Comic Neue", "Chalkboard SE", "Segoe Print", cursive;
+}
+html[data-theme-pack] {
+  --hz-font-display: var(--font-sans);
+}
+html[data-pack-body="system"] { --font-sans: var(--hz-stack-system); }
+html[data-pack-body="inter"] { --font-sans: var(--hz-stack-inter); }
+html[data-pack-body="mono"] { --font-sans: var(--hz-stack-mono); }
+html[data-pack-body="serif"] { --font-sans: var(--hz-stack-serif); }
+html[data-pack-body="rounded"] { --font-sans: var(--hz-stack-rounded); }
+html[data-pack-body="slab"] { --font-sans: var(--hz-stack-slab); }
+html[data-pack-body="retro-ui"] { --font-sans: var(--hz-stack-retro-ui); }
+html[data-pack-display="system"] { --hz-font-display: var(--hz-stack-system); }
+html[data-pack-display="inter"] { --hz-font-display: var(--hz-stack-inter); }
+html[data-pack-display="mono"] { --hz-font-display: var(--hz-stack-mono); }
+html[data-pack-display="serif"] { --hz-font-display: var(--hz-stack-serif); }
+html[data-pack-display="rounded"] { --hz-font-display: var(--hz-stack-rounded); }
+html[data-pack-display="slab"] { --hz-font-display: var(--hz-stack-slab); }
+html[data-pack-display="retro-ui"] { --hz-font-display: var(--hz-stack-retro-ui); }
+html[data-pack-display="condensed"] { --hz-font-display: var(--hz-stack-condensed); }
+html[data-pack-display="typewriter"] { --hz-font-display: var(--hz-stack-typewriter); }
+html[data-pack-display="handwritten"] { --hz-font-display: var(--hz-stack-handwritten); }
+html[data-pack-display="comic"] { --hz-font-display: var(--hz-stack-comic); }
+html[data-theme-pack] :is(h1, h2) {
+  font-family: var(--hz-font-display);
+}
+
+/* ── Shape: radius, borders, shadows ──────────────────────────────────────── */
+html[data-pack-radius="none"] { --radius: 0px; --control-radius: 0px; }
+html[data-pack-radius="small"] { --radius: 0.25rem; --control-radius: 0.25rem; }
+html[data-pack-radius="large"] { --radius: 0.875rem; --control-radius: 0.75rem; }
+html[data-pack-radius="pill"] { --radius: 1rem; --control-radius: 999px; }
+html[data-pack-radius="none"] :is(.card, [class*="bg-card"][class*="rounded-"], [data-slot="button"], .btn) {
+  border-radius: 0;
+}
+
+html[data-pack-border="thick"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  border-width: 2px;
+  border-color: var(--t-line, var(--t-ink));
+}
+html[data-pack-border="dashed"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  border-style: dashed;
+  border-color: var(--t-line, var(--border));
+}
+html[data-pack-border="double"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  border-width: 3px;
+  border-style: double;
+}
+/* Stepped "pixel" corners: a hard 2px outline drawn with shadows, so the box keeps its size. */
+html:is([data-pack-border="pixel"], [data-fx~="pixel-borders"]) :is(.card, [class*="bg-card"][class*="rounded-"], [data-slot="button"].bg-primary, .btn-primary) {
+  border-radius: 0;
+  border-color: transparent;
+  box-shadow:
+    2px 0 0 0 var(--t-ink),
+    -2px 0 0 0 var(--t-ink),
+    0 2px 0 0 var(--t-ink),
+    0 -2px 0 0 var(--t-ink);
+}
+
+html[data-pack-shadow="none"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  box-shadow: none;
+}
+html[data-pack-shadow="soft"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--t-ink) 6%, transparent), 0 10px 28px -14px color-mix(in srgb, var(--t-ink) 28%, transparent);
+}
+html[data-pack-shadow="hard"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  box-shadow: 4px 4px 0 0 var(--t-ink);
+}
+html[data-pack-shadow="glow"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--hz-glow) 22%, transparent), 0 0 22px -6px color-mix(in srgb, var(--hz-glow) 45%, transparent);
+}
+html[data-pack-shadow="bevel"] :is(.card, [class*="bg-card"][class*="rounded-"]),
+html[data-fx~="chrome-bevel"] :is([data-slot="button"], .btn) {
+  box-shadow:
+    inset 1px 1px 0 0 color-mix(in srgb, #fff 85%, var(--t-card)),
+    inset -1px -1px 0 0 color-mix(in srgb, var(--t-ink) 45%, var(--t-card)),
+    1px 1px 0 0 color-mix(in srgb, var(--t-ink) 70%, transparent);
+}
+html[data-fx~="chrome-bevel"] :is([data-slot="button"], .btn):active {
+  box-shadow:
+    inset -1px -1px 0 0 color-mix(in srgb, #fff 85%, var(--t-card)),
+    inset 1px 1px 0 0 color-mix(in srgb, var(--t-ink) 45%, var(--t-card));
+}
+
+/* ── Card and button effects ──────────────────────────────────────────────── */
+html[data-fx~="sticker-shadow"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  box-shadow: 3px 3px 0 0 color-mix(in srgb, var(--t-ink) 85%, transparent);
+}
+html[data-fx~="wobbly-borders"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  border-radius: 14px 5px 12px 6px / 6px 12px 5px 14px;
+}
+html[data-fx~="glass-blur"] :is(.card, [class*="bg-card"][class*="rounded-"]) {
+  background-color: color-mix(in srgb, var(--t-card) 86%, transparent);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+html[data-fx~="aero-gloss"] :is([data-slot="button"].bg-primary, .btn-primary) {
+  background-image: linear-gradient(to bottom, rgb(255 255 255 / 0.32), rgb(255 255 255 / 0.08) 50%, transparent 52%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.25), 0 1px 3px color-mix(in srgb, var(--t-accent) 40%, transparent);
+}
+html[data-fx~="neon-glow"] :is([data-slot="button"].bg-primary, .btn-primary) {
+  box-shadow: 0 0 0 1px var(--hz-glow), 0 0 14px -2px var(--hz-glow);
+}
+
+/* ── Heading effects (large text only, never body text) ──────────────────── */
+html[data-fx~="crt-glow"] :is(h1, h2) {
+  text-shadow: 0 0 6px color-mix(in srgb, var(--hz-glow) 55%, transparent);
+}
+html[data-fx~="neon-glow"] :is(h1, h2) {
+  text-shadow: 0 0 8px color-mix(in srgb, var(--hz-glow) 60%, transparent);
+}
+html[data-fx~="riso-misregister"] :is(h1, h2) {
+  text-shadow: 1.5px 1px 0 color-mix(in srgb, var(--hz-glow) 55%, transparent);
+}
+/* A ticker stripe under page titles; the words themselves never move. */
+html[data-fx~="marquee-title"] h1 {
+  background-image: repeating-linear-gradient(90deg, var(--hz-glow) 0 10px, transparent 10px 18px);
+  background-size: 36px 2px;
+  background-repeat: repeat-x;
+  background-position: 0 100%;
+  padding-bottom: 3px;
+}
+
+/* ── Textures behind the app (#hz-theme-layer::before) ────────────────────── */
+html[data-fx~="ruled-paper"] { --hz-tx-ruled: repeating-linear-gradient(to bottom, transparent 0 27px, var(--hz-tex) 27px 28px), linear-gradient(to right, transparent 0 72px, var(--hz-tex) 72px 74px, transparent 74px); }
+html[data-fx~="blueprint-grid"] { --hz-tx-blueprint: linear-gradient(var(--hz-tex) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(90deg, var(--hz-tex) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(var(--hz-tex) 2px, transparent 2px) 0 0 / 120px 120px, linear-gradient(90deg, var(--hz-tex) 2px, transparent 2px) 0 0 / 120px 120px; }
+html[data-fx~="dot-grid"] { --hz-tx-dots: radial-gradient(circle, var(--hz-tex) 1.2px, transparent 1.6px) 0 0 / 22px 22px; }
+html[data-fx~="halftone"] { --hz-tx-halftone: radial-gradient(circle, var(--hz-tex) 2.6px, transparent 3px) 0 0 / 10px 10px; }
+html[data-fx~="lcd-grid"] { --hz-tx-lcd: linear-gradient(var(--hz-tex) 1px, transparent 1px) 0 0 / 3px 3px, linear-gradient(90deg, var(--hz-tex) 1px, transparent 1px) 0 0 / 3px 3px; }
+#hz-theme-layer::before {
+  background:
+    var(--hz-tx-ruled, linear-gradient(transparent, transparent)),
+    var(--hz-tx-blueprint, linear-gradient(transparent, transparent)),
+    var(--hz-tx-dots, linear-gradient(transparent, transparent)),
+    var(--hz-tx-halftone, linear-gradient(transparent, transparent)),
+    var(--hz-tx-lcd, linear-gradient(transparent, transparent));
+}
+/* Film grain: noise from an SVG filter in Hayzen's own stylesheet, tinted by the glow colour. */
+.hz-grain {
+  display: none;
+  position: absolute;
+  inset: -40px;
+  --hz-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1.6 -0.55'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-color: var(--hz-tex);
+  -webkit-mask-image: var(--hz-grain);
+  mask-image: var(--hz-grain);
+  -webkit-mask-size: 160px 160px;
+  mask-size: 160px 160px;
+}
+html[data-fx~="film-grain"] #hz-theme-layer > .hz-grain {
+  display: block;
+}
+
+/* ── Animated scenes behind the app (#hz-theme-layer::after) ──────────────── */
+html[data-fx~="starfield"] #hz-theme-layer::after {
+  inset: -200px 0 0 0;
+  background:
+    radial-gradient(1px 1px at 20px 30px, color-mix(in srgb, var(--hz-glow) 30%, transparent), transparent),
+    radial-gradient(1px 1px at 120px 80px, color-mix(in srgb, var(--t-ink) 25%, transparent), transparent),
+    radial-gradient(1.5px 1.5px at 60px 150px, color-mix(in srgb, var(--t-ink) 22%, transparent), transparent),
+    radial-gradient(1px 1px at 170px 190px, color-mix(in srgb, var(--hz-glow) 25%, transparent), transparent);
+  background-size: 200px 200px;
+  animation: hz-fx-drift 120s linear infinite;
+}
+html[data-fx~="neon-rain"] #hz-theme-layer::after {
+  inset: -240px 0 0 0;
+  background:
+    linear-gradient(to bottom, transparent 0 60%, var(--hz-tex) 60% 100%) 0 0 / 37px 120px,
+    linear-gradient(to bottom, transparent 0 70%, var(--hz-tex) 70% 100%) 19px 40px / 53px 160px;
+  -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 1px, transparent 1px 37px);
+  mask-image: repeating-linear-gradient(90deg, #000 0 1px, transparent 1px 37px);
+  animation: hz-fx-fall 1.6s linear infinite;
+}
+html[data-fx~="sunset-grid"] #hz-theme-layer::after {
+  inset: auto -50% -10% -50%;
+  height: 45%;
+  background:
+    linear-gradient(var(--hz-tex) 2px, transparent 2px) 0 0 / 100% 40px,
+    linear-gradient(90deg, var(--hz-tex) 2px, transparent 2px) 0 0 / 60px 100%;
+  transform: perspective(300px) rotateX(60deg);
+  transform-origin: 50% 100%;
+  -webkit-mask-image: linear-gradient(to top, #000 30%, transparent);
+  mask-image: linear-gradient(to top, #000 30%, transparent);
+  animation: hz-fx-roll 3s linear infinite;
+}
+@keyframes hz-fx-drift {
+  to { transform: translateY(200px); }
+}
+@keyframes hz-fx-fall {
+  to { transform: translateY(240px); }
+}
+@keyframes hz-fx-roll {
+  from { background-position: 0 0, 0 0; }
+  to { background-position: 0 40px, 0 0; }
+}
+
+/* ── Backdrops: images bundled with the app, picked by id ─────────────────── */
+/* Strengths and blends mirror THEME_BACKDROP_WORST in @hayzen/core; keep them in step. */
+html[data-backdrop="linen"] { --hz-backdrop: url("../assets/theme-backdrops/linen.webp"); --hz-backdrop-keep: 65%; --hz-backdrop-blend: multiply; --hz-backdrop-size: 512px auto; }
+html[data-backdrop="riso-paper"] { --hz-backdrop: url("../assets/theme-backdrops/riso-paper.webp"); --hz-backdrop-keep: 40%; --hz-backdrop-blend: multiply; --hz-backdrop-size: 256px auto; }
+html[data-backdrop="synth-sun"] { --hz-backdrop: url("../assets/theme-backdrops/synth-sun.webp"); --hz-backdrop-keep: 86%; --hz-backdrop-blend: normal; --hz-backdrop-size: cover; }
+html[data-backdrop="nebula"] { --hz-backdrop: url("../assets/theme-backdrops/nebula.webp"); --hz-backdrop-keep: 20%; --hz-backdrop-blend: normal; --hz-backdrop-size: cover; }
+/*
+ * canvas at (100% - strength) over the image; with multiply the image first multiplies the canvas,
+ * so the result is canvas × (1 - s + s × image), exactly what the core contrast check measures.
+ */
+html[data-backdrop] #hz-theme-layer {
+  background-color: var(--t-canvas);
+  background-image: linear-gradient(color-mix(in srgb, var(--t-canvas) var(--hz-backdrop-keep), transparent), color-mix(in srgb, var(--t-canvas) var(--hz-backdrop-keep), transparent)), var(--hz-backdrop);
+  background-size: auto, var(--hz-backdrop-size);
+  background-position: center;
+  background-blend-mode: normal, var(--hz-backdrop-blend);
+}
+
+/* ── ASCII field (lib/themeEffects.ts draws into this canvas) ─────────────── */
+#hz-theme-layer > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── Overlays above the app ───────────────────────────────────────────────── */
+html[data-fx~="scanlines"] #hz-theme-overlay::before {
+  background: repeating-linear-gradient(to bottom, transparent 0 2px, rgb(0 0 0 / 0.07) 2px 3px);
+}
+html[data-fx~="vignette"] #hz-theme-overlay::after {
+  background: radial-gradient(ellipse at center, transparent 62%, rgb(0 0 0 / 0.28) 100%);
+}
+html[data-fx~="crt-flicker"] #hz-theme-overlay {
+  animation: hz-fx-flicker 5s steps(1) infinite;
+}
+@keyframes hz-fx-flicker {
+  0%, 100% { opacity: 1; }
+  48% { opacity: 0.85; }
+  50% { opacity: 1; }
+}
+
+/* Confetti and the cursor trail (lib/themeEffects.ts) are small spans in this overlay. */
+.hz-fx-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 999px;
+  background: var(--hz-glow);
+  animation: hz-fx-fade 600ms ease-out forwards;
+}
+.hz-fx-confetti {
+  position: absolute;
+  width: 7px;
+  height: 10px;
+  margin: -5px 0 0 -3px;
+  animation: hz-fx-burst 900ms cubic-bezier(0.2, 0.7, 0.4, 1) forwards;
+}
+@keyframes hz-fx-fade {
+  to { opacity: 0; transform: scale(0.2); }
+}
+@keyframes hz-fx-burst {
+  to { opacity: 0; transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); }
+}
+
+/* ── Motion: animated effects stop for reduced motion and calm mode ───────── */
+@media (prefers-reduced-motion: reduce) {
+  #hz-theme-layer::after,
+  #hz-theme-overlay {
+    animation: none !important;
+  }
+}
+html[data-calm="true"] #hz-theme-layer::after,
+html[data-calm="true"] #hz-theme-overlay {
+  animation: none !important;
+}

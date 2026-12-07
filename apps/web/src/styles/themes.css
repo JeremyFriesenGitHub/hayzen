@@ -10,6 +10,10 @@
  * `html[data-theme-id]` to JS-injected `--app-theme-*` variables Hayzen does not define, which
  * would invalidate `--border`, `--input`, `--primary`, etc.
  * Course colours and urgency colours never change with the palette.
+ *
+ * Theme packs (.hayzen-theme.json, styles/theme-packs.css) reuse this derivation: applyThemePack()
+ * sets html[data-palette="pack"] and writes the pack's validated colours to --t-* inline. The
+ * optional --t-on-accent, --t-muted and --t-line only exist for packs; stock palettes fall back.
  */
 
 /* ── Palettes ─────────────────────────────────────────────────────────────── */
@@ -113,16 +117,16 @@ html[data-palette]:not([data-palette="hayzen"]) {
   --popover: var(--t-card);
   --popover-foreground: var(--t-ink);
   --primary: var(--t-accent);
-  --primary-foreground: #fff;
+  --primary-foreground: var(--t-on-accent, #fff);
   --brand-ink: var(--t-accent-ink);
   --ring: var(--t-accent);
   --secondary: color-mix(in oklab, var(--t-ink) 4%, var(--t-canvas));
   --secondary-foreground: var(--t-ink);
   --muted: color-mix(in oklab, var(--t-ink) 4%, var(--t-canvas));
-  --muted-foreground: color-mix(in oklab, var(--t-ink) 62%, var(--t-canvas));
+  --muted-foreground: var(--t-muted, color-mix(in oklab, var(--t-ink) 62%, var(--t-canvas)));
   --accent: color-mix(in oklab, var(--t-ink) 7%, var(--t-canvas));
   --accent-foreground: var(--t-ink);
-  --border: color-mix(in oklab, var(--t-ink) 13%, var(--t-canvas));
+  --border: var(--t-line, color-mix(in oklab, var(--t-ink) 13%, var(--t-canvas)));
   --input: color-mix(in oklab, var(--t-ink) 20%, var(--t-canvas));
   --message-surface: color-mix(in oklab, var(--t-ink) 8%, var(--t-canvas));
   --message-action: var(--t-accent);
@@ -131,7 +135,7 @@ html[data-palette]:not([data-palette="hayzen"]) {
   --surface-raised: color-mix(in oklab, var(--t-card) 20%, transparent);
   --sidebar: color-mix(in oklab, var(--t-ink) 3%, var(--t-canvas));
   --sidebar-foreground: var(--t-ink);
-  --sidebar-muted-foreground: color-mix(in oklab, var(--t-ink) 62%, var(--t-canvas));
+  --sidebar-muted-foreground: var(--t-muted, color-mix(in oklab, var(--t-ink) 62%, var(--t-canvas)));
   --sidebar-control-surface: color-mix(in oklab, var(--t-ink) 6%, var(--t-canvas));
   --sidebar-row-hover: color-mix(in oklab, var(--t-ink) 5%, var(--t-canvas));
   --sidebar-row-active: var(--t-card);
@@ -148,8 +152,9 @@ html.dark[data-palette]:not([data-palette="hayzen"]) {
   --secondary: color-mix(in oklab, var(--t-ink) 4%, transparent);
   --muted: color-mix(in oklab, var(--t-ink) 4%, transparent);
   --accent: color-mix(in oklab, var(--t-ink) 6%, transparent);
-  --muted-foreground: color-mix(in oklab, var(--t-ink) 64%, var(--t-canvas));
-  --border: color-mix(in oklab, var(--t-ink) 10%, transparent);
+  --muted-foreground: var(--t-muted, color-mix(in oklab, var(--t-ink) 64%, var(--t-canvas)));
+  --sidebar-muted-foreground: var(--t-muted, color-mix(in oklab, var(--t-ink) 64%, var(--t-canvas)));
+  --border: var(--t-line, color-mix(in oklab, var(--t-ink) 10%, transparent));
   --input: color-mix(in oklab, var(--t-ink) 14%, transparent);
   --message-surface: color-mix(in oklab, var(--t-ink) 7%, var(--t-canvas));
   --sidebar: var(--t-canvas);
