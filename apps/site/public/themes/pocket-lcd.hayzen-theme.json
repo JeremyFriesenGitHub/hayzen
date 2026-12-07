@@ -1,0 +1,35 @@
+{
+  "hayzenTheme": 1,
+  "id": "pocket-lcd",
+  "name": "Pocket LCD",
+  "description": "Four shades of green on a handheld screen. Chunky pixel borders and a visible dot matrix.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "pixel",
+    "handheld",
+    "light"
+  ],
+  "light": {
+    "canvas": "#f3f9e2",
+    "card": "#f8fcec",
+    "ink": "#18240c",
+    "accent": "#33501c",
+    "accentInk": "#33501c",
+    "onAccent": "#f3f9e2",
+    "muted": "#3c5224",
+    "line": "#5c7a3a",
+    "glow": "#c0d696"
+  },
+  "font": {
+    "body": "mono",
+    "display": "mono"
+  },
+  "radius": "none",
+  "border": "pixel",
+  "shadow": "none",
+  "effects": [
+    "lcd-grid",
+    "pixel-borders"
+  ]
+}

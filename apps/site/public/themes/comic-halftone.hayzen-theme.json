@@ -1,0 +1,34 @@
+{
+  "hayzenTheme": 1,
+  "id": "comic-halftone",
+  "name": "Comic Halftone",
+  "description": "Ben-Day dots, inked outlines and a speech-bubble font for headings. POW.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "comic",
+    "bold",
+    "light"
+  ],
+  "light": {
+    "canvas": "#fffbe8",
+    "card": "#ffffff",
+    "ink": "#111111",
+    "accent": "#d10f2a",
+    "accentInk": "#c00d26",
+    "line": "#111111",
+    "glow": "#8fb0ff"
+  },
+  "font": {
+    "body": "system",
+    "display": "comic"
+  },
+  "radius": "default",
+  "border": "thick",
+  "shadow": "hard",
+  "effects": [
+    "halftone",
+    "sticker-shadow",
+    "confetti"
+  ]
+}

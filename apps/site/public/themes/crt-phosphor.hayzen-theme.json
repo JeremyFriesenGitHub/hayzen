@@ -1,0 +1,35 @@
+{
+  "hayzenTheme": 1,
+  "id": "crt-phosphor",
+  "name": "CRT Phosphor",
+  "description": "Green phosphor on a curved glass tube. Scanlines, a soft glow and the faintest flicker.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "retro",
+    "terminal",
+    "dark"
+  ],
+  "dark": {
+    "canvas": "#040904",
+    "card": "#08120a",
+    "ink": "oklch(0.9 0.17 145)",
+    "accent": "oklch(0.82 0.22 145)",
+    "accentInk": "oklch(0.88 0.2 145)",
+    "onAccent": "#021405",
+    "line": "oklch(0.4 0.09 145)",
+    "glow": "#38ff6a"
+  },
+  "font": {
+    "body": "mono",
+    "display": "mono"
+  },
+  "radius": "none",
+  "shadow": "glow",
+  "effects": [
+    "scanlines",
+    "crt-glow",
+    "crt-flicker",
+    "vignette"
+  ]
+}

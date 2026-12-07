@@ -1,0 +1,34 @@
+{
+  "hayzenTheme": 1,
+  "id": "risograph-zine",
+  "name": "Risograph Zine",
+  "description": "Fluoro pink and teal ink slightly out of register, halftone dots and speckled newsprint.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "print",
+    "zine",
+    "light"
+  ],
+  "light": {
+    "canvas": "#fefcf5",
+    "card": "#fffdf8",
+    "ink": "#1e1b4d",
+    "accent": "#c41d60",
+    "accentInk": "#b01a56",
+    "muted": "#4a4770",
+    "glow": "#86cccc"
+  },
+  "font": {
+    "body": "system",
+    "display": "typewriter"
+  },
+  "radius": "small",
+  "shadow": "none",
+  "effects": [
+    "halftone",
+    "riso-misregister",
+    "film-grain"
+  ],
+  "backdrop": "riso-paper"
+}

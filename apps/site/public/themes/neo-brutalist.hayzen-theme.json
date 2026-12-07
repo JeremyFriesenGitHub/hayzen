@@ -1,0 +1,33 @@
+{
+  "hayzenTheme": 1,
+  "id": "neo-brutalist",
+  "name": "Neo-Brutalist",
+  "description": "Thick black outlines, hard offset shadows and electric blue. Confetti when you tick things off.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "bold",
+    "flat",
+    "light"
+  ],
+  "light": {
+    "canvas": "#fffcf2",
+    "card": "#ffffff",
+    "ink": "#000000",
+    "accent": "#2f2bff",
+    "accentInk": "#2f2bff",
+    "line": "#000000",
+    "glow": "#ff4f8b"
+  },
+  "font": {
+    "body": "system",
+    "display": "condensed"
+  },
+  "radius": "none",
+  "border": "thick",
+  "shadow": "hard",
+  "effects": [
+    "sticker-shadow",
+    "confetti"
+  ]
+}

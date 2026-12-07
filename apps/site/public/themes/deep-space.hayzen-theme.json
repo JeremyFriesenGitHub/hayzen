@@ -1,0 +1,33 @@
+{
+  "hayzenTheme": 1,
+  "id": "deep-space",
+  "name": "Deep Space",
+  "description": "Drifting stars over a faint violet nebula. Quiet, dark and very far from campus.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "stars",
+    "calm",
+    "dark"
+  ],
+  "dark": {
+    "canvas": "#04050d",
+    "card": "#0b0e1f",
+    "ink": "#e7edff",
+    "accent": "#9a8cff",
+    "accentInk": "#b8afff",
+    "onAccent": "#0c0826",
+    "glow": "#a9d8ff"
+  },
+  "font": {
+    "body": "system",
+    "display": "system"
+  },
+  "radius": "large",
+  "shadow": "glow",
+  "effects": [
+    "starfield",
+    "vignette"
+  ],
+  "backdrop": "nebula"
+}

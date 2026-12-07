@@ -1,0 +1,32 @@
+{
+  "hayzenTheme": 1,
+  "id": "ascii-field",
+  "name": "ASCII Field",
+  "description": "The hayzen.ca night page: a field of flickering hex glyphs in lavender behind monospace type.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "hayzen",
+    "ascii",
+    "dark"
+  ],
+  "dark": {
+    "canvas": "#09090b",
+    "card": "#101013",
+    "ink": "#ecebe6",
+    "accent": "#b9abff",
+    "accentInk": "#c6bbff",
+    "onAccent": "#150f33",
+    "glow": "#beb0ff"
+  },
+  "font": {
+    "body": "mono",
+    "display": "mono"
+  },
+  "radius": "small",
+  "shadow": "none",
+  "effects": [
+    "ascii-field",
+    "vignette"
+  ]
+}

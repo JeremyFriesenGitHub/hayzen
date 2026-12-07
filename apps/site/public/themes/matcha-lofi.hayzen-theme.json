@@ -1,0 +1,40 @@
+{
+  "hayzenTheme": 1,
+  "id": "matcha-lofi",
+  "name": "Matcha Lo-fi",
+  "description": "Soft matcha greens, rounded type and a little tape hiss. Beats to study to.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "calm",
+    "green"
+  ],
+  "light": {
+    "canvas": "#f5f7ee",
+    "card": "#fbfcf6",
+    "ink": "#25311f",
+    "accent": "#4a7336",
+    "accentInk": "#416530",
+    "muted": "#535f4b",
+    "glow": "#a9c48a"
+  },
+  "dark": {
+    "canvas": "#161b13",
+    "card": "#1f251b",
+    "ink": "#e6ecd9",
+    "accent": "#a3c983",
+    "accentInk": "#b6d69a",
+    "onAccent": "#141a10",
+    "glow": "#a9c48a"
+  },
+  "font": {
+    "body": "rounded",
+    "display": "serif"
+  },
+  "radius": "large",
+  "shadow": "soft",
+  "effects": [
+    "film-grain",
+    "dot-grid"
+  ]
+}

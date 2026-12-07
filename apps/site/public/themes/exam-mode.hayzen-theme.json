@@ -1,0 +1,38 @@
+{
+  "hayzenTheme": 1,
+  "id": "exam-mode",
+  "name": "Exam Mode",
+  "description": "Maximum contrast, thick outlines and nothing moving. For bright rooms and the night before.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "high contrast",
+    "focus"
+  ],
+  "light": {
+    "canvas": "#ffffff",
+    "card": "#ffffff",
+    "ink": "#000000",
+    "accent": "#0019c2",
+    "accentInk": "#0019c2",
+    "muted": "#303030",
+    "line": "#000000"
+  },
+  "dark": {
+    "canvas": "#000000",
+    "card": "#000000",
+    "ink": "#ffffff",
+    "accent": "#ffe500",
+    "accentInk": "#ffe500",
+    "onAccent": "#000000",
+    "muted": "#dadada",
+    "line": "#ffffff"
+  },
+  "font": {
+    "body": "system",
+    "display": "system"
+  },
+  "radius": "small",
+  "border": "thick",
+  "shadow": "none"
+}

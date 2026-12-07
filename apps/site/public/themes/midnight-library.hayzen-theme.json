@@ -1,0 +1,32 @@
+{
+  "hayzenTheme": 1,
+  "id": "midnight-library",
+  "name": "Midnight Library",
+  "description": "Lamplight on old paper: warm brass, serif type and a soft vignette for late study sessions.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "serif",
+    "cozy",
+    "dark"
+  ],
+  "dark": {
+    "canvas": "#14110c",
+    "card": "#1d1912",
+    "ink": "#f1e6cc",
+    "accent": "#d9a54c",
+    "accentInk": "#e8bc6c",
+    "onAccent": "#1a1206",
+    "glow": "#e8b45a"
+  },
+  "font": {
+    "body": "serif",
+    "display": "serif"
+  },
+  "radius": "small",
+  "shadow": "soft",
+  "effects": [
+    "vignette",
+    "film-grain"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "hayzenTheme": 1,
+  "id": "aero-glass",
+  "name": "Aero Glass",
+  "description": "Frosted panes, glossy buttons and a sky-blue gradient straight out of a Y2K desktop.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "y2k",
+    "glossy",
+    "light"
+  ],
+  "light": {
+    "canvas": "#eef7ff",
+    "card": "#fbfdff",
+    "ink": "#0b2742",
+    "accent": "#0b62c4",
+    "accentInk": "#0956ad",
+    "glow": "#7cc7ff"
+  },
+  "font": {
+    "body": "rounded",
+    "display": "rounded"
+  },
+  "radius": "large",
+  "shadow": "soft",
+  "effects": [
+    "glass-blur",
+    "aero-gloss"
+  ]
+}

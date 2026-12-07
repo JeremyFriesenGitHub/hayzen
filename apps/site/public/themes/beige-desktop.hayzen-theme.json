@@ -1,0 +1,32 @@
+{
+  "hayzenTheme": 1,
+  "id": "beige-desktop",
+  "name": "Beige Desktop",
+  "description": "Raised grey-beige buttons, navy title bars and square corners, like a computer lab in 1996.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "retro",
+    "os",
+    "light"
+  ],
+  "light": {
+    "canvas": "#f9f8f3",
+    "card": "#fdfcf9",
+    "ink": "#151515",
+    "accent": "#0a2f80",
+    "accentInk": "#0a2f80",
+    "line": "#8f897a",
+    "glow": "#c4bfb2"
+  },
+  "font": {
+    "body": "retro-ui",
+    "display": "retro-ui"
+  },
+  "radius": "none",
+  "shadow": "bevel",
+  "effects": [
+    "chrome-bevel",
+    "dot-grid"
+  ]
+}

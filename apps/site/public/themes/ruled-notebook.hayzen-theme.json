@@ -1,0 +1,31 @@
+{
+  "hayzenTheme": 1,
+  "id": "ruled-notebook",
+  "name": "Ruled Notebook",
+  "description": "Blue rules, a red margin and doodled borders on soft fibre paper. Ballpoint ink.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "paper",
+    "doodle",
+    "light"
+  ],
+  "light": {
+    "canvas": "#fcfbf4",
+    "card": "#ffffff",
+    "ink": "#1d2846",
+    "accent": "#b8322a",
+    "accentInk": "#a52c25",
+    "muted": "#4c5571",
+    "glow": "#a9c9e8"
+  },
+  "font": {
+    "body": "system",
+    "display": "handwritten"
+  },
+  "radius": "small",
+  "effects": [
+    "ruled-paper",
+    "wobbly-borders"
+  ]
+}

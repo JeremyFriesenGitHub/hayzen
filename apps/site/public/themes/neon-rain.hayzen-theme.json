@@ -1,0 +1,33 @@
+{
+  "hayzenTheme": 1,
+  "id": "neon-rain",
+  "name": "Neon Rain",
+  "description": "Cyan and magenta signs glowing through falling rain on a black city night.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "cyberpunk",
+    "neon",
+    "dark"
+  ],
+  "dark": {
+    "canvas": "#06050e",
+    "card": "#0e0c1b",
+    "ink": "#e9f8ff",
+    "accent": "#00e5f5",
+    "accentInk": "#5cf3ff",
+    "onAccent": "#00191c",
+    "glow": "#ff2bd6"
+  },
+  "font": {
+    "body": "system",
+    "display": "condensed"
+  },
+  "radius": "small",
+  "shadow": "glow",
+  "effects": [
+    "neon-rain",
+    "neon-glow",
+    "scanlines"
+  ]
+}

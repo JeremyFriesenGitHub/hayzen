@@ -1,0 +1,35 @@
+{
+  "hayzenTheme": 1,
+  "id": "synthwave-sunset",
+  "name": "Synthwave Sunset",
+  "description": "A striped sun sinking behind a neon grid. Hot pink buttons, cyan glow, endless drive.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "neon",
+    "80s",
+    "dark"
+  ],
+  "dark": {
+    "canvas": "#0c0518",
+    "card": "#1a0e30",
+    "ink": "#fbeaff",
+    "accent": "#ff4fb0",
+    "accentInk": "#ff9bd6",
+    "onAccent": "#22001a",
+    "muted": "#d9c6ea",
+    "glow": "#25e2ff"
+  },
+  "font": {
+    "body": "system",
+    "display": "condensed"
+  },
+  "radius": "default",
+  "shadow": "glow",
+  "effects": [
+    "sunset-grid",
+    "neon-glow",
+    "cursor-trail"
+  ],
+  "backdrop": "synth-sun"
+}

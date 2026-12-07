@@ -1,0 +1,33 @@
+{
+  "hayzenTheme": 1,
+  "id": "blueprint",
+  "name": "Blueprint",
+  "description": "White linework on drafting blue, a measured grid and dashed construction borders.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "technical",
+    "grid",
+    "dark"
+  ],
+  "dark": {
+    "canvas": "#0a2446",
+    "card": "#0d2b53",
+    "ink": "#eef5ff",
+    "accent": "#ffd451",
+    "accentInk": "#ffd96b",
+    "onAccent": "#0a2446",
+    "line": "#5d85b8",
+    "glow": "#6f95c8"
+  },
+  "font": {
+    "body": "system",
+    "display": "mono"
+  },
+  "radius": "none",
+  "border": "dashed",
+  "shadow": "none",
+  "effects": [
+    "blueprint-grid"
+  ]
+}

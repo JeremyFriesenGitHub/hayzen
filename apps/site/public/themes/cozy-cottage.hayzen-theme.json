@@ -1,0 +1,41 @@
+{
+  "hayzenTheme": 1,
+  "id": "cozy-cottage",
+  "name": "Cozy Cottage",
+  "description": "Linen, terracotta and candlelight. Hand-drawn edges and stickers on the cards.",
+  "author": "Hayzen",
+  "version": "1.0.0",
+  "tags": [
+    "warm",
+    "cozy"
+  ],
+  "light": {
+    "canvas": "#fefcf8",
+    "card": "#fffefb",
+    "ink": "#33241a",
+    "accent": "#9a4526",
+    "accentInk": "#8e3f22",
+    "muted": "#66503f",
+    "glow": "#e0a85e"
+  },
+  "dark": {
+    "canvas": "#1e1712",
+    "card": "#281f18",
+    "ink": "#f4e7d4",
+    "accent": "#e09366",
+    "accentInk": "#f0ad83",
+    "onAccent": "#1e1712",
+    "glow": "#e0a85e"
+  },
+  "font": {
+    "body": "rounded",
+    "display": "serif"
+  },
+  "radius": "large",
+  "shadow": "soft",
+  "effects": [
+    "wobbly-borders",
+    "sticker-shadow"
+  ],
+  "backdrop": "linen"
+}
