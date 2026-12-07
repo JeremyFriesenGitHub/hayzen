@@ -4,6 +4,13 @@
 
 **Palettes (December 6, 2026).** Like t3code, Settings → Appearance offers named palettes (Hayzen, Paper, Grove, Ocean, Ember, Iris, Rosé), each with a light and a dark variant, plus contrast, text size and clock. A palette is three colours per appearance (canvas, ink, accent) in `apps/web/src/styles/themes.css`; every surface is derived from them. "Paper" keeps the original notebook direction above. Course and urgency colours never change with the palette.
 
+**Theme packs (December 7, 2026).** Settings → Appearance → Themes adds louder, opt-in looks on top of the palettes: `.hayzen-theme.json` files from a bundled gallery (CRT Phosphor, Synthwave Sunset, Aero Glass, Pocket LCD, ASCII Field, …) or imported from a file. A pack is data, not CSS: colours per appearance plus whitelisted fonts, radius, border, shadow, effects and bundled backdrops, all implemented in `apps/web/src/styles/theme-packs.css` and `apps/web/src/lib/themeEffects.ts`. The rules that keep them usable:
+- Legibility is measured, not hoped for. `@hayzen/core` refuses any pack where ink, muted or accent text, button labels, the focus ring, or the fixed course and urgency chips drop below WCAG AA (chips: 3.9:1, the stock palettes' floor), including over the worst pixel of its backdrop and textures.
+- Textures and backdrops sit behind the page, never under cards, and all textures together stay at 8% of the glow colour. Overlays (scanlines, vignette) are faint and never take the pointer.
+- Loud fonts (comic, handwritten, typewriter, condensed) only reach page and section titles; body text keeps a readable stack. Heading glows and misregistration are for large text only.
+- Motion stops under `prefers-reduced-motion`. Calm mode and More contrast remove every texture, overlay, backdrop and animation and keep the colours, so removing the gimmick always leaves the complete product.
+- Course and urgency colours never change with a theme.
+
 ## Every element earns its place
 
 **Everything on the screen has an actual reason for being there.** A student opens Hayzen to know what to do next. Anything that doesn't help with that, or with checking where something came from, is taken off the screen. Before adding something, or while reviewing a page, it has to pass these tests:

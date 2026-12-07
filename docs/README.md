@@ -2,6 +2,7 @@
 
 ## For Students (`docs/user/`)
 - [Getting Started & User Guide](user/README.md) — Installing Hayzen, connecting your university in one SSO login, setting up AI with zero API keys, and privacy/data controls.
+- [Make Your Own Theme](user/themes.md) — The `.hayzen-theme.json` format, what each field may hold, how readability is checked, and how to submit a theme to the gallery.
 
 ## For Contributors & Maintainers (`docs/internals/`)
 - [00 · Glossary](internals/00_glossary.md) — Shared domain vocabulary across contracts, core, server, desktop, and web.
