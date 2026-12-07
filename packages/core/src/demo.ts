@@ -1,4 +1,6 @@
 import type {
+  Announcement,
+  AnnouncementId,
   Assessment,
   AssessmentId,
   CategoryId,
@@ -90,6 +92,7 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       universityId: "carleton",
       instructor: "Prof. Priya Nair",
       email: "priya.nair@carleton.ca",
+      lmsUpdates: { unreadFeedback: 0, unreadDiscussions: 1, unattemptedQuizzes: 1, observedAt: isoNow },
     },
     {
       id: cPhil,
@@ -111,11 +114,14 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
     "Reminder for SYSC 2310 sections A & B:\n\nLab 4: Finite State Machines pre-lab checklist must be uploaded before your scheduled lab slot. Also, Midterm 1 weight has been adjusted from 15% to 20% (with Quiz 4 removed from the schedule) as voted in lecture.";
   const srcStatSyllabusText =
     "STAT 2507 Course Outline\nWeekly online quizzes (20% total), Assignment 1 (15%), Assignment 2 (15%), Midterm (20%), Final Exam (30%). Calculator permitted: non-programmable only.";
+  const srcStatAnnText =
+    "Quiz 5 (Normal Approximation) opens tomorrow at 8:00 AM and closes the following evening at 11:59 PM. You have 45 minutes once started; bring your z-table formula sheet.";
 
   const sCompOutline = "src_demo_comp_outline" as SourceId;
   const sCompAnn = "src_demo_comp_ann_a3" as SourceId;
   const sSyscAnn = "src_demo_sysc_ann_m1" as SourceId;
   const sStatOutline = "src_demo_stat_outline" as SourceId;
+  const sStatAnn = "src_demo_stat_ann_q5" as SourceId;
 
   const sources: Source[] = [
     {
@@ -182,6 +188,52 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       observedAt: isoNow,
       authority: "official",
     },
+    {
+      id: sStatAnn,
+      courseId: cStat,
+      kind: "brightspace_announcement",
+      title: "Quiz 5 availability window & formula sheet",
+      quote: srcStatAnnText,
+      fullText: srcStatAnnText,
+      anchor: createQuoteAnchor(srcStatAnnText, srcStatAnnText),
+      location: "Brightspace · STAT 2507 · Announcements",
+      url: "https://lms.example.edu/d2l/lms/news/main.d2l?ou=demo_stat2507",
+      observedAt: isoNow,
+      authority: "official",
+    },
+  ];
+
+  const announcements: Announcement[] = [
+    {
+      id: "ann_demo_comp_a3" as AnnouncementId,
+      courseId: cComp,
+      title: "Assignment 3 deadline extended to Friday",
+      body: srcCompAnnText,
+      postedAt: new Date(now.getTime() - 5 * 3_600_000).toISOString(),
+      externalId: "demo_comp3005:news:101",
+      url: "https://lms.example.edu/d2l/lms/news/main.d2l?ou=demo_comp3005",
+      sourceId: sCompAnn,
+    },
+    {
+      id: "ann_demo_stat_q5" as AnnouncementId,
+      courseId: cStat,
+      title: "Quiz 5 availability window & formula sheet",
+      body: srcStatAnnText,
+      postedAt: new Date(now.getTime() - 28 * 3_600_000).toISOString(),
+      externalId: "demo_stat2507:news:201",
+      url: "https://lms.example.edu/d2l/lms/news/main.d2l?ou=demo_stat2507",
+      sourceId: sStatAnn,
+    },
+    {
+      id: "ann_demo_sysc_m1" as AnnouncementId,
+      courseId: cSysc,
+      title: "Lab 4 pre-lab & Midterm 1 weight update",
+      body: srcSyscAnnText,
+      postedAt: new Date(now.getTime() - 3 * 86_400_000).toISOString(),
+      externalId: "demo_sysc2310:news:301",
+      url: "https://lms.example.edu/d2l/lms/news/main.d2l?ou=demo_sysc2310",
+      sourceId: sSyscAnn,
+    },
   ];
 
   const aCompA3 = "asmt_demo_comp_a3" as AssessmentId;
@@ -224,6 +276,8 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       title: "Assignment 3: Query Optimization & Indexing",
       kind: "Assignment",
       due: dueAt(1),
+      closesAt: dueAt(3),
+      submittable: true,
       weight: 10,
       categoryId: catAssign,
       score: null,
@@ -354,7 +408,10 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
       courseId: cStat,
       title: "Quiz 5: Normal Approximation",
       kind: "Quiz",
+      availableFrom: dueAt(1, 8, 0),
       due: dueAt(2, 23, 59),
+      closesAt: dueAt(2, 23, 59),
+      submittable: true,
       weight: 20,
       score: null,
       state: "upcoming",
@@ -690,6 +747,7 @@ export function createDemoSemester(now: Date = new Date()): SemesterView {
     profile,
     degreeAudit,
     tasks,
+    announcements,
     changes,
     sources,
     connections: [

@@ -1,5 +1,14 @@
-import type { Assessment } from "@hayzen/contracts";
-import { dueSortKeyMs } from "./time.js";
+import type { Announcement, AnnouncementId, Assessment, CourseId, DueAt, SourceId } from "@hayzen/contracts";
+import { htmlToPlainText } from "./clean.js";
+import {
+  DEFAULT_TIMEZONE,
+  diffCalendarDays,
+  dueCalendarDate,
+  dueSortKeyMs,
+  formatDueLabel,
+  getLocalParts,
+} from "./time.js";
+import { isDueAtInPast } from "./today.js";
 
 /**
  * Brightspace "Work To Do" (`/d2l/api/le/{v}/content/myItems/`) reports, per student, whether each
@@ -103,13 +112,25 @@ export function sameOriginNextPath(next: string, origin: string): string | null 
   }
 }
 
-/** Unread feedback and discussion counts from `/{orgUnitId}/updates/myUpdates`. */
-export function parseBrightspaceUpdates(raw: unknown): { readonly unreadFeedback: number; readonly unreadDiscussions: number } | null {
+/** Unread feedback, discussion, and unattempted quiz counts from `/{orgUnitId}/updates/myUpdates`. */
+export function parseBrightspaceUpdates(
+  raw: unknown,
+): { readonly unreadFeedback: number; readonly unreadDiscussions: number; readonly unattemptedQuizzes: number } | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), 10_000) : 0);
-  if (r.UnreadAssignmentFeedback === undefined && r.UnreadDiscussions === undefined) return null;
-  return { unreadFeedback: count(r.UnreadAssignmentFeedback), unreadDiscussions: count(r.UnreadDiscussions) };
+  if (
+    r.UnreadAssignmentFeedback === undefined &&
+    r.UnreadDiscussions === undefined &&
+    r.UnattemptedQuizzes === undefined
+  ) {
+    return null;
+  }
+  return {
+    unreadFeedback: count(r.UnreadAssignmentFeedback),
+    unreadDiscussions: count(r.UnreadDiscussions),
+    unattemptedQuizzes: count(r.UnattemptedQuizzes),
+  };
 }
 
 /**
@@ -152,6 +173,243 @@ export function brightspaceDropboxUrl(origin: string, orgId: string, folderId: s
 
 export function brightspaceQuizUrl(origin: string, orgId: string, quizId: string): string {
   return `${origin}/d2l/lms/quizzing/user/quiz_summary.d2l?qi=${encodeURIComponent(quizId)}&ou=${encodeURIComponent(orgId)}`;
+}
+
+export function brightspaceQuizzesListUrl(origin: string, orgId: string): string {
+  return `${origin}/d2l/lms/quizzing/user/quizzes_list.d2l?ou=${encodeURIComponent(orgId)}`;
+}
+
+export function brightspaceAnnouncementsUrl(origin: string, orgId: string): string | undefined {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+    return `${parsed.origin}/d2l/lms/news/main.d2l?ou=${encodeURIComponent(orgId)}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export const MAX_ANNOUNCEMENTS_PER_COURSE = 25;
+export const MAX_ANNOUNCEMENT_BODY_CHARS = 1200;
+export const MAX_ANNOUNCEMENT_FULL_BODY_CHARS = 20_000;
+export const RECENT_ANNOUNCEMENT_DAYS = 7;
+
+export interface ParsedBrightspaceAnnouncement {
+  readonly announcement: Announcement;
+  /** Bounded full plain-text body for archived official sources and syllabus rule extraction. */
+  readonly fullBody: string;
+}
+
+const HTML_TAG_HINT = /<(?:p|div|br|span|a|ul|ol|li|strong|em|b|i|h[1-6]|table|tr|td|script|style)\b/i;
+
+function stripHtmlForAnnouncement(html: string): string {
+  return htmlToPlainText(html).replace(/ +([.,!?;:])/g, "$1");
+}
+
+function cleanRichTextValue(val: unknown, maxChars: number): string {
+  if (typeof val === "string") {
+    const text = HTML_TAG_HINT.test(val) ? stripHtmlForAnnouncement(val) : val;
+    return normalizePlainWhitespace(text).slice(0, maxChars);
+  }
+  const obj = val as { Text?: unknown; Html?: unknown } | null;
+  if (typeof obj?.Text === "string" && obj.Text.trim()) {
+    const text = HTML_TAG_HINT.test(obj.Text) ? stripHtmlForAnnouncement(obj.Text) : obj.Text;
+    return normalizePlainWhitespace(text).slice(0, maxChars);
+  }
+  if (typeof obj?.Html === "string" && obj.Html.trim()) {
+    return stripHtmlForAnnouncement(obj.Html).slice(0, maxChars);
+  }
+  return "";
+}
+
+function normalizePlainWhitespace(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+function truncateSnippet(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const slice = text.slice(0, maxChars - 1);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace > maxChars * 0.6 ? slice.slice(0, lastSpace) : slice;
+  return `${cut.trimEnd()}…`;
+}
+
+/**
+ * Parse course announcements from `/d2l/api/le/{v}/{orgId}/news/`.
+ * Strips HTML deterministically, caps body length and announcement count per course, and stores
+ * ONLY course announcement fields (never author/user IDs or classmate data).
+ */
+export function parseBrightspaceAnnouncements(
+  raw: unknown,
+  opts: {
+    readonly courseId: CourseId;
+    readonly orgId: string;
+    readonly origin: string;
+    readonly observedAt: string;
+    readonly maxCount?: number;
+    readonly maxBodyChars?: number;
+  },
+): ParsedBrightspaceAnnouncement[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { Objects?: unknown }).Objects)
+      ? ((raw as { Objects: unknown[] }).Objects)
+      : [];
+  const maxCount = Math.max(1, Math.min(opts.maxCount ?? MAX_ANNOUNCEMENTS_PER_COURSE, 100));
+  const maxBodyChars = Math.max(80, Math.min(opts.maxBodyChars ?? MAX_ANNOUNCEMENT_BODY_CHARS, 1600));
+  const fallbackPostedAt = isoOrUndefined(opts.observedAt) ?? new Date().toISOString();
+  const url = brightspaceAnnouncementsUrl(opts.origin, opts.orgId);
+
+  const parsed: ParsedBrightspaceAnnouncement[] = [];
+  const seenExternalIds = new Set<string>();
+
+  for (const item of list.slice(0, 500)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    if (r.Id == null || r.IsHidden === true || r.IsPublished === false || r.IsDraft === true) continue;
+    const idStr = String(r.Id).trim();
+    if (!idStr || !/^[A-Za-z0-9_.-]+$/.test(idStr)) continue;
+    const externalId = `${opts.orgId}:news:${idStr}`;
+    if (seenExternalIds.has(externalId)) continue;
+    seenExternalIds.add(externalId);
+
+    const rawTitle = typeof r.Title === "string" ? cleanRichTextValue(r.Title, 240) : "";
+    const title = rawTitle || "Announcement";
+    const fullBody = cleanRichTextValue(r.Body, MAX_ANNOUNCEMENT_FULL_BODY_CHARS);
+    const body = truncateSnippet(fullBody, maxBodyChars);
+    const postedAt =
+      isoOrUndefined(r.StartDate) ??
+      isoOrUndefined(r.CreatedDate) ??
+      isoOrUndefined(r.LastModifiedDate) ??
+      fallbackPostedAt;
+
+    const announcement: Announcement = {
+      id: `ann_bs_${opts.orgId}_${idStr}` as AnnouncementId,
+      courseId: opts.courseId,
+      title,
+      body,
+      postedAt,
+      externalId,
+      ...(url ? { url } : {}),
+      sourceId: `src_bs_${opts.orgId}_ann_${idStr}` as SourceId,
+    };
+    parsed.push({ announcement, fullBody });
+  }
+
+  parsed.sort((a, b) => {
+    const diff = Date.parse(b.announcement.postedAt) - Date.parse(a.announcement.postedAt);
+    return diff !== 0 ? diff : b.announcement.externalId.localeCompare(a.announcement.externalId);
+  });
+
+  return parsed.slice(0, maxCount);
+}
+
+/** Recent non-dismissed course announcements within the last `days` days, newest first. */
+export function selectRecentAnnouncements(
+  announcements: ReadonlyArray<Announcement>,
+  now: Date = new Date(),
+  days = RECENT_ANNOUNCEMENT_DAYS,
+): Announcement[] {
+  const nowMs = now.getTime();
+  const maxAgeMs = days * 86_400_000;
+  return announcements
+    .filter((a) => {
+      if (a.dismissed === true) return false;
+      const ms = Date.parse(a.postedAt);
+      if (!Number.isFinite(ms)) return false;
+      const age = nowMs - ms;
+      return age <= maxAgeMs && age >= -86_400_000;
+    })
+    .sort((a, b) => Date.parse(b.postedAt) - Date.parse(a.postedAt));
+}
+
+export type AvailabilityWindowKind = "not_open_yet" | "late_open" | "open_until" | "closed";
+
+export interface AvailabilityWindowInfo {
+  readonly kind: AvailabilityWindowKind;
+  readonly label: string;
+}
+
+const AVAILABILITY_DIFF_THRESHOLD_MS = 5 * 60_000;
+
+function isStartInFuture(start: DueAt, now: Date, tz: string): boolean {
+  if (!start.dateOnly && start.instant) {
+    const ms = Date.parse(start.instant);
+    if (Number.isFinite(ms)) return ms > now.getTime();
+  }
+  const nowLocal = getLocalParts(now, start.tz || tz);
+  return diffCalendarDays(nowLocal.date, dueCalendarDate(start)) > 0;
+}
+
+function differsFromDue(windowEdge: DueAt, due: DueAt): boolean {
+  const edgeMs = dueSortKeyMs(windowEdge);
+  const dueMs = dueSortKeyMs(due);
+  if (edgeMs === Number.MAX_SAFE_INTEGER || dueMs === Number.MAX_SAFE_INTEGER) return true;
+  return Math.abs(edgeMs - dueMs) > AVAILABILITY_DIFF_THRESHOLD_MS;
+}
+
+/**
+ * Summarize an assessment's availability window ONLY when it adds information beyond `due`:
+ * - Future `availableFrom` -> "Opens ..."
+ * - Past due with future `closesAt` -> "Late submissions open until ..."
+ * - Future `closesAt` meaningfully different from `due` (or no `due`) -> "Closes ..."
+ * - Closed early or past `closesAt` -> "Closed" (omitted when redundant with Missed)
+ */
+export function describeAvailabilityWindow(
+  a: Pick<Assessment, "due" | "availableFrom" | "closesAt" | "submittable" | "state" | "score">,
+  now: Date,
+  tz = DEFAULT_TIMEZONE,
+  opts: { readonly hour12?: boolean } = {},
+): AvailabilityWindowInfo | null {
+  if (a.score !== null || a.state === "graded" || a.state === "submitted" || a.state === "excused") {
+    return null;
+  }
+
+  const endPast = a.closesAt !== undefined && isDueAtInPast(a.closesAt, now, tz);
+  const closed = a.submittable === false || endPast;
+  const pastDue = a.due !== undefined && isDueAtInPast(a.due, now, tz);
+
+  if (closed) {
+    const alreadyMissed = a.state === "missed" || pastDue;
+    const distinctClose = a.closesAt !== undefined && (!a.due || differsFromDue(a.closesAt, a.due));
+    if (alreadyMissed) {
+      return distinctClose && a.closesAt
+        ? { kind: "closed", label: `Closed ${formatDueLabel(a.closesAt, now, tz, opts)}` }
+        : null;
+    }
+    return {
+      kind: "closed",
+      label: distinctClose && a.closesAt ? `Closed ${formatDueLabel(a.closesAt, now, tz, opts)}` : "Closed",
+    };
+  }
+
+  if (a.availableFrom && isStartInFuture(a.availableFrom, now, tz)) {
+    return {
+      kind: "not_open_yet",
+      label: `Opens ${formatDueLabel(a.availableFrom, now, tz, opts)}`,
+    };
+  }
+
+  if (pastDue && a.closesAt && !endPast) {
+    return {
+      kind: "late_open",
+      label: `Late submissions open until ${formatDueLabel(a.closesAt, now, tz, opts)}`,
+    };
+  }
+
+  if (a.closesAt && !endPast && (!a.due || differsFromDue(a.closesAt, a.due))) {
+    return {
+      kind: "open_until",
+      label: `Closes ${formatDueLabel(a.closesAt, now, tz, opts)}`,
+    };
+  }
+
+  return null;
 }
 
 /** Brightspace stamps a hand-in a few seconds after the click, so a minute past due still counts as on time. */
