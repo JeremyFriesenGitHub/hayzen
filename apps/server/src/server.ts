@@ -23,6 +23,8 @@ export interface CreateServerOptions {
   readonly lanPort?: number | undefined;
   /** Desktop notifications (Electron main). Without one, nothing is scheduled. */
   readonly notifier?: DesktopNotifier | undefined;
+  /** Built `apps/web` folder (holds `ipad.html`), served to paired tablets at `/ipad/`. */
+  readonly companionAppDir?: string | undefined;
 }
 
 export interface HayzenServerInstance extends StartedRpcServer {
@@ -106,6 +108,7 @@ export async function createServer(options: CreateServerOptions): Promise<Hayzen
     host: options.host,
     lanEnabled: options.lanEnabled,
     lanPort: options.lanPort,
+    companionAppDir: options.companionAppDir,
     notifications,
   });
 

@@ -17,6 +17,8 @@ import { HayzenRpcError } from "@hayzen/contracts";
  */
 
 export const PAIRING_GRANT_TTL_MS = 5 * 60 * 1000;
+/** Long enough to read the "Add to Home Screen" steps and do them; short enough to not linger. */
+export const INSTALL_TICKET_TTL_MS = 60 * 60 * 1000;
 export const MAX_ACTIVE_GRANTS = 8;
 export const MAX_PAIRED_DEVICES = 32;
 /** Cursors older than this are treated as gone (iPad backgrounded / walked away). */
@@ -82,6 +84,14 @@ export interface PairingServiceOptions {
 export interface PairingService {
   readonly createPairingGrant: () => PairingGrant;
   readonly redeemPairingGrant: (code: string, deviceName: string, platform: string) => RedeemedDevice;
+  /**
+   * iOS gives a Home Screen web app its own storage, separate from Safari, so the token Safari
+   * redeemed is invisible to the installed app. A paired device mints a one-time install ticket that
+   * rides in the Home Screen start URL; the installed app redeems it for a fresh token on first launch.
+   */
+  readonly createInstallTicket: (deviceId: string) => PairingGrant;
+  /** Rotates the device's token (the Safari copy stops working) and returns the new one. Single-use. */
+  readonly redeemInstallTicket: (ticket: string) => RedeemedDevice;
   readonly verifyDeviceToken: (token: string) => PairedDevice | null;
   readonly listDevices: () => ReadonlyArray<PairedDevice>;
   readonly revokeDevice: (deviceId: string) => boolean;
@@ -140,6 +150,8 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
 
   /** Active grants keyed by sha256(code) hex → expiry (ms). Plaintext codes are never retained. */
   const grants = new Map<string, number>();
+  /** Install tickets keyed by sha256(ticket) hex. Plaintext tickets are never retained. */
+  const installTickets = new Map<string, { readonly deviceId: string; readonly expiresAt: number }>();
   const devices = new Map<string, StoredDevice>();
   const lastPersistedSeen = new Map<string, number>();
   const cursors = new Map<string, DeviceCursor>();
@@ -238,6 +250,46 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
       }
       lastPersistedSeen.set(deviceId, now());
       return { deviceId, deviceToken, deviceName: stored.deviceName, platform: stored.platform };
+    },
+
+    createInstallTicket(deviceId) {
+      if (!devices.has(deviceId)) throw new HayzenRpcError("Unauthorized", "Unknown device.");
+      const at = now();
+      for (const [key, t] of installTickets) {
+        if (t.expiresAt <= at || t.deviceId === deviceId) installTickets.delete(key);
+      }
+      const ticket = randomBytes(18).toString("base64url");
+      const expiresAt = at + INSTALL_TICKET_TTL_MS;
+      installTickets.set(sha256(ticket).toString("hex"), { deviceId, expiresAt });
+      return { code: ticket, expiresAt: new Date(expiresAt).toISOString() };
+    },
+
+    redeemInstallTicket(ticket) {
+      if (typeof ticket !== "string" || ticket.length < 8 || ticket.length > 128) {
+        throw new HayzenRpcError("Unauthorized", "Invalid or already used install link.");
+      }
+      const key = sha256(ticket).toString("hex");
+      const entry = installTickets.get(key);
+      installTickets.delete(key);
+      const existing = entry ? devices.get(entry.deviceId) : undefined;
+      if (!entry || !existing) throw new HayzenRpcError("Unauthorized", "Invalid or already used install link.");
+      if (entry.expiresAt <= now()) {
+        throw new HayzenRpcError("Unauthorized", "This install link expired. Scan a new QR code from the desktop.");
+      }
+      const deviceToken = `hzd_${randomBytes(32).toString("base64url")}`;
+      const rotated: StoredDevice = {
+        ...existing,
+        tokenHash: sha256(deviceToken).toString("hex"),
+        lastSeenAt: new Date(now()).toISOString(),
+      };
+      devices.set(existing.deviceId, rotated);
+      try {
+        persist();
+      } catch (err) {
+        devices.set(existing.deviceId, existing);
+        throw new HayzenRpcError("Internal", `Could not save paired device: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return { deviceId: rotated.deviceId, deviceToken, deviceName: rotated.deviceName, platform: rotated.platform };
     },
 
     verifyDeviceToken(token) {

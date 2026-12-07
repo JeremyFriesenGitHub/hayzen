@@ -1,0 +1,127 @@
+import { Eraser, Hand, Highlighter, PenLine, Redo2, Undo2, type LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
+import { cx } from "~/lib/format";
+import { HIGHLIGHTERS, PEN_COLORS, PEN_WIDTHS } from "./ink";
+import type { Tool } from "./InkSurface";
+
+/**
+ * Tools for the page in front of you: pen, highlighter, eraser, then only the options of the tool
+ * in hand. Undo and redo stay one tap away.
+ */
+export function Toolbar({
+  tool,
+  onTool,
+  penColor,
+  penWidth,
+  highlighter,
+  onPen,
+  onHighlighter,
+  fingerDraws,
+  onFingerDraws,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  extraTools,
+}: {
+  readonly tool: Tool;
+  readonly onTool: (tool: Tool) => void;
+  readonly penColor: string;
+  readonly penWidth: number;
+  readonly highlighter: number;
+  readonly onPen: (color: string, width: number) => void;
+  readonly onHighlighter: (index: number) => void;
+  readonly fingerDraws: boolean;
+  readonly onFingerDraws: (on: boolean) => void;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly onUndo: () => void;
+  readonly onRedo: () => void;
+  readonly extraTools?: ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <div className="flex items-center rounded-xl bg-muted/70 p-0.5">
+        <ToolButton icon={PenLine} label="Pen" active={tool.kind === "pen"} onClick={() => onTool({ kind: "pen", color: penColor, width: penWidth })} />
+        <ToolButton icon={Highlighter} label="Highlighter" active={tool.kind === "highlighter"} onClick={() => onTool({ kind: "highlighter", index: highlighter })} />
+        <ToolButton icon={Eraser} label="Eraser" active={tool.kind === "eraser"} onClick={() => onTool({ kind: "eraser" })} />
+        {extraTools}
+      </div>
+
+      {tool.kind === "pen" && (
+        <div className="flex items-center gap-0.5 pl-1">
+          {PEN_COLORS.map((c) => (
+            <Swatch key={c} color={c} active={penColor === c} label="Pen colour" onClick={() => onPen(c, penWidth)} />
+          ))}
+          <span aria-hidden className="mx-1 h-5 w-px bg-border" />
+          {PEN_WIDTHS.map((w, i) => (
+            <button
+              key={w}
+              type="button"
+              aria-label={["Fine", "Medium", "Bold"][i]}
+              aria-pressed={penWidth === w}
+              onClick={() => onPen(penColor, w)}
+              className={cx("grid size-9 cursor-pointer place-items-center rounded-lg", penWidth === w ? "bg-accent" : "hover:bg-accent/60")}
+            >
+              <span className="rounded-full bg-foreground" style={{ width: 4 + i * 3, height: 4 + i * 3 }} />
+            </button>
+          ))}
+        </div>
+      )}
+      {tool.kind === "highlighter" && (
+        <div className="flex items-center gap-0.5 pl-1">
+          {HIGHLIGHTERS.map((h, i) => (
+            <Swatch key={h.color} color={h.ink} active={highlighter === i} label={`${h.label} highlighter`} title={h.label} onClick={() => onHighlighter(i)} />
+          ))}
+        </div>
+      )}
+
+      <span aria-hidden className="mx-1 h-6 w-px bg-border" />
+      <ToolButton icon={Undo2} label="Undo" disabled={!canUndo} onClick={onUndo} />
+      <ToolButton icon={Redo2} label="Redo" disabled={!canRedo} onClick={onRedo} />
+      <ToolButton icon={Hand} label={fingerDraws ? "Finger writes (tap to scroll with finger)" : "Finger scrolls (tap to write with finger)"} active={fingerDraws} onClick={() => onFingerDraws(!fingerDraws)} />
+    </div>
+  );
+}
+
+export function ToolButton({
+  icon: Icon,
+  label,
+  active = false,
+  disabled = false,
+  onClick,
+}: {
+  readonly icon: LucideIcon;
+  readonly label: string;
+  readonly active?: boolean;
+  readonly disabled?: boolean;
+  readonly onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onClick}
+      className={cx(
+        "grid size-9 cursor-pointer place-items-center rounded-[10px] transition-colors disabled:cursor-default disabled:opacity-35",
+        active ? "bg-background text-foreground shadow-xs ring-1 ring-border/60" : "text-muted-foreground hover:text-foreground",
+      )}
+    >
+      <Icon className="size-[18px]" />
+    </button>
+  );
+}
+
+function Swatch({ color, active, label, title, onClick }: { readonly color: string; readonly active: boolean; readonly label: string; readonly title?: string; readonly onClick: () => void }) {
+  return (
+    <button type="button" aria-label={label} title={title} aria-pressed={active} onClick={onClick} className="grid size-9 cursor-pointer place-items-center rounded-lg">
+      <span
+        className={cx("size-5 rounded-full ring-offset-2 ring-offset-background", active ? "ring-2 ring-foreground/70" : "ring-1 ring-black/10")}
+        style={{ background: color }}
+      />
+    </button>
+  );
+}

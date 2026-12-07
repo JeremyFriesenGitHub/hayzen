@@ -39,7 +39,7 @@ import {
   type PairedDevice,
   type PairingService,
 } from "../sync/pairing.js";
-import { IPAD_MANIFEST_JSON, IPAD_PWA_HTML } from "../sync/ipad-pwa.js";
+import { handleCompanionApp } from "../sync/companion-app.js";
 import type { NotificationScheduler } from "../notifications/scheduler.js";
 
 function safeEquals(a: string, b: string): boolean {
@@ -62,6 +62,7 @@ const PAIRED_DEVICE_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodN
   "semester.subscribe",
   "materials.list",
   "materials.get",
+  "materials.download",
   "materials.readPages",
   "materials.search",
   "annotations.list",
@@ -134,6 +135,8 @@ export interface RpcServerDeps {
   /** Preferred port for the LAN listener (defaults to 47821, falls back to ephemeral if busy). */
   readonly lanPort?: number | undefined;
   readonly pairing?: PairingService | undefined;
+  /** Built `apps/web` output holding `ipad.html`; served at `/ipad/` for paired tablets. */
+  readonly companionAppDir?: string | undefined;
   /** Present only when the desktop attached a notifier. */
   readonly notifications?: NotificationScheduler | undefined;
 }
@@ -344,7 +347,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     const path = url.pathname;
     const isDeviceItem = path.startsWith("/devices/");
     if (
-      !["/pair/grant", "/pair/redeem", "/pair/status", "/pair/lan", "/devices", "/cursors"].includes(path) &&
+      !["/pair/grant", "/pair/redeem", "/pair/install", "/pair/status", "/pair/lan", "/devices", "/cursors"].includes(path) &&
       !isDeviceItem
     ) {
       return false;
@@ -421,8 +424,20 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
             qrPayload: `hayzen://pair?${qr.toString()}`,
           };
         }
+        case "POST /pair/install": {
+          if (principal?.kind !== "device") throw new HayzenRpcError("Unauthorized", "Only a paired device can ask for an install link.");
+          const ticket = pairing.createInstallTicket(principal.device.deviceId);
+          return { ticket: ticket.code, expiresAt: ticket.expiresAt };
+        }
         case "POST /pair/redeem": {
           const body = await readSmallJsonBody(req);
+          if (typeof body.installTicket === "string") {
+            const redeemed = pairing.redeemInstallTicket(body.installTicket);
+            // The Safari copy's token just stopped working; drop its sockets with it.
+            for (const ws of deviceSockets.get(redeemed.deviceId) ?? []) ws.close(4401, "Moved to the Home Screen app");
+            deviceSockets.delete(redeemed.deviceId);
+            return { ...redeemed, wsPath: "/rpc", filesPath: "/files" };
+          }
           const code = typeof body.code === "string" ? body.code : "";
           const deviceName = typeof body.deviceName === "string" ? body.deviceName : "";
           const platform = typeof body.platform === "string" ? body.platform : "other";
@@ -493,28 +508,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       return;
     }
     if (handlePairingRoutes(req, res, url, surface)) return;
-    if ((url.pathname === "/ipad" || url.pathname === "/ipad/") && req.method === "GET") {
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        "x-content-type-options": "nosniff",
-        "x-frame-options": "DENY",
-        "referrer-policy": "no-referrer",
-        "content-security-policy":
-          "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'self';",
-      });
-      res.end(IPAD_PWA_HTML);
-      return;
-    }
-    if (url.pathname === "/ipad/manifest.json" && req.method === "GET") {
-      res.writeHead(200, {
-        "content-type": "application/manifest+json; charset=utf-8",
-        "cache-control": "no-store",
-        "x-content-type-options": "nosniff",
-      });
-      res.end(IPAD_MANIFEST_JSON);
-      return;
-    }
+    if (handleCompanionApp(req, res, url, deps.companionAppDir)) return;
     if (url.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION }));

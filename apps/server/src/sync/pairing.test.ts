@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Script } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MaterialId } from "@hayzen/contracts";
 import { importLocalMaterial } from "../materials/service.js";
 import { cleanupTempDirs, connectRpc, makeTempDir, startTestServer } from "../test-support.js";
-import { IPAD_MANIFEST_JSON, IPAD_PWA_HTML } from "./ipad-pwa.js";
 import {
   CURSOR_STALE_MS,
+  INSTALL_TICKET_TTL_MS,
   LAN_MARKER_FILE,
   PAIRING_GRANT_TTL_MS,
   createPairingService,
@@ -392,8 +391,8 @@ describe("HTTP pairing → paired device access", () => {
 
       const lanBase = `http://127.0.0.1:${enabled.lanPort}`;
 
-      // LAN listener serves /ipad, blocks desktop admin routes & /mcp, and rejects the desktop launch token.
-      expect((await fetch(`${lanBase}/ipad`)).status).toBe(200);
+      // LAN listener serves the iPad app, blocks desktop admin routes & /mcp, and rejects the desktop launch token.
+      expect((await fetch(`${lanBase}/ipad/manifest.webmanifest`)).status).toBe(200);
       expect((await fetch(`${lanBase}/mcp`)).status).toBe(403);
       expect((await fetch(`${lanBase}/pair/grant`, { method: "POST", headers: desktop })).status).toBe(403);
       expect((await fetch(`${lanBase}/pair/lan`, { method: "POST", headers: { ...desktop, ...json }, body: '{"enabled":false}' })).status).toBe(403);
@@ -437,159 +436,122 @@ describe("HTTP pairing → paired device access", () => {
   });
 });
 
-describe("/ipad Apple Pencil companion PWA", () => {
-  const inlineScript = () => {
-    const m = /<script>([\s\S]*)<\/script>/.exec(IPAD_PWA_HTML);
-    expect(m).not.toBeNull();
-    return m![1]!;
-  };
+describe("/ipad companion app hosting", () => {
+  function fakeWebBuild(): string {
+    const dir = makeTempDir("hayzen-web-dist-");
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "ipad.html"), "<!doctype html><title>iPad</title>");
+    writeFileSync(join(dir, "index.html"), "<!doctype html><title>Desktop</title>");
+    writeFileSync(join(dir, "assets", "ipad-abc123.js"), "console.log(1)");
+    writeFileSync(join(dir, "secret.txt"), "not for tablets");
+    return dir;
+  }
 
-  it("is self-contained and its inline script compiles", () => {
-    expect(IPAD_PWA_HTML).not.toMatch(/<script[^>]+src=/i);
-    expect(IPAD_PWA_HTML).not.toMatch(/https?:\/\/(?!schemas)/i);
-    expect(IPAD_PWA_HTML).not.toMatch(/[\x00-\x08\x0b\x0c\x0e-\x1f]/);
-    const script = inlineScript();
-    expect(() => new Function(script)).not.toThrow();
-    expect(() => new Script(script, { filename: "ipad-pwa.js" })).not.toThrow();
-    expect(JSON.parse(IPAD_MANIFEST_JSON)).toMatchObject({ start_url: "/ipad", display: "standalone" });
-  });
-
-  it("ships eraser, undo, lasso → Ask Desktop AI, offline queue + sinceSeq catch-up, drawer organizer, margin filters, and Follow-Me", () => {
-    const html = IPAD_PWA_HTML;
-    const script = inlineScript();
-
-    // Eraser deletes intersecting strokes; Undo deletes this session's last stroke.
-    expect(html).toContain('id="toolEraser"');
-    expect(html).toContain('id="btnUndo"');
-    expect(script).toContain("function eraseAt(");
-    expect(script).toContain("function undoLast(");
-    expect(script).toContain('rpc("annotations.delete", { id })');
-
-    // Lasso saves a red "confused" highlight with a normalized bbox rect for Desktop AI.
-    expect(html).toContain('id="toolLasso"');
-    expect(html).toContain('id="btnAskAi"');
-    expect(html).toContain('id="lassoQuestion"');
-    expect(script).toContain("function lassoBounds(");
-    expect(script).toContain('kind: "highlight"');
-    expect(script).toContain('tag: "confused"');
-    expect(script).toContain('color: "red"');
-    expect(script).toContain("rects: [lassoBox]");
-    expect(script).toContain("Ask AI (iPad lasso): ");
-
-    // Offline queue in localStorage, replayed on reconnect; stream resumes from the last seen seq.
-    expect(script).toContain('"hayzen_ipad_offline_queue"');
-    expect(script).toContain("function flushQueue(");
-    expect(script).toContain('method: "annotations.upsert"');
-    expect(script).toContain("{ sinceSeq: lastSeq }");
-    expect(script).toContain("if (op.seq > lastSeq) lastSeq = op.seq;");
-
-    // Materials drawer search + course filter + By folder / By type 2-level collapsible tree.
-    expect(html).toContain('id="matSearch"');
-    expect(html).toContain('id="courseFilter"');
-    expect(html).toContain('id="btnOrgFolder"');
-    expect(html).toContain('id="btnOrgType"');
-    expect(html).toContain("By folder");
-    expect(html).toContain("By type");
-    expect(script).toContain("function naturalCompare(");
-    expect(script).toContain("function classifyMaterialCategory(");
-    expect(script).toContain("function organizeCourseMaterials(");
-    expect(script).toContain("function ensureActiveExpanded(");
-    for (const label of [
-      "Syllabus & Info",
-      "Lectures & Slides",
-      "Labs & Tutorials",
-      "Assignments & Projects",
-      "Exams & Review",
-      "Other Files",
-    ]) {
-      expect(script).toContain(`"${label}"`);
-    }
-    expect(script).toContain("tree-course-btn");
-    expect(script).toContain("tree-folder-btn");
-
-    // Margin pane tag filter pills + This page / All pages scope toggle with cross-page jump.
-    expect(html).toContain('id="btnScopePage"');
-    expect(html).toContain('id="btnScopeAll"');
-    expect(html).toContain("This page");
-    expect(html).toContain("All pages");
-    expect(html).toContain('id="annTagBar"');
-    for (const filter of ["all", "key", "confused", "exam", "formula", "ai"]) {
-      expect(html).toContain(`data-filter="${filter}"`);
-    }
-    expect(script).toContain("function matchesTagFilter(");
-    expect(script).toContain("openMaterial(activeMat, a.pageNumber)");
-
-    // Follow-Me cursor on material/page changes.
-    expect(script).toContain('fetch("/cursors"');
-    expect(script).toMatch(/async function openMaterial\([\s\S]*?broadcastCursor\(\);/);
-  });
-
-  it("organizes materials with the same natural sort and category classification as Desktop", () => {
-    const script = inlineScript();
-    const start = script.indexOf("const MATERIAL_CATEGORY_ORDER");
-    const end = script.indexOf("function courseLabel(");
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const organizerSlice = script.slice(start, end);
-    const factory = new Function(
-      `${organizerSlice}\nreturn { naturalCompare, classifyMaterialCategory, organizeCourseMaterials };`,
-    ) as () => {
-      naturalCompare: (a: string, b: string) => number;
-      classifyMaterialCategory: (m: { title: string; fileName: string; modulePath?: string; mimeType?: string }) => string;
-      organizeCourseMaterials: (
-        items: Array<{ id: string; title: string; fileName: string; modulePath?: string; mimeType?: string }>,
-        mode: "folder" | "category",
-        courseCode?: string,
-      ) => Array<{ id: string; label: string; category: string; items: Array<{ id: string; title: string }> }>;
-    };
-    const { naturalCompare, classifyMaterialCategory, organizeCourseMaterials } = factory();
-
-    expect(["Lecture 10", "Lecture 2", "Lecture 1"].sort(naturalCompare)).toEqual([
-      "Lecture 1",
-      "Lecture 2",
-      "Lecture 10",
-    ]);
-    expect(["Lab 6", "Lab 2", "Lab 10", "Lab 1"].sort(naturalCompare)).toEqual([
-      "Lab 1",
-      "Lab 2",
-      "Lab 6",
-      "Lab 10",
-    ]);
-
-    expect(classifyMaterialCategory({ title: "Course Outline", fileName: "outline.pdf" })).toBe("syllabus");
-    expect(classifyMaterialCategory({ title: "Week 4 Slides", fileName: "lec4.pptx" })).toBe("lectures");
-    expect(classifyMaterialCategory({ title: "Lab 3 Instructions", fileName: "lab3.pdf" })).toBe("labs");
-    expect(classifyMaterialCategory({ title: "Assignment 2", fileName: "a2.pdf" })).toBe("assignments");
-    expect(classifyMaterialCategory({ title: "Midterm Review", fileName: "midterm.pdf" })).toBe("exams");
-    expect(classifyMaterialCategory({ title: "Dataset", fileName: "data.csv" })).toBe("other");
-
-    const sample = [
-      { id: "1", title: "Lecture 10", fileName: "lec10.pdf", modulePath: "SYSC 2310 / Lectures" },
-      { id: "2", title: "Lecture 2", fileName: "lec2.pdf", modulePath: "SYSC 2310 / Lectures" },
-      { id: "3", title: "Course Syllabus", fileName: "syllabus.pdf", modulePath: "SYSC 2310 / Course Info" },
-      { id: "4", title: "Midterm Practice", fileName: "midterm.pdf", modulePath: "SYSC 2310 / Exams" },
-    ];
-    const byFolder = organizeCourseMaterials(sample, "folder", "SYSC 2310");
-    expect(byFolder.map((g) => g.label)).toEqual(["Course Info", "Lectures", "Exams"]);
-    expect(byFolder[1]!.items.map((m) => m.title)).toEqual(["Lecture 2", "Lecture 10"]);
-
-    const byType = organizeCourseMaterials(sample, "category", "SYSC 2310");
-    expect(byType.map((g) => g.label)).toEqual(["Syllabus & Info", "Lectures & Slides", "Exams & Review"]);
-  });
-
-  it("is served at /ipad with no-store caching", async () => {
-    const server = await startTestServer();
+  it("serves only the iPad page, its hashed assets and a manifest whose start URL can carry an install ticket", async () => {
+    const server = await startTestServer({ companionAppDir: fakeWebBuild() });
+    const base = server.rpc.httpUrl;
     try {
-      const res = await fetch(`${server.rpc.httpUrl}/ipad`);
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toContain("text/html");
-      expect(res.headers.get("cache-control")).toBe("no-store");
-      const body = await res.text();
-      expect(body).toBe(IPAD_PWA_HTML);
-      const manifest = await fetch(`${server.rpc.httpUrl}/ipad/manifest.json`);
-      expect(await manifest.json()).toMatchObject({ name: "Hayzen iPad Companion" });
+      const redirect = await fetch(`${base}/ipad?code=abc`, { redirect: "manual" });
+      expect(redirect.status).toBe(308);
+      expect(redirect.headers.get("location")).toBe("/ipad/?code=abc");
+
+      const page = await fetch(`${base}/ipad/`);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("cache-control")).toBe("no-store");
+      expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      expect(await page.text()).toContain("<title>iPad</title>");
+
+      const asset = await fetch(`${base}/ipad/assets/ipad-abc123.js`);
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get("content-type")).toContain("text/javascript");
+      expect(asset.headers.get("cache-control")).toContain("immutable");
+
+      // The rest of the desktop build, and anything outside it, stays unreachable.
+      expect((await fetch(`${base}/ipad/index.html`)).status).toBe(200);
+      expect(await (await fetch(`${base}/ipad/index.html`)).text()).toContain("<title>iPad</title>");
+      expect((await fetch(`${base}/ipad/secret.txt`)).status).toBe(404);
+      expect((await fetch(`${base}/ipad/assets/..%2Fsecret.txt`)).status).toBe(404);
+      expect((await fetch(`${base}/ipad/assets/..%2F..%2Fpaired-devices.json`)).status).toBe(404);
+      expect((await fetch(`${base}/ipad/`, { method: "POST" })).status).toBe(405);
+
+      const manifest = (await (await fetch(`${base}/ipad/manifest.webmanifest?start=${encodeURIComponent("/ipad/?install=AbCdEf123_-x")}`)).json()) as {
+        start_url: string;
+        scope: string;
+        display: string;
+      };
+      expect(manifest).toMatchObject({ start_url: "/ipad/?install=AbCdEf123_-x", scope: "/ipad/", display: "standalone" });
+      const hostile = (await (await fetch(`${base}/ipad/manifest.webmanifest?start=${encodeURIComponent("https://evil.example/")}`)).json()) as { start_url: string };
+      expect(hostile.start_url).toBe("/ipad/");
     } finally {
       await server.close();
     }
+  });
+
+  it("says the iPad app isn't built instead of serving nothing", async () => {
+    const server = await startTestServer();
+    try {
+      const res = await fetch(`${server.rpc.httpUrl}/ipad/`);
+      expect(res.status).toBe(503);
+      expect(await res.text()).toContain("pnpm --filter @hayzen/web build");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("hands a paired Safari tab's pairing to the Home Screen app once, retiring the Safari token", async () => {
+    const server = await startTestServer();
+    const { rpc } = server;
+    const json = { "content-type": "application/json" };
+    try {
+      const grant = (await (await fetch(`${rpc.httpUrl}/pair/grant`, { method: "POST", headers: { authorization: `Bearer ${rpc.token}` } })).json()) as { code: string };
+      const safari = (await (
+        await fetch(`${rpc.httpUrl}/pair/redeem`, { method: "POST", headers: json, body: JSON.stringify({ code: grant.code, deviceName: "iPad", platform: "ipados" }) })
+      ).json()) as { deviceId: string; deviceToken: string };
+
+      // Only a paired device can mint an install ticket; the desktop token and strangers can't.
+      expect((await fetch(`${rpc.httpUrl}/pair/install`, { method: "POST" })).status).toBe(401);
+      expect((await fetch(`${rpc.httpUrl}/pair/install`, { method: "POST", headers: { authorization: `Bearer ${rpc.token}` } })).status).toBe(401);
+      const ticketRes = await fetch(`${rpc.httpUrl}/pair/install`, { method: "POST", headers: { authorization: `Bearer ${safari.deviceToken}` } });
+      expect(ticketRes.status).toBe(200);
+      const { ticket } = (await ticketRes.json()) as { ticket: string };
+      expect(ticket).toMatch(/^[A-Za-z0-9_-]{24}$/);
+
+      const safariWs = await connectRpc(`${rpc.wsUrl}`, safari.deviceToken);
+      const installed = (await (
+        await fetch(`${rpc.httpUrl}/pair/redeem`, { method: "POST", headers: json, body: JSON.stringify({ installTicket: ticket }) })
+      ).json()) as { deviceId: string; deviceToken: string };
+      expect(installed.deviceId).toBe(safari.deviceId);
+      expect(installed.deviceToken).not.toBe(safari.deviceToken);
+      expect(await safariWs.closed).toBe(4401);
+
+      await expect(connectRpc(`${rpc.wsUrl}`, safari.deviceToken)).rejects.toBe(401);
+      const homeWs = await connectRpc(`${rpc.wsUrl}`, installed.deviceToken);
+      expect((await homeWs.call("server.hello")).ok).toBe(true);
+      homeWs.close();
+
+      const reuse = await fetch(`${rpc.httpUrl}/pair/redeem`, { method: "POST", headers: json, body: JSON.stringify({ installTicket: ticket }) });
+      expect(reuse.status).toBe(401);
+      expect(server.rpc.pairing.listDevices()).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("install tickets", () => {
+  it("expire after an hour and die with a revoked device", () => {
+    const clock = makeClock();
+    const pairing = createPairingService({ now: clock.now });
+    const device = pairing.redeemPairingGrant(pairing.createPairingGrant().code, "iPad", "ipados");
+
+    const stale = pairing.createInstallTicket(device.deviceId);
+    expect(Date.parse(stale.expiresAt)).toBe(T0 + INSTALL_TICKET_TTL_MS);
+    clock.advance(INSTALL_TICKET_TTL_MS);
+    expect(() => pairing.redeemInstallTicket(stale.code)).toThrow(expect.objectContaining({ code: "Unauthorized" }));
+
+    const revoked = pairing.createInstallTicket(device.deviceId);
+    pairing.revokeDevice(device.deviceId);
+    expect(() => pairing.redeemInstallTicket(revoked.code)).toThrow(expect.objectContaining({ code: "Unauthorized" }));
+    expect(() => pairing.createInstallTicket(device.deviceId)).toThrow(expect.objectContaining({ code: "Unauthorized" }));
   });
 });

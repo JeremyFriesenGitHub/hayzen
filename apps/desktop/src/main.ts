@@ -409,6 +409,7 @@ if (!gotLock) {
         },
         allowedOrigins,
         notifier: { show: showNotice },
+        companionAppDir: resolve(resolveWebDistDir()),
       });
     };
     serverInstance = await startServer();

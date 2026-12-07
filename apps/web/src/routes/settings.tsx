@@ -1519,7 +1519,7 @@ function DevicesGroup() {
       <SettingsGroup>
         <SettingsRow
           title="Pair an iPad or tablet"
-          description="Scan a QR code with the iPad Camera to open the fullscreen Apple Pencil companion in Safari. No App Store or cloud needed."
+          description="Scan a QR code with the iPad Camera, then add Hayzen to the Home Screen for a full-screen Apple Pencil notebook. No App Store or cloud needed."
           control={
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void showQrCode()}>
               {busy ? <Spinner /> : <QrCodeIcon />}
@@ -1572,7 +1572,7 @@ function DevicesGroup() {
                     <li>Make sure your iPad is on the same Wi-Fi network.</li>
                     <li>Point the Camera app at the QR code and tap the Safari banner.</li>
                     <li>
-                      Optional: tap <strong className="font-medium text-foreground">Share &rarr; Add to Home Screen</strong> for fullscreen Apple Pencil mode.
+                      Tap <strong className="font-medium text-foreground">Share &rarr; Add to Home Screen</strong>, then open Hayzen from the Home Screen. It runs full screen and stays paired.
                     </li>
                   </ol>
 

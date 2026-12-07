@@ -52,7 +52,7 @@ export interface TestServer {
   readonly close: () => Promise<void>;
 }
 
-export async function startTestServer(): Promise<TestServer> {
+export async function startTestServer(options: { readonly companionAppDir?: string } = {}): Promise<TestServer> {
   const dir = makeTempDir("hayzen-server-test-");
   const store = createSqliteSemesterStore({ dataDir: dir });
   const rpc = await startRpcServer({
@@ -63,6 +63,7 @@ export async function startTestServer(): Promise<TestServer> {
     brightspace: createBrightspaceService({ store, bridge: null }),
     bridge: null,
     ai: stubAi,
+    companionAppDir: options.companionAppDir,
   });
   return {
     dir,
