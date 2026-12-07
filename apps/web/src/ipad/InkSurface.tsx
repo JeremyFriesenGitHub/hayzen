@@ -62,6 +62,21 @@ export function InkSurface({
   const baseRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
   const gesture = useRef<{ pointerId: number; points: Array<[number, number]>; frame: number } | null>(null);
+  const clearFrame = useRef(0);
+  const penDownRef = useRef(onPenDown);
+  penDownRef.current = onPenDown;
+
+  // Unmounting mid-stroke (page scrolled away, document closed) must not leave the pen "down".
+  useEffect(
+    () => () => {
+      const g = gesture.current;
+      if (!g) return;
+      if (g.frame) cancelAnimationFrame(g.frame);
+      gesture.current = null;
+      penDownRef.current?.(false);
+    },
+    [],
+  );
 
   useEffect(() => {
     const canvas = baseRef.current;
@@ -100,8 +115,12 @@ export function InkSurface({
   };
 
   const clearLive = () => {
+    clearFrame.current = 0;
     const canvas = liveRef.current;
-    canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
   };
 
   const accepts = (e: ReactPointerEvent) => e.pointerType !== "touch" || fingerDraws;
@@ -117,6 +136,10 @@ export function InkSurface({
         onPointerDown={(e) => {
           if (!accepts(e) || gesture.current || e.button > 0) return;
           e.preventDefault();
+          if (clearFrame.current) {
+            cancelAnimationFrame(clearFrame.current);
+            clearLive();
+          }
           e.currentTarget.setPointerCapture(e.pointerId);
           const p = toPoint(e);
           gesture.current = { pointerId: e.pointerId, points: [p], frame: 0 };
@@ -146,7 +169,7 @@ export function InkSurface({
             onStroke({ tool, points: points.length === 1 ? [points[0]!, points[0]!] : points });
           }
           // Keep the live stroke up a frame so it hands over to the committed layer without a flicker.
-          requestAnimationFrame(clearLive);
+          clearFrame.current = requestAnimationFrame(clearLive);
         }}
         onPointerCancel={(e) => {
           if (gesture.current?.pointerId !== e.pointerId) return;
