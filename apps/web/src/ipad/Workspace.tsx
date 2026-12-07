@@ -1,4 +1,4 @@
-import type { ChatContextItem, Course, CourseMaterial, DeskView, MaterialAnnotation, MaterialId, NoteFolder, NotebookPaper } from "@hayzen/contracts";
+import type { ChatContextItem, Course, CourseId, CourseMaterial, DeskView, MaterialAnnotation, MaterialId, NoteFolder, NotebookPaper } from "@hayzen/contracts";
 import { BookOpen, Columns2, LassoSelect, MonitorDown, PanelLeft, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { COURSE_COLOR, cx } from "~/lib/format";
@@ -201,7 +201,8 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
 
   // ── Notebooks and folders ──
   const [sheet, setSheet] = useState<NoteDraft | null>(null);
-  const newNotebook = (courseId = docs.left?.courseId, folderId?: NoteFolder["id"]) =>
+  // `undefined` is a real choice here: the library's "No class" section.
+  const newNotebook = (courseId: CourseId | undefined, folderId?: NoteFolder["id"]) =>
     setSheet({ kind: "notebook", title: `${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })} notes`, courseId, folderId, paper: "lined" });
   const saveDraft = async (d: NoteDraft) => {
     if (d.kind === "folder") {
@@ -307,7 +308,7 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
       <div ref={splitRef} className="relative flex min-h-0 flex-1">
         <PaneFrame side="left" onFocus={() => setFocus("left")} style={{ width: `${ratio * 100}%` }} className="flex-none">
           <PaneBar material={docs.left} course={courseOf(docs.left)} page={pages.left} focused={focus === "left"} onClose={() => closeSide("left")} />
-          {docs.left ? renderDoc("left") : <EmptyPane course={undefined} notebooks={[]} onOpen={(m) => void open(m)} onNew={() => newNotebook()} onLibrary={() => setLibraryOpen(true)} />}
+          {docs.left ? renderDoc("left") : <EmptyPane course={undefined} notebooks={[]} onOpen={(m) => void open(m)} onNew={() => newNotebook(docs.left?.courseId)} onLibrary={() => setLibraryOpen(true)} />}
         </PaneFrame>
         <SplitDivider container={splitRef} ratio={ratio} onRatio={setRatio} />
         <PaneFrame side="right" onFocus={() => setFocus("right")} className="flex-1">
@@ -321,7 +322,7 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
                 .filter((m) => m.sourceKind === "notebook" && m.courseId === docs.left?.courseId)
                 .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))}
               onOpen={(m) => void open(m)}
-              onNew={() => newNotebook()}
+              onNew={() => newNotebook(docs.left?.courseId)}
               onLibrary={() => setLibraryOpen(true)}
             />
           )}

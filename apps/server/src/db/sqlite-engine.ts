@@ -249,7 +249,7 @@ export class SqliteEngine {
       const insConn = db.prepare("INSERT INTO connections (provider, json) VALUES (?, ?)");
       for (const conn of semester.connections) insConn.run(conn.provider, JSON.stringify(conn));
 
-      for (const tbl of ["materials", "material_pages", "material_chunks_fts", "annotations", "annotation_ops", "flashcards"]) {
+      for (const tbl of ["materials", "material_pages", "material_chunks_fts", "annotations", "annotation_ops", "flashcards", "note_folders"]) {
         db.exec(`DELETE FROM ${tbl};`);
       }
       if (semester.origin === "demo" && semester.courses.length > 0) {
