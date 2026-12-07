@@ -59,15 +59,21 @@ export function PdfPage({
     const cssScale = width / base.width;
     const dpr = window.devicePixelRatio || 1;
     const maxDpr = Math.sqrt(MAX_CANVAS_PIXELS / (base.width * cssScale * base.height * cssScale));
-    const viewport = page.getViewport({ scale: cssScale * Math.max(1, Math.min(dpr, maxDpr)) });
+    // Deep zoom can push even 1x past the limit; a softer page beats a blank one.
+    const viewport = page.getViewport({ scale: cssScale * Math.min(dpr, maxDpr) });
     // Render offscreen first so the old pixels stay up until the sharper ones are ready.
     const scratch = document.createElement("canvas");
     scratch.width = Math.floor(viewport.width);
     scratch.height = Math.floor(viewport.height);
+    let alive = true;
     let task: RenderTask | null = page.render({ canvas: scratch, viewport });
     task.promise.then(
       () => {
         task = null;
+        if (!alive) {
+          scratch.width = 0;
+          return;
+        }
         canvas.width = scratch.width;
         canvas.height = scratch.height;
         canvas.getContext("2d")?.drawImage(scratch, 0, 0);
@@ -78,8 +84,21 @@ export function PdfPage({
         scratch.width = 0;
       },
     );
-    return () => task?.cancel();
+    return () => {
+      alive = false;
+      task?.cancel();
+    };
   }, [page, width]);
+
+  // iOS keeps a canvas's memory until its size is zeroed, and caps the total per tab.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      if (!canvas) return;
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+  }, []);
 
   useEffect(() => {
     const el = textRef.current;
