@@ -15,6 +15,7 @@ import {
   PROTOCOL_VERSION,
   RPC_METHODS,
   RpcClientFrameSchema,
+  type AnnotationOp,
   type ConnectionProvider,
   type RpcMethodName,
   type RpcErrorCode,
@@ -601,23 +602,48 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           const matFilter = input.materialId as string | undefined;
           const sinceSeq = typeof input.sinceSeq === "number" ? input.sinceSeq : undefined;
           let cancelled = false;
+          let catchingUp = sinceSeq !== undefined;
+          const buffered: AnnotationOp[] = [];
+          let lastSentSeq = sinceSeq ?? -1;
+
+          const emitOp = (op: AnnotationOp) => {
+            if (cancelled || op.seq <= lastSentSeq) return;
+            lastSentSeq = op.seq;
+            sendFrame(ws, { type: "event", id: frame.id, event: op });
+          };
+
           const unsub = deps.store.subscribeAnnotations((op) => {
             if (cancelled) return;
             if (matFilter && op.materialId !== matFilter) return;
-            sendFrame(ws, { type: "event", id: frame.id, event: op });
+            if (catchingUp) {
+              buffered.push(op);
+              return;
+            }
+            emitOp(op);
           });
-          activeStreams.set(frame.id, () => {
+          const cancel = () => {
+            if (cancelled) return;
             cancelled = true;
             unsub();
             sendFrame(ws, { type: "stream-end", id: frame.id });
-          });
+          };
+          activeStreams.set(frame.id, cancel);
           sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { subscribed: true } });
           if (sinceSeq !== undefined) {
-            const catchup = await deps.store.listAnnotationOps(sinceSeq, matFilter as never);
-            if (!cancelled) {
-              for (const op of catchup) {
-                sendFrame(ws, { type: "event", id: frame.id, event: op });
+            try {
+              const catchup = await deps.store.listAnnotationOps(sinceSeq, matFilter as never);
+              if (!cancelled) {
+                for (const op of catchup) emitOp(op);
+                buffered.sort((a, b) => a.seq - b.seq);
+                for (const op of buffered) emitOp(op);
+                buffered.length = 0;
+                catchingUp = false;
               }
+            } catch {
+              if (activeStreams.get(frame.id) === cancel) {
+                activeStreams.delete(frame.id);
+              }
+              cancel();
             }
           }
           return;
@@ -625,7 +651,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
         if (methodName === "chat.send") {
           const ac = new AbortController();
-          activeStreams.set(frame.id, () => ac.abort());
+          const cancel = () => ac.abort();
+          activeStreams.set(frame.id, cancel);
           sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { started: true } });
           try {
             const stream = deps.ai.streamChat(input as never, ac.signal);
@@ -645,7 +672,9 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
               },
             });
           } finally {
-            activeStreams.delete(frame.id);
+            if (activeStreams.get(frame.id) === cancel) {
+              activeStreams.delete(frame.id);
+            }
             sendFrame(ws, { type: "stream-end", id: frame.id });
           }
           return;
