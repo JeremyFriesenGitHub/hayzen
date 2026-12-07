@@ -31,3 +31,6 @@ export class HayzenRpcError extends Error {
       : { code: this.code, message: this.message, details: this.details };
   }
 }
+
+// Theme-pack whitelists and colour checks: zero Zod, so apps/web and @hayzen/core can use them at runtime.
+export * from "./theme-pack.js";

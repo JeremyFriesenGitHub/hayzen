@@ -4,3 +4,4 @@ export * from "./ai.js";
 export * from "./settings.js";
 export * from "./notifications.js";
 export * from "./rpc.js";
+export * from "./theme-pack.js";
