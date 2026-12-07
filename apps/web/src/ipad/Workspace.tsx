@@ -108,13 +108,11 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
 
   const stacks = useRef<Record<Side, PageStackHandle | null>>({ left: null, right: null });
   const positions = useRef<Record<Side, { page: number; offset: number }>>({ left: { page: 1, offset: 0 }, right: { page: 1, offset: 0 } });
-  const startPages = useRef<Record<Side, number>>({ left: 1, right: 1 });
 
   const show = (side: Side, id: string | null, page = 1) => {
     setIds((prev) => ({ ...prev, [side]: id }));
     writePref(side === "left" ? OPEN_KEY : RIGHT_KEY, id);
     positions.current[side] = { page, offset: 0 };
-    startPages.current[side] = page;
     setPages((prev) => ({ ...prev, [side]: page }));
   };
 
@@ -290,7 +288,8 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
       onStroke: (n, s) => (s.tool.kind === "lasso" ? void lasso(side, m, n, s.points) : ink.stroke(m, n, s)),
       onErase: ink.erase,
       ...track[side],
-      initialPage: startPages.current[side],
+      // Read once on mount, so a pane that remounts (split toggled) comes back where you were.
+      initialPage: positions.current[side].page,
     };
     if (m.sourceKind === "notebook" && m.notebook) {
       return <NotebookDocument key={m.id} pages={m.notebook.pages} onAddPage={(paper) => void addPage(side, m, paper)} {...writing} />;

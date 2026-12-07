@@ -3,7 +3,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { AlertCircle, Loader2, Plus } from "lucide-react";
 import { cx } from "~/lib/format";
 import { NOTEBOOK_ASPECT, PAPER_LABEL, paperBackground } from "~/lib/paper";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pageAspect, PdfPage, usePdfPage } from "~/pdf/PdfPage";
 import { usePdfDocument } from "~/pdf/usePdfDocument";
 import type { Point } from "./ink";
@@ -22,7 +22,11 @@ export interface WritingProps {
   readonly initialPage?: number | undefined;
 }
 
+const sameItems = <T,>(a: ReadonlyArray<T>, b: ReadonlyArray<T>) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** Annotations grouped by page. A page whose ink didn't change keeps its array, so only the page you wrote on redraws. */
 function useByPage(annotations: ReadonlyArray<MaterialAnnotation>) {
+  const prev = useRef<ReadonlyMap<number, ReadonlyArray<MaterialAnnotation>>>(new Map());
   return useMemo(() => {
     const map = new Map<number, MaterialAnnotation[]>();
     for (const a of annotations) {
@@ -30,7 +34,13 @@ function useByPage(annotations: ReadonlyArray<MaterialAnnotation>) {
       list.push(a);
       map.set(a.pageNumber, list);
     }
-    return map;
+    const stable = new Map<number, ReadonlyArray<MaterialAnnotation>>();
+    for (const [n, list] of map) {
+      const old = prev.current.get(n);
+      stable.set(n, old && sameItems(old, list) ? old : list);
+    }
+    prev.current = stable;
+    return stable;
   }, [annotations]);
 }
 
@@ -123,7 +133,8 @@ function PdfDocument({ fileUrl, ...writing }: WritingProps & { readonly fileUrl:
   const byPage = useByPage(writing.annotations);
 
   if (pdf.status === "error") return <Notice error>{pdf.message}</Notice>;
-  if (!pdf.doc) return <Notice><Loader2 className="size-4 animate-spin" /> Opening…</Notice>;
+  // Wait for page 1's shape so jumping to the start page doesn't land on letter-sized guesses.
+  if (!pdf.doc || !first) return <Notice><Loader2 className="size-4 animate-spin" /> Opening…</Notice>;
   const doc = pdf.doc;
   return (
     <PageStack
