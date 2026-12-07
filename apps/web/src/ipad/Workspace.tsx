@@ -196,7 +196,8 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
   useEffect(() => transport.subscribe("desk.subscribe", {}, (view) => view.deviceId === "desktop" && setDesk(view)), [transport]);
   const deskPane = desk?.panes[0];
   const deskDoc = deskPane ? materials.find((m) => m.id === deskPane.materialId && isWritable(m)) : undefined;
-  const deskIsHere = Boolean(deskDoc && deskPane && docs[activeSide]?.id === deskDoc.id && pages[activeSide] === deskPane.pageNumber);
+  // Already on screen on either side? Then there's nothing to bring over.
+  const deskIsHere = Boolean(deskDoc && deskPane && (split ? SIDES : (["left"] as const)).some((side) => docs[side]?.id === deskDoc.id && pages[side] === deskPane.pageNumber));
 
   // ── Notebooks and folders ──
   const [sheet, setSheet] = useState<NoteDraft | null>(null);

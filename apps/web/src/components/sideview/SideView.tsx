@@ -570,12 +570,19 @@ export function SideView() {
   const width = liveWidth ?? sideView.width;
   const maximized = sideView.maximized;
   const showLauncher = libraryOpen || !sideView.tabs.some((t) => t.id === sideView.activeTabId);
-  const offsetFor = (tab: SideTab) => ipad.shown.find((p) => tab.kind === "material" && p.materialId === tab.materialId)?.offset;
+  // The iPad's scroll offset only means something on the page it was measured on.
+  const offsetFor = (tab: SideTab, pane = ipad.shown.find((p) => tab.kind === "material" && p.materialId === tab.materialId)) =>
+    pane && tab.kind === "material" && (tab.pageNumber ?? 1) === pane.pageNumber ? pane.offset : undefined;
   // Following an iPad with lecture and notes side by side: show both, the way the iPad does.
-  const splitTabs =
-    ipad.shown.length === 2 && !showLauncher
-      ? ipad.shown.map((p) => sideView.tabs.find((t) => t.kind === "material" && t.materialId === p.materialId)).filter((t): t is SideTab => Boolean(t))
+  // The same document on both sides is one tab, so it shows once.
+  const splitPanes =
+    ipad.shown.length === 2 && !showLauncher && ipad.shown[0]!.materialId !== ipad.shown[1]!.materialId
+      ? ipad.shown.flatMap((p) => {
+          const tab = sideView.tabs.find((t) => t.kind === "material" && t.materialId === p.materialId);
+          return tab ? [{ tab, pane: p }] : [];
+        })
       : [];
+  const splitTabs = splitPanes.map((s) => s.tab);
 
   return (
     <aside
@@ -626,9 +633,9 @@ export function SideView() {
         {splitTabs.length === 2 && (
           <div className="@container flex min-h-0 flex-1 flex-col">
             <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
-              {splitTabs.map((tab, i) => (
+              {splitPanes.map(({ tab, pane }, i) => (
                 <div key={tab.id} className={cx("flex min-h-0 min-w-0 flex-1 flex-col", i === 1 && "border-t border-border @3xl:border-t-0 @3xl:border-l")}>
-                  <MaterialViewer tab={tab} followOffset={offsetFor(tab)} />
+                  <MaterialViewer tab={tab} followOffset={offsetFor(tab, pane)} />
                 </div>
               ))}
             </div>
