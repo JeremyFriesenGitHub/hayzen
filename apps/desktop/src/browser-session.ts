@@ -63,11 +63,21 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
+const ERR_CONNECTION_RESET = -101;
+
 /** Self-contained load-error view so a failed or crashed sign-in page never leaves a dead black window. */
-function buildSignInErrorPageDataUrl(title: string, targetUrl: string, detail: string): string {
-  const safeTitle = escapeHtml(title);
-  const safeDetail = escapeHtml(detail);
-  const safeUrl = escapeHtml(targetUrl);
+function buildSignInErrorPageDataUrl(page: {
+  readonly title: string;
+  readonly detail: string;
+  readonly guidance: string;
+  readonly failedUrl: string;
+  readonly retryUrl: string;
+}): string {
+  const safeTitle = escapeHtml(page.title);
+  const safeDetail = escapeHtml(page.detail);
+  const safeGuidance = escapeHtml(page.guidance);
+  const safeFailedUrl = escapeHtml(page.failedUrl);
+  const safeRetryUrl = escapeHtml(page.retryUrl);
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -125,10 +135,10 @@ function buildSignInErrorPageDataUrl(title: string, targetUrl: string, detail: s
 <body>
   <div class="card">
     <h1>${safeTitle}</h1>
-    <p>Check your internet or campus VPN connection, then try loading the sign-in page again.</p>
-    <div class="meta">${safeDetail}<br/>${safeUrl}</div>
+    <p>${safeGuidance}</p>
+    <div class="meta">${safeDetail}<br/>${safeFailedUrl}</div>
     <div class="actions">
-      <a class="btn" href="${safeUrl}">Try again</a>
+      <a class="btn" href="${safeRetryUrl}">Try again</a>
     </div>
   </div>
 </body>
@@ -1010,14 +1020,19 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
         resolve();
       };
 
-      const showErrorPage = (detail: string, failedUrl: string) => {
+      const showErrorPage = (detail: string, failedUrl: string, errorCode?: number) => {
         if (settled || win.isDestroyed()) return;
-        const retryUrl = /^https:\/\//i.test(failedUrl) ? failedUrl : startUrl;
-        const dataUrl = buildSignInErrorPageDataUrl(
-          `Could not load ${uni.shortName} sign-in`,
-          retryUrl,
+        // Retry restarts the SSO flow; replaying a mid-redirect URL resends a stale SAMLRequest.
+        const dataUrl = buildSignInErrorPageDataUrl({
+          title: `Could not load ${uni.shortName} sign-in`,
           detail,
-        );
+          guidance:
+            errorCode === ERR_CONNECTION_RESET
+              ? "The sign-in server reset the connection. If a personal VPN is on, pause it or exclude Hayzen (universities often block consumer VPNs), or check your internet or campus VPN connection, then try again."
+              : "Check your internet connection, pause any personal VPN, or check your campus VPN connection, then try again.",
+          failedUrl: /^https:\/\//i.test(failedUrl) ? failedUrl : startUrl,
+          retryUrl: startUrl,
+        });
         void win.loadURL(dataUrl).catch(() => undefined);
       };
 
@@ -1061,7 +1076,7 @@ export function createElectronBrightspaceBridge(getParentWindow: () => BrowserWi
       win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
         // -3 is ERR_ABORTED, which Chromium emits normally during redirects.
         if (!isMainFrame || errorCode === -3 || validatedURL.startsWith("data:")) return;
-        showErrorPage(`${errorDescription || "Load failed"} (${errorCode})`, validatedURL);
+        showErrorPage(`${errorDescription || "Load failed"} (${errorCode})`, validatedURL, errorCode);
       });
       win.webContents.on("render-process-gone", (_event, details) => {
         showErrorPage(`Browser renderer stopped unexpectedly (${details.reason}).`, startUrl);

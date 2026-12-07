@@ -220,3 +220,34 @@ describe("createElectronBrightspaceBridge hidden window lifecycle", () => {
     expect(secondWin.isDestroyed()).toBe(true);
   });
 });
+
+describe("openSignInWindow load errors", () => {
+  it("retries a reset SSO hop from a fresh sign-in, not the stale SAMLRequest URL, and suggests pausing a VPN", async () => {
+    const bridge = createElectronBrightspaceBridge(() => null);
+    const staleSsoUrl = "https://cufed.carleton.ca/adfs/ls/?SAMLRequest=stale123&RelayState=%2fd2l%2fhome";
+    onLoadURLHook = (win, url) => {
+      if (url.startsWith("data:")) return;
+      queueMicrotask(() => {
+        win.webContents.emit("did-fail-load", {}, -101, "ERR_CONNECTION_RESET", staleSsoUrl, true);
+      });
+    };
+
+    const signIn = bridge.openSignInWindow("carleton");
+    const win = await vi.waitFor(() => {
+      const w = createdWindows[0];
+      expect(w?.webContents.url.startsWith("data:text/html")).toBe(true);
+      return w!;
+    });
+    const html = decodeURIComponent(win.webContents.url.slice(win.webContents.url.indexOf(",") + 1));
+
+    expect(html).toContain('<a class="btn" href="https://brightspace.carleton.ca/d2l/home">Try again</a>');
+    expect(html).not.toMatch(/href="[^"]*SAMLRequest/);
+    expect(html).toContain("ERR_CONNECTION_RESET (-101)");
+    expect(html).toContain("https://cufed.carleton.ca/adfs/ls/?SAMLRequest=stale123&amp;RelayState=%2fd2l%2fhome");
+    expect(html).toMatch(/pause it or exclude Hayzen/);
+    expect(html).toMatch(/personal VPN/);
+
+    win.close();
+    await signIn;
+  });
+});
