@@ -22,7 +22,7 @@ import {
   StickyNote,
   Trash2,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useAttachToAi } from "~/components/chat/ComposerContextChips";
 import { CourseTag } from "~/components/bits";
 import { Button } from "~/components/ui/button";
@@ -36,6 +36,8 @@ import {
   TAG_COLOR,
   TAG_LABEL,
 } from "~/lib/studyContext";
+import { PdfPage, usePdfPage } from "~/pdf/PdfPage";
+import { usePdfDocument } from "~/pdf/usePdfDocument";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useStudy, type SideTab } from "~/state/store";
 import { MaterialIcon, materialMeta } from "./MaterialRow";
@@ -56,6 +58,8 @@ function toneOf(a: Pick<MaterialAnnotation, "color" | "layer">) {
 }
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
+
+const isBareInk = (a: MaterialAnnotation) => a.kind === "ink" && !a.quote && !a.comment && !a.ocrText;
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Page text: light Markdown blocks with inline highlight marks
@@ -370,8 +374,6 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   const course = semester?.courses.find((c) => c.id === material?.courseId);
 
   const page = Math.max(1, tab.pageNumber ?? 1);
-  const pageCount = material?.pageCount ?? 0;
-  const setPage = useCallback((n: number) => setTabPage(tab.id, Math.max(1, pageCount > 0 ? Math.min(pageCount, n) : n)), [setTabPage, tab.id, pageCount]);
 
   const isPdf = material?.mimeType === "application/pdf";
   const isImage = material?.mimeType.startsWith("image/") ?? false;
@@ -379,6 +381,10 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   const hasDocument = Boolean(blobUrl) && (isPdf || isImage);
   const [view, setView] = useState<"document" | "text">("document");
   const showDocument = hasDocument && (isImage || view === "document");
+  const pdf = usePdfDocument(isPdf && blobUrl ? blobUrl : null);
+  const pdfPage = usePdfPage(pdf.doc, page);
+  const pageCount = material?.pageCount || pdf.doc?.numPages || 0;
+  const setPage = useCallback((n: number) => setTabPage(tab.id, Math.max(1, pageCount > 0 ? Math.min(pageCount, n) : n)), [setTabPage, tab.id, pageCount]);
 
   // ── Page text (lazy, cached per material revision) ──
   const [pages, setPages] = useState<ReadonlyMap<number, PageState>>(new Map());
@@ -461,9 +467,10 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [attachedPage, setAttachedPage] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const docScroller = useRef<HTMLDivElement>(null);
+  const docScroller = useRef<HTMLDivElement | null>(null);
   const pageCard = useRef<HTMLDivElement | null>(null);
   const [pageWidthRef, pageWidth] = useElementWidth<HTMLDivElement>();
+  const [docWidthRef, docWidth] = useElementWidth<HTMLDivElement>();
   const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
@@ -659,9 +666,76 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
   }
 
   const needsDownload = !material.sha256 && (material.downloadState === "metadata" || material.downloadState === "error");
-  const listItems = (scope === "page" ? onPage : visible).filter((a) => !tagFilter || a.tag === tagFilter);
+  // Handwriting shows on the page itself; a card per pen stroke would bury the real notes.
+  const listItems = (scope === "page" ? onPage : visible).filter((a) => !isBareInk(a) && (!tagFilter || a.tag === tagFilter));
   const textAnns = onPage.filter((a) => a.kind !== "ink");
   const inkAnns = onPage.filter((a) => a.strokes.length > 0);
+
+  const selectionPopover = selection && (
+            <div
+              data-selection-popover
+              role="toolbar"
+              aria-label="Annotate selection"
+              onMouseDown={(e) => e.preventDefault()}
+              style={{ left: selection.x, top: selection.y }}
+              className="dropdown-glass absolute z-20 flex -translate-x-1/2 -translate-y-[calc(100%+6px)] items-center gap-0.5 rounded-lg p-1 shadow-lg/10"
+            >
+              {QUICK_TAGS.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void save({ kind: "highlight", tag, quote: selection.text, ...(showDocument ? { rects: selection.rects } : {}) })}
+                  className="flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-foreground hover:bg-accent disabled:opacity-50"
+                  title={`Highlight as ${TAG_LABEL[tag]}`}
+                >
+                  <span aria-hidden className={cx("size-2 rounded-full", ANNOTATION_TONE[TAG_COLOR[tag]].dot)} />
+                  {TAG_LABEL[tag]}
+                </button>
+              ))}
+              <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
+              <button
+                type="button"
+                onClick={() => {
+                  setNote({ text: "", tag: "note", quote: selection.text });
+                  setSelection(null);
+                }}
+                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Add a margin note"
+                aria-label="Add a margin note"
+              >
+                <StickyNote className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => draftCard({ text: selection.text, pageNumber: page })}
+                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Make flashcard"
+                aria-label="Make a flashcard from this selection"
+              >
+                <Layers className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!attach(materialPageContextItem(material, page, course, selection.text))) setActionError("A message can carry up to 12 attachments.");
+                  setSelection(null);
+                }}
+                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Ask AI about this"
+                aria-label="Ask AI about this selection"
+              >
+                <Sparkles className="size-3.5" />
+              </button>
+            </div>
+          );
+
+  const pageCardHandlers = {
+    onMouseUp: captureSelection,
+    onMouseDown: (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest("[data-selection-popover]")) setSelection(null);
+    },
+  };
 
   // ── Document area ──
   let documentArea: ReactNode;
@@ -690,15 +764,28 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
       </div>
     );
   } else if (showDocument && isPdf && blobUrl) {
-    documentArea = (
-      <iframe
-        key={`${blobUrl}#${page}`}
-        title={material.title}
-        src={`${blobUrl}#page=${page}&navpanes=0`}
-        referrerPolicy="no-referrer"
-        className="size-full border-0 bg-white"
-      />
-    );
+    const fit = Math.min(Math.max(0, docWidth - 32), 1000);
+    documentArea =
+      pdf.status === "error" ? (
+        <p className="flex h-full items-center justify-center gap-2 p-6 text-sm text-destructive-foreground">
+          <AlertCircle className="size-4" /> {pdf.message}
+        </p>
+      ) : (
+        <div className="flex min-h-full items-start justify-center p-4">
+          <div
+            ref={(el) => {
+              pageCard.current = el;
+            }}
+            {...pageCardHandlers}
+            className="relative rounded-sm shadow-md ring-1 ring-black/5"
+          >
+            <PdfPage page={pdfPage} width={fit} textLayer>
+              <InkOverlay annotations={onPage} width={fit} showRects />
+            </PdfPage>
+            {selectionPopover}
+          </div>
+        </div>
+      );
   } else if (isImage && blobUrl) {
     documentArea = (
       <div className="flex min-h-full items-start justify-center p-4">
@@ -717,10 +804,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
             pageCard.current = el;
             pageWidthRef(el);
           }}
-          onMouseUp={captureSelection}
-          onMouseDown={(e) => {
-            if (!(e.target as HTMLElement).closest("[data-selection-popover]")) setSelection(null);
-          }}
+          {...pageCardHandlers}
           className="relative mx-auto max-w-[760px] rounded-xl border border-border/70 bg-card px-6 py-5 text-[0.875rem] leading-[1.7] text-foreground/90 shadow-xs/5"
         >
           {pageState?.status === "loading" || !pageState ? (
@@ -774,64 +858,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
             </div>
           )}
           <InkOverlay annotations={inkAnns} width={pageWidth} />
-          {selection && (
-            <div
-              data-selection-popover
-              role="toolbar"
-              aria-label="Annotate selection"
-              onMouseDown={(e) => e.preventDefault()}
-              style={{ left: selection.x, top: selection.y }}
-              className="dropdown-glass absolute z-20 flex -translate-x-1/2 -translate-y-[calc(100%+6px)] items-center gap-0.5 rounded-lg p-1 shadow-lg/10"
-            >
-              {QUICK_TAGS.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void save({ kind: "highlight", tag, quote: selection.text, rects: selection.rects })}
-                  className="flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-foreground hover:bg-accent disabled:opacity-50"
-                  title={`Highlight as ${TAG_LABEL[tag]}`}
-                >
-                  <span aria-hidden className={cx("size-2 rounded-full", ANNOTATION_TONE[TAG_COLOR[tag]].dot)} />
-                  {TAG_LABEL[tag]}
-                </button>
-              ))}
-              <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
-              <button
-                type="button"
-                onClick={() => {
-                  setNote({ text: "", tag: "note", quote: selection.text });
-                  setSelection(null);
-                }}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-                title="Add a margin note"
-                aria-label="Add a margin note"
-              >
-                <StickyNote className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => draftCard({ text: selection.text, pageNumber: page })}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-                title="Make flashcard"
-                aria-label="Make a flashcard from this selection"
-              >
-                <Layers className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!attach(materialPageContextItem(material, page, course, selection.text))) setActionError("A message can carry up to 12 attachments.");
-                  setSelection(null);
-                }}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-                title="Ask AI about this"
-                aria-label="Ask AI about this selection"
-              >
-                <Sparkles className="size-3.5" />
-              </button>
-            </div>
-          )}
+          {selectionPopover}
         </div>
       </div>
     );
@@ -908,7 +935,13 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
       )}
 
       <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
-        <div ref={docScroller} className={cx("relative min-h-0 flex-1", showDocument && isPdf ? "overflow-hidden" : "overflow-y-auto")}>
+        <div
+          ref={(el) => {
+            docScroller.current = el;
+            docWidthRef(el);
+          }}
+          className="relative min-h-0 flex-1 overflow-y-auto"
+        >
           {documentArea}
         </div>
 
@@ -925,7 +958,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
                   onClick={() => setScope(s)}
                   className={cx("h-5 cursor-pointer rounded-[5px] px-2 tabular-nums transition-colors", scope === s ? "bg-background text-foreground shadow-xs/5" : "text-muted-foreground hover:text-foreground")}
                 >
-                  {s === "page" ? `This page ${onPage.length}` : `All ${visible.length}`}
+                  {s === "page" ? `This page ${onPage.filter((a) => !isBareInk(a)).length}` : `All ${visible.filter((a) => !isBareInk(a)).length}`}
                 </button>
               ))}
             </div>
@@ -1067,9 +1100,7 @@ export function MaterialViewer({ tab }: { readonly tab: SideTab }) {
               <li className="flex items-start gap-2 rounded-lg border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">
                 <FileText className="mt-0.5 size-3.5 shrink-0" />
                 {annotations.length === 0
-                  ? isPdf && showDocument
-                    ? "Switch to Annotated text and select a passage to highlight it, or add a margin note."
-                    : "Select text to highlight it as Key, Confused, Exam or Formula — or add a margin note."
+                  ? "Select text to highlight it as Key, Confused, Exam or Formula — or add a margin note."
                   : tagFilter
                     ? `No ${TAG_LABEL[tagFilter]} notes ${scope === "page" ? "on this page" : "yet"}.`
                     : "Nothing on this page yet."}
