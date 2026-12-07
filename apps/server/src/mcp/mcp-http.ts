@@ -75,6 +75,17 @@ export async function handleMcpHttpRequest(
     res.end(JSON.stringify(payload));
   };
 
+  // JSON-RPC notifications (e.g. MCP's `notifications/initialized`) carry no `id` and expect no JSON-RPC error body.
+  if (typeof body.method === "string" && body.method.startsWith("notifications/") && body.id === undefined) {
+    res.writeHead(202);
+    res.end();
+    return;
+  }
+
+  if (body.method === "ping") {
+    return reply({ jsonrpc: "2.0", id, result: {} });
+  }
+
   if (body.method === "initialize") {
     return reply({
       jsonrpc: "2.0",
