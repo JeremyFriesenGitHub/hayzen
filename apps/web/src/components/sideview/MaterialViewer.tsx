@@ -14,6 +14,7 @@ import {
   ChevronRight,
   CloudDownload,
   FileText,
+  LassoSelect,
   Layers,
   Loader2,
   MessageSquarePlus,
@@ -36,11 +37,14 @@ import {
   TAG_COLOR,
   TAG_LABEL,
 } from "~/lib/studyContext";
+import { isLassoSelection, lassoBounds, renderLassoImage, selectionContextItem, textInLasso, type LassoPoint } from "~/lib/lasso";
 import { NOTEBOOK_ASPECT, paperBackground } from "~/lib/paper";
 import { PdfPage, usePdfPage } from "~/pdf/PdfPage";
+import { pageTextRuns } from "~/pdf/pdfjs";
 import { usePdfDocument } from "~/pdf/usePdfDocument";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useStudy, type SideTab } from "~/state/store";
+import { LassoLayer } from "./LassoLayer";
 import { MaterialIcon, materialMeta } from "./MaterialRow";
 
 const QUICK_TAGS: ReadonlyArray<AnnotationTag> = ["key", "confused", "exam", "formula"];
@@ -741,6 +745,32 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
             </div>
           );
 
+  // ── Lasso: draw around part of the page and ask Hayzen about it ──
+  const [lassoOn, setLassoOn] = useState(false);
+  const canLasso = Boolean(notebook) || (showDocument && isPdf);
+  const askAbout = async (points: ReadonlyArray<LassoPoint>) => {
+    setLassoOn(false);
+    const card = pageCard.current;
+    if (!card || !material) return;
+    const aspect = card.offsetHeight / Math.max(1, card.offsetWidth);
+    if (!isLassoSelection(points, aspect)) return;
+    const image = renderLassoImage({
+      source: card.querySelector<HTMLCanvasElement>("canvas[data-pdf-canvas]"),
+      annotations: onPage,
+      box: lassoBounds(points),
+      aspect,
+    });
+    let text = "";
+    if (pdfPage && !notebook) {
+      try {
+        text = textInLasso(await pageTextRuns(pdfPage), points);
+      } catch {
+        // The picture still carries it.
+      }
+    }
+    attach(selectionContextItem({ material, course, pageNumber: page, text, image }));
+  };
+
   const pageCardHandlers = {
     onMouseUp: captureSelection,
     onMouseDown: (e: MouseEvent) => {
@@ -793,6 +823,7 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
             <PdfPage page={pdfPage} width={fit} textLayer>
               <InkOverlay annotations={onPage} width={fit} showRects />
             </PdfPage>
+            {lassoOn && <LassoLayer onDone={(pts) => void askAbout(pts)} />}
             {selectionPopover}
           </div>
         </div>
@@ -809,6 +840,7 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
           style={{ width: fit, height: fit * NOTEBOOK_ASPECT, ...paperBackground(notebook.pages[page - 1]?.paper ?? "blank", fit) }}
         >
           <InkOverlay annotations={onPage} width={fit} />
+          {lassoOn && <LassoLayer onDone={(pts) => void askAbout(pts)} />}
         </div>
       </div>
     );
@@ -924,6 +956,18 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
             <ChevronRight />
           </Button>
         </div>
+        {canLasso && (
+          <Button
+            size="xs"
+            variant={lassoOn ? "secondary" : "ghost-muted"}
+            aria-pressed={lassoOn}
+            onClick={() => setLassoOn(!lassoOn)}
+            title="Draw around part of the page to ask Hayzen about it"
+          >
+            <LassoSelect />
+            Ask about an area
+          </Button>
+        )}
         {hasDocument && isPdf && (
           <div role="radiogroup" aria-label="View" className="flex items-center rounded-md bg-muted/60 p-0.5 text-xs">
             {(["document", "text"] as const).map((v) => (

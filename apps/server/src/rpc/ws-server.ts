@@ -82,6 +82,9 @@ const PAIRED_DEVICE_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodN
   "flashcards.review",
   "desk.update",
   "desk.subscribe",
+  // Ask about a lasso selection. The device spends the desktop's AI and continues only threads it started.
+  "chat.send",
+  "chat.cancel",
 ]);
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
@@ -186,6 +189,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
   const listenHost = deps.host ?? "127.0.0.1";
   /** Open sockets per paired device so revocation or disabling LAN disconnects them immediately. */
   const deviceSockets = new Map<string, Set<WebSocket>>();
+  /** Conversations each paired device started; it may continue or stop those and no others. */
+  const deviceThreads = new Map<string, Set<string>>();
   const socketPrincipals = new WeakMap<WebSocket, Principal>();
 
   type ListenerSurface = "loopback" | "lan";
@@ -469,6 +474,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           if (!revoked) throw new HayzenRpcError("NotFound", `Device ${deviceId} not found.`);
           for (const ws of deviceSockets.get(deviceId) ?? []) ws.close(4401, "Device revoked");
           deviceSockets.delete(deviceId);
+          deviceThreads.delete(deviceId);
           return { revoked: true };
         }
         default:
@@ -706,6 +712,20 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           if (input.kind === "ai_note") input.kind = "note";
         }
       }
+      if (principal.kind === "device" && (methodName === "chat.send" || methodName === "chat.cancel")) {
+        const own = deviceThreads.get(principal.device.deviceId);
+        if (input.threadId !== undefined && !own?.has(String(input.threadId))) {
+          sendFrame(ws, {
+            type: "response",
+            id: frame.id,
+            ok: false,
+            error: { code: "Unauthorized", message: "A paired device can only continue conversations it started." },
+          });
+          return;
+        }
+        // Editing history stays on the desktop.
+        delete input.replaceFromMessageId;
+      }
       // Reuse `brightspace.connect` for per-platform sign-in without changing RPC_METHODS contracts:
       // if the caller supplies `platform: "brightspace" | "banner_sis" | "uachieve_audit"`, validate and forward it.
       if (
@@ -843,6 +863,11 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
             const stream = deps.ai.streamChat(input as never, ac.signal);
             for await (const event of stream) {
               if (ac.signal.aborted) break;
+              if (principal.kind === "device" && !event.threadId.startsWith("thr_unsaved_")) {
+                const own = deviceThreads.get(principal.device.deviceId) ?? new Set<string>();
+                own.add(event.threadId);
+                deviceThreads.set(principal.device.deviceId, own);
+              }
               sendFrame(ws, { type: "event", id: frame.id, event });
             }
           } catch (err) {

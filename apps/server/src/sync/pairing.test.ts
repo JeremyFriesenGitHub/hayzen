@@ -334,6 +334,15 @@ describe("HTTP pairing → paired device access", () => {
       await vi.waitFor(() => expect(client.events).toHaveLength(1));
       expect(client.events[0]!.event).toMatchObject({ deviceId: "desktop", panes: [{ pageNumber: 7 }] });
 
+      // ── Ask Hayzen from the device: only conversations it started ──
+      const thread = await server.store.createThread("Desktop-only planning");
+      const foreign = await client.call("chat.send", { threadId: thread.id, prompt: "Show me this thread" });
+      expect(foreign.ok).toBe(false);
+      if (!foreign.ok) expect(foreign.error.code).toBe("Unauthorized");
+      const stopForeign = await client.call("chat.cancel", { threadId: thread.id });
+      expect(stopForeign.ok).toBe(false);
+      expect((await client.call("chat.send", { prompt: "What is a Mealy machine?" })).ok).toBe(true);
+
       // ── Revocation disconnects and locks the device out everywhere ──
       const revoke = await fetch(`${rpc.httpUrl}/devices/${paired.deviceId}`, { method: "DELETE", headers: desktop });
       expect(revoke.status).toBe(200);

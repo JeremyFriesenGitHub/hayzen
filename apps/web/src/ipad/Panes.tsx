@@ -117,9 +117,21 @@ export function SplitDivider({ container, ratio, onRatio }: { readonly container
   );
 }
 
-export function PaneFrame({ children, onFocus, style, className }: { readonly children: ReactNode; readonly onFocus: () => void; readonly style?: CSSProperties; readonly className?: string }) {
+export function PaneFrame({
+  side,
+  children,
+  onFocus,
+  style,
+  className,
+}: {
+  readonly side: Side;
+  readonly children: ReactNode;
+  readonly onFocus: () => void;
+  readonly style?: CSSProperties;
+  readonly className?: string;
+}) {
   return (
-    <section onPointerDownCapture={onFocus} style={style} className={cx("flex min-h-0 min-w-0 flex-col", className)}>
+    <section data-pane={side} onPointerDownCapture={onFocus} style={style} className={cx("flex min-h-0 min-w-0 flex-col", className)}>
       {children}
     </section>
   );

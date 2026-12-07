@@ -226,8 +226,16 @@ export type Flashcard = z.infer<typeof FlashcardSchema>;
 
 // ── Drag-and-Drop AI Composer Context Chips ──────────────────────────────────
 
+/** A cropped picture of a lasso selection, so a vision model can read handwriting and diagrams. */
+export const SELECTION_IMAGE_MAX_CHARS = 1_600_000;
+export const SelectionImageSchema = z
+  .string()
+  .max(SELECTION_IMAGE_MAX_CHARS)
+  .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/, "Expected a base64 image data URL");
+
 export const ChatContextItemSchema = z.object({
-  kind: z.enum(["material", "material_page", "annotation", "assessment", "course", "exam"]),
+  /** "selection": an area the student circled on a page (slide text, their own ink, or both). */
+  kind: z.enum(["material", "material_page", "annotation", "assessment", "course", "exam", "selection"]),
   id: z.string().min(1),
   label: z.string().min(1).max(200),
   courseId: CourseIdSchema.optional(),
@@ -238,5 +246,7 @@ export const ChatContextItemSchema = z.object({
   assessmentId: AssessmentIdSchema.optional(),
   examId: ExamIdSchema.optional(),
   excerpt: z.string().max(1000).optional(),
+  /** Only on a "selection": sent to the model with the turn, never stored with the message. */
+  image: SelectionImageSchema.optional(),
 });
 export type ChatContextItem = z.infer<typeof ChatContextItemSchema>;

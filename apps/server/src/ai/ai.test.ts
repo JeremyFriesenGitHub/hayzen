@@ -286,6 +286,42 @@ describe("AiService chat", () => {
     ]);
   });
 
+  it("shows a circled area's picture to the model for that turn without storing it in the thread", async () => {
+    const { store, threads } = fakeStore();
+    const prompts: unknown[] = [];
+    const seeing: ModelFactory = async () =>
+      new MockLanguageModelV1({
+        doStream: async (options) => {
+          prompts.push(options.prompt);
+          return {
+            stream: simulateReadableStream({
+              chunks: [{ type: "text-delta", textDelta: "That says Mealy." }, { type: "finish", finishReason: "stop", usage }] as LanguageModelV1StreamPart[],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        },
+      }) as unknown as LanguageModelV1;
+    const ai = createAiService({ store, secrets: memorySecrets(), modelFactory: seeing });
+    await ai.saveProvider({ id: "anthropic", apiKey: "sk-test" });
+    const image = `data:image/jpeg;base64,${Buffer.from("fake-jpeg").toString("base64")}`;
+    const events = await collect(
+      ai.streamChat(
+        {
+          prompt: "What did I write here?",
+          contextItems: [{ kind: "selection", id: "sel_1", label: "Week 5 notes", pageNumber: 2, excerpt: "Moore vs", image }],
+        },
+        new AbortController().signal,
+      ),
+    );
+    expect(events.at(-1)?.type).toBe("done");
+    const sent = JSON.stringify(prompts[0]);
+    expect(sent).toContain('"type":"image"');
+    expect(sent).toContain("Area the student circled on Week 5 notes");
+    expect(sent).toContain('Printed text inside it: \\"Moore vs\\"');
+    const stored = threads.get(events.at(-1)!.threadId)!.messages[0]!;
+    expect(stored.contextItems).toEqual([{ kind: "selection", id: "sel_1", label: "Week 5 notes", pageNumber: 2, excerpt: "Moore vs" }]);
+  });
+
   it("refuses to replace a message that isn't a user message in this thread", async () => {
     const { store, threads } = fakeStore();
     const ai = createAiService({ store, secrets: memorySecrets(), modelFactory: textModel(["Hi."]) });

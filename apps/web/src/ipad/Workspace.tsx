@@ -1,9 +1,12 @@
-import type { Course, CourseMaterial, DeskView, MaterialAnnotation, MaterialId, NoteFolder, NotebookPaper } from "@hayzen/contracts";
-import { BookOpen, Columns2, MonitorDown, PanelLeft } from "lucide-react";
+import type { ChatContextItem, Course, CourseMaterial, DeskView, MaterialAnnotation, MaterialId, NoteFolder, NotebookPaper } from "@hayzen/contracts";
+import { BookOpen, Columns2, LassoSelect, MonitorDown, PanelLeft, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { COURSE_COLOR, cx } from "~/lib/format";
+import { isLassoSelection, lassoBounds, renderLassoImage, selectionContextItem, textInLasso, type LassoPoint } from "~/lib/lasso";
+import { acquirePdf, pageTextRuns } from "~/pdf/pdfjs";
 import { errorMessage, type LiveRpcClient, type TransportStatus } from "~/rpc/client";
 import { AnnotationSync, useAnnotations, usePendingCount } from "./annotations";
+import { AskPanel } from "./AskPanel";
 import { useInkActions } from "./inkActions";
 import { DEFAULT_TOOL, type Tool } from "./InkSurface";
 import { PEN_COLORS, PEN_WIDTHS } from "./ink";
@@ -251,6 +254,32 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
   const [fingerDraws, setFingerDraws] = useState(() => readPref(FINGER_KEY) === "1");
   const ink = useInkActions(sync);
 
+  // ── Lasso → Ask Hayzen ──
+  const [askOpen, setAskOpen] = useState(false);
+  const [selection, setSelection] = useState<ChatContextItem | null>(null);
+  const lasso = async (side: Side, m: CourseMaterial, page: number, points: ReadonlyArray<LassoPoint>) => {
+    const scope = split ? document.querySelector(`[data-pane="${side}"]`) : document;
+    const pageEl = scope?.querySelector<HTMLElement>(`[data-stack-page="${page}"]`);
+    const aspect = pageEl ? pageEl.offsetHeight / Math.max(1, pageEl.offsetWidth) : 11 / 8.5;
+    if (!isLassoSelection(points, aspect)) return;
+    const box = lassoBounds(points);
+    const source = pageEl?.querySelector<HTMLCanvasElement>("canvas[data-pdf-canvas]") ?? pageEl?.querySelector("img") ?? null;
+    const image = renderLassoImage({ source, annotations: annotations[side].filter((a) => a.pageNumber === page), box, aspect });
+    let text = "";
+    if (m.mimeType === "application/pdf" && m.sha256) {
+      const pdf = acquirePdf(transport.fileUrl(m.sha256) ?? "");
+      try {
+        text = textInLasso(await pageTextRuns(await (await pdf.promise).getPage(page)), points);
+      } catch {
+        // The picture still carries it.
+      } finally {
+        pdf.release();
+      }
+    }
+    setSelection(selectionContextItem({ material: m, course: courseOf(m), pageNumber: page, text, image }));
+    setAskOpen(true);
+  };
+
   const renderDoc = (side: Side): ReactNode => {
     const m = docs[side];
     if (!m) return null;
@@ -258,7 +287,7 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
       annotations: annotations[side],
       tool,
       fingerDraws,
-      onStroke: (n, s) => ink.stroke(m, n, s),
+      onStroke: (n, s) => (s.tool.kind === "lasso" ? void lasso(side, m, n, s.points) : ink.stroke(m, n, s)),
       onErase: ink.erase,
       ...track[side],
       initialPage: startPages.current[side],
@@ -276,12 +305,12 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
     const rightCourse = courseOf(docs.left);
     body = (
       <div ref={splitRef} className="relative flex min-h-0 flex-1">
-        <PaneFrame onFocus={() => setFocus("left")} style={{ width: `${ratio * 100}%` }} className="flex-none">
+        <PaneFrame side="left" onFocus={() => setFocus("left")} style={{ width: `${ratio * 100}%` }} className="flex-none">
           <PaneBar material={docs.left} course={courseOf(docs.left)} page={pages.left} focused={focus === "left"} onClose={() => closeSide("left")} />
           {docs.left ? renderDoc("left") : <EmptyPane course={undefined} notebooks={[]} onOpen={(m) => void open(m)} onNew={() => newNotebook()} onLibrary={() => setLibraryOpen(true)} />}
         </PaneFrame>
         <SplitDivider container={splitRef} ratio={ratio} onRatio={setRatio} />
-        <PaneFrame onFocus={() => setFocus("right")} className="flex-1">
+        <PaneFrame side="right" onFocus={() => setFocus("right")} className="flex-1">
           <PaneBar material={docs.right} course={courseOf(docs.right)} page={pages.right} focused={focus === "right"} onClose={() => closeSide("right")} />
           {docs.right ? (
             renderDoc("right")
@@ -373,8 +402,10 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
               canRedo={ink.canRedo}
               onUndo={ink.undo}
               onRedo={ink.redo}
+              extraTools={<ToolButton icon={LassoSelect} label="Lasso: circle anything to ask about it" active={tool.kind === "lasso"} onClick={() => setTool({ kind: "lasso" })} />}
             />
           )}
+          <ToolButton icon={Sparkles} label="Ask Hayzen" active={askOpen} onClick={() => setAskOpen(!askOpen)} />
           <ConnectionDot status={status} pending={pending} />
         </div>
         {actionError && (
@@ -403,6 +434,22 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
           />
           <button type="button" aria-label="Close library" className="flex-1 cursor-default bg-black/25" onClick={() => setLibraryOpen(false)} />
         </div>
+      )}
+
+      {askOpen && (
+        <AskPanel
+          transport={transport}
+          selection={selection}
+          onSelectionUsed={() => setSelection(null)}
+          onOpenMaterial={(id, page) => {
+            const m = materials.find((x) => x.id === id);
+            if (m && isWritable(m)) void open(m, page);
+          }}
+          onClose={() => {
+            setAskOpen(false);
+            setSelection(null);
+          }}
+        />
       )}
 
       {sheet && <NoteSheet draft={sheet} courses={courses} folders={folders} onSave={saveDraft} onDelete={deleteDraft} onClose={() => setSheet(null)} />}

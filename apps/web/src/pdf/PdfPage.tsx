@@ -107,7 +107,7 @@ export function PdfPage({
       style={{ width, height }}
       data-page-number={page?.pageNumber}
     >
-      <canvas ref={canvasRef} aria-hidden className="absolute inset-0 size-full" />
+      <canvas ref={canvasRef} data-pdf-canvas aria-hidden className="absolute inset-0 size-full" />
       {!rendered && <div aria-hidden className="absolute inset-0 animate-pulse bg-neutral-100" />}
       {textLayer && <div ref={textRef} className="textLayer" />}
       {children}

@@ -11,6 +11,7 @@ import type {
   ThreadId,
 } from "@hayzen/contracts";
 import { HayzenRpcError } from "@hayzen/contracts";
+import type { CoreUserMessage, ImagePart } from "ai";
 import { verifyCitations } from "@hayzen/core";
 import { z } from "zod";
 import type { AiService, SecretStore, SemesterStore } from "../interfaces.js";
@@ -94,8 +95,19 @@ async function buildAttachedContextBlock(
       for (const p of pages) {
         parts.push(`  [M:${item.materialId}:p${p.pageNumber}] ${p.heading ? p.heading + ": " : ""}${p.textContent.slice(0, 1400)}`);
       }
-      for (const a of anns.slice(0, 8)) {
+      // Bare ink says nothing in text; the student's words are in quotes, comments and OCR.
+      for (const a of anns.filter((x) => x.quote || x.comment || x.ocrText).slice(0, 8)) {
         parts.push(`  [Annotation ${a.id} · ${a.tag}/${a.color}${a.layer === "ai" ? "/AI" : ""}] ${a.quote ? `"${a.quote}" ` : ""}${a.comment ?? a.ocrText ?? ""}`);
+      }
+    } else if (item.kind === "selection") {
+      const page = item.pageNumber ?? 1;
+      parts.push(
+        `- Area the student circled on ${item.label}${item.materialId ? ` [M:${item.materialId}:p${page}]` : ""}${item.image ? " (a picture of it is attached: read any handwriting in it)" : ""}`,
+      );
+      if (item.excerpt) parts.push(`  Printed text inside it: "${item.excerpt}"`);
+      if (item.materialId && typeof store.readMaterialPages === "function") {
+        const [rest] = await store.readMaterialPages(item.materialId, page, page).catch(() => []);
+        if (rest?.textContent) parts.push(`  The rest of that page, for context: ${rest.textContent.slice(0, 1200)}`);
       }
     } else if (item.kind === "annotation") {
       parts.push(`- Highlight/Note: ${item.label}${item.materialId ? ` [M:${item.materialId}:p${item.pageNumber ?? 1}]` : ""}${item.excerpt ? ` — "${item.excerpt}"` : ""}`);
@@ -105,6 +117,19 @@ async function buildAttachedContextBlock(
   }
   return parts.join("\n");
 }
+
+/** The circled areas' pictures, as image parts for a model that can see. */
+function selectionImages(items: ReadonlyArray<ChatContextItem> | undefined): ImagePart[] {
+  const images: ImagePart[] = [];
+  for (const item of items ?? []) {
+    const match = item.image ? /^data:(image\/[a-z]+);base64,(.+)$/s.exec(item.image) : null;
+    if (match) images.push({ type: "image", image: match[2]!, mimeType: match[1]! });
+  }
+  return images.slice(0, 2);
+}
+
+const UNSEEN_IMAGE_NOTE =
+  "\n(The circled area also came as a picture, but this model can't see pictures, so only its printed text is above. If the question is about handwriting, say so.)";
 
 const newMessageId = (): MessageId => `msg_${randomUUID()}` as MessageId;
 
@@ -372,7 +397,8 @@ export function createAiService(deps: AiServiceDeps): AiService {
       unverifiedClaims: false,
       toolCalls: [],
       proposedChangeIds: [],
-      contextItems: [...(input.contextItems ?? [])],
+      // Pictures go to the model with this turn only; the thread keeps the text.
+      contextItems: (input.contextItems ?? []).map(({ image: _image, ...item }) => item),
       createdAt: new Date().toISOString(),
     });
 
@@ -430,7 +456,9 @@ export function createAiService(deps: AiServiceDeps): AiService {
       model = spec.model;
       const settings = await store.getSettings();
       const attachedContext = await buildAttachedContextBlock(input.contextItems, store);
-      const turnPrompt = attachedContext ? `${input.prompt}\n${attachedContext}` : input.prompt;
+      const images = selectionImages(input.contextItems);
+      const canSee = PROVIDER_CATALOG[providerId].capabilities.vision && !isLocalCliProvider(providerId);
+      const turnPrompt = `${attachedContext ? `${input.prompt}\n${attachedContext}` : input.prompt}${images.length > 0 && !canSee ? UNSEEN_IMAGE_NOTE : ""}`;
 
       if (isLocalCliProvider(providerId)) {
         const { contextText, sourceIds } = await buildSemesterContext(store);
@@ -484,7 +512,9 @@ export function createAiService(deps: AiServiceDeps): AiService {
 
         const messages = [
           ...history.slice(-HISTORY_LIMIT).map((m) => ({ role: m.role, content: m.content })),
-          { role: "user" as const, content: turnPrompt },
+          canSee && images.length > 0
+            ? ({ role: "user", content: [{ type: "text", text: turnPrompt }, ...images] } satisfies CoreUserMessage)
+            : { role: "user" as const, content: turnPrompt },
         ];
 
         const result = streamText({
