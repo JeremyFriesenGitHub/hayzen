@@ -325,8 +325,9 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     readMaterialPages: (materialId, startPage, endPage) => call("readMaterialPages", materialId, startPage, endPage),
     searchMaterials: (input) => call("searchMaterials", input),
     listAnnotations: (filter) => call("listAnnotations", filter),
-    async upsertAnnotation(input) { const r = await call<{ annotation: Awaited<ReturnType<SemesterStore["upsertAnnotation"]>>["annotation"]; op: AnnotationOp; revision: number }>("upsertAnnotation", input); notifyAnnotation(r.op); void notify(r.revision); return { annotation: r.annotation, op: r.op }; },
-    async deleteAnnotation(id, deviceId) { const r = await call<{ deleted: boolean; op?: AnnotationOp; revision: number }>("deleteAnnotation", id, deviceId); if (r.op) notifyAnnotation(r.op); void notify(r.revision); return { deleted: r.deleted, ...(r.op ? { op: r.op } : {}) }; },
+    // Ink streams on annotations.subscribe; a semester revision event per stroke would make every client refetch the whole semester.
+    async upsertAnnotation(input) { const r = await call<{ annotation: Awaited<ReturnType<SemesterStore["upsertAnnotation"]>>["annotation"]; op: AnnotationOp; revision: number }>("upsertAnnotation", input); notifyAnnotation(r.op); return { annotation: r.annotation, op: r.op }; },
+    async deleteAnnotation(id, deviceId) { const r = await call<{ deleted: boolean; op?: AnnotationOp; revision: number }>("deleteAnnotation", id, deviceId); if (r.op) notifyAnnotation(r.op); return { deleted: r.deleted, ...(r.op ? { op: r.op } : {}) }; },
     listAnnotationOps: (sinceSeq, materialId) => call("listAnnotationOps", sinceSeq, materialId),
     subscribeAnnotations(listener) { annotationListeners.add(listener); return () => { annotationListeners.delete(listener); }; },
     listFlashcards: (filter) => call("listFlashcards", filter),
