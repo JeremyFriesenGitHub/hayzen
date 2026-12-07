@@ -179,11 +179,12 @@ function evaluateEqualCategoryStanding(
       );
 
     const droppedIds = ranked.slice(0, dropCount).map((r) => r.assessment.id);
-    const kept = ranked.slice(dropCount);
-    const avg = kept.reduce((sum, r) => sum + r.score, 0) / Math.max(1, kept.length);
+    // A kept item that is still open has no score yet: it ranks as 0 for choosing drops, but the
+    // current standing covers only the counted slots already resolved.
+    const keptResolved = ranked.slice(dropCount).filter((r) => r.priority !== 1);
     return {
-      gradedWeight: category.weight,
-      earned: (avg * category.weight) / 100,
+      gradedWeight: (category.weight * keptResolved.length) / keptCount,
+      earned: (category.weight * keptResolved.reduce((sum, r) => sum + r.score, 0)) / keptCount / 100,
       droppedIds,
     };
   }

@@ -190,6 +190,25 @@ describe("deterministic grade engine drop-lowest with missed & unattempted work"
     expect(res.simulation.maximumPossible).toBeCloseTo(83, 5);
   });
 
+  it("does not count a kept, still-open lab as a zero in the current standing", () => {
+    const course = makeCourse(1);
+    const assessments: Assessment[] = [
+      makeLab(1, null, "missed"),
+      makeLab(2, 90, "graded"),
+      makeLab(3, 90, "graded"),
+      makeLab(4, 90, "graded"),
+      makeLab(5, null, "upcoming"), // not due yet
+    ];
+
+    const res = evaluateCourseGrades(course, assessments, 80);
+    // The missed lab is the one dropped; Lab 5 fills the 4th counted slot once it is graded.
+    expect(res.droppedAssessmentIds).toEqual(["asmt_lab_1"]);
+    // So far: 3 of 4 counted slots graded at 90% -> 15% of the 20% graded, 13.5 earned, 90% current.
+    expect(res.summary.gradedWeight).toBeCloseTo(15, 5);
+    expect(res.summary.earned).toBeCloseTo(13.5, 5);
+    expect(res.summary.currentPercent).toBeCloseTo(90, 5);
+  });
+
   it("synthesizes a drop-lowest category from syllabus text on a flat-weighted course", () => {
     const flatCourse: Course = {
       id: courseId,
