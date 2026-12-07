@@ -30,7 +30,11 @@ Verified live against Carleton Central (`central.carleton.ca/prod/`):
 1. **Per-request `SESSID` rotation:** Banner 8 SSB rotates its `SESSID` cookie on every HTTP response. **Never** run Banner requests with `Promise.all`—always execute sequentially (`for ... await`).
 2. **The `p_idm_logout` / `wsignout1.0` trap:** Requesting a Banner sub-page with an expired `SESSID` returns a `<meta http-equiv="refresh" content="0;url=/prod/twbkwbis.p_idm_logout">` that redirects to the university IdP's global sign-out endpoint (`?wa=wsignout1.0`), killing the user's SSO session across all apps!
    - **Mitigation:** Before entering Banner, `fetchPortalPage(..., { clearOriginCookiesBeforeEntry: true })` deletes **only** cookies on Banner's origin (`central.carleton.ca`) while preserving the IdP session (`cufed.carleton.ca`), then loads `ssoEntryUrl` (`https://ssoman.carleton.ca/ssomanager/c/SSB`) to mint a fresh `SESSID` silently. Parsers check `isBannerSessionExpired(html)` and never follow `p_idm_logout`.
-3. **Standard Banner SSB procedures reused across Banner universities:**
+3. **Malformed Banner 8 / PL/SQL HTML traps (verified live on Carleton Central):**
+   - `bwskfshd.P_CrseSchdDetl` emits `<th colspan="3" CLASS="ddtitle" scope="colgroup">...</th>` **directly inside `<table class="datadisplaytable">` with no `<tr>` wrapper**, and wraps `CRN` in `<ACRONYM>CRN</ACRONYM>:` (which strips to `"CRN :"` with a space before the colon).
+   - `pkg_exam_class_list.p_exam_list` wraps the exam table inside an unclosed layout `<table>` and closes 12 of its 16 data cells with **mismatched `<td>...</th>` tags** (`<td align="left">COURSE</th>`).
+   - [`packages/core/src/banner.ts`](../../packages/core/src/banner.ts) uses a linear HTML5-tolerant table/row/cell tokenizer (`extractRows`) and colon-trimming key normalizer (`normMetaKey`) so bare `<th>` headers, unclosed `<tr>`/`<td>`, and mismatched `<td>...</th>` cells always parse deterministically.
+4. **Standard Banner SSB procedures reused across Banner universities:**
    - `bwskfshd.P_CrseSchdDetl` — Detailed schedule (courses, CRNs, lectures/labs/tutorials, buildings, rooms, instructors, date ranges).
    - `bwskogrd.P_ViewTermGrde` → `bwskogrd.P_ViewGrde` — Term selector & official final grades + program/standing metadata.
    - `bwskrsta.P_RegsStatusDisp` — Registration time-tickets and curriculum info.

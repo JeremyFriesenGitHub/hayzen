@@ -345,4 +345,138 @@ describe("Banner SSB & Carleton parsers", () => {
     // 18:00-19:15 (75m) is free; 19:15-21:00 is blocked by the midnight-crossing lab, and Mon is not duplicated.
     expect(slots).toEqual([{ day: "Mon", startTime: "18:00", endTime: "19:15", durationMinutes: 75 }]);
   });
+
+  it("parses Banner 8 detail schedules whose ddtitle <th> has no <tr> wrapper and whose CRN uses <ACRONYM>", () => {
+    const html = `
+      <table CLASS="datadisplaytable" SUMMARY="This layout table is used to present the schedule course detail">
+      <th colspan="3" CLASS="ddtitle" scope="colgroup"><a href="https://lms.example.edu/">Synthetic Systems - SYNT 1010 - A</a></th>
+      <tr>
+      <th colspan="2" CLASS="ddlabel" scope="row">Associated Term:</th>
+      <td CLASS="dddefault">Fall 2026 (September-December)</td>
+      </tr>
+      <tr>
+      <th colspan="2" CLASS="ddlabel" scope="row"><ACRONYM title = "Course Reference Number">CRN</ACRONYM>:</th>
+      <td CLASS="dddefault">90101</td>
+      </tr>
+      <tr>
+      <th colspan="2" CLASS="ddlabel" scope="row">Assigned Instructor:</th>
+      <TD CLASS="dddefault">Dr. Example Prof</TD>
+      </tr>
+      <tr>
+      <th colspan="2" CLASS="ddlabel" scope="row">Credits:</th>
+      <td CLASS="dddefault">    0.500</td>
+      </tr>
+      </table>
+      <table CLASS="datadisplaytable" SUMMARY="This table lists the scheduled meeting times and assigned instructors for this class.."><caption class="captiontext">Scheduled Meeting Times</caption>
+      <tr>
+      <th CLASS="ddheader" scope="col">Type</th>
+      <th CLASS="ddheader" scope="col">Time</th>
+      <th CLASS="ddheader" scope="col">Days</th>
+      <th CLASS="ddheader" scope="col">Where</th>
+      <th CLASS="ddheader" scope="col">Date Range</th>
+      <th CLASS="ddheader" scope="col">Schedule Type</th>
+      <th CLASS="ddheader" scope="col">Instructors</th>
+      </tr>
+      <tr>
+      <td CLASS="dddefault">Class</td>
+      <td CLASS="dddefault">4:35 pm - 5:55 pm</td>
+      <td CLASS="dddefault">TR</td>
+      <td CLASS="dddefault">Example Hall 101</td>
+      <td CLASS="dddefault">Sep 09, 2026 - Dec 11, 2026</td>
+      <td CLASS="dddefault">Lecture</td>
+      <td CLASS="dddefault">Dr. Example   Prof (<ABBR title= "Primary">P</ABBR>)</td>
+      </tr>
+      </table>
+    `;
+    const parsed = parseBannerDetailSchedule(html);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      courseCode: "SYNT 1010",
+      section: "A",
+      crn: "90101",
+      termLabel: "Fall 2026 (September-December)",
+      instructor: "Dr. Example Prof",
+      credits: 0.5,
+    });
+    expect(parsed[0]!.meetings).toHaveLength(2);
+    expect(parsed[0]!.meetings[0]).toMatchObject({
+      crn: "90101",
+      day: "Tue",
+      startTime: "16:35",
+      endTime: "17:55",
+      location: "Example Hall 101",
+      instructor: "Dr. Example Prof",
+      kind: "Lecture",
+      startDate: "2026-09-09",
+      endDate: "2026-12-11",
+    });
+  });
+
+  it("parses Carleton exam schedule rows whose <td> cells close with mismatched </th> tags inside an unclosed outer layout table", () => {
+    const html = `
+      <table border="0" cellspacing="7" cellpadding="0" summary="Table for layout purposes">
+      <tr>
+      <td align="right"><a href="https://portal.example.edu/print">Printer Friendly Version<td>
+      </tr>
+      <table border="0" cellspacing="7" cellpadding="" summary="Table for layout purposes">
+      <tr>
+      <font face="ms sans serif" size="1"><b>
+      <th align="left">&nbsp;</th>
+      <th align="left">Reg Term</th>
+      <th align="left">CRN #</th>
+      <th align="left">Course</th>
+      <th align="left">Section</th>
+      <th align="left">Title</th>
+      <th align="left">Exam Type</th>
+      <th align="left">Exam Start Date  </th>
+      <th align="left">Exam Start Time  </th>
+      <th align="left">Exam End Date  </th>
+      <th align="left">Exam End Time  </th>
+      <th align="left">Exam Duration (mins)</th>
+      <th align="left">Exam Availability</th>
+      <th align="left">Bldg/Rm</th>
+      <th align="left">Row(s)</th>
+      <th align="left">Alternate Schedule/Type</th>
+      </tr>
+      <tr>
+      <font face="ms sans serif" size="1">
+      <td align="left">1</th>
+      <td align="left">202630</th>
+      <td align="left">90101</th>
+      <td align="left">SYNT1010</th>
+      <td align="left">A</th>
+      <td align="left">Synthetic Systems</th>
+      <td align="left">Final</th>
+      <td align="left">DEC-12-2026</td>
+      <td align="left">14:00</td>
+      <td align="left">DEC-12-2026</td>
+      <td align="left">17:00</td>
+      <td align="left">180</th>
+      <td align="left">Fixed Duration</th>
+      <td align="left">EX</th>
+      <td align="left">1-12</th>
+      <td align="left">No</th>
+      </tr>
+      </table>
+    `;
+    const exams = parseCarletonExamSchedule(html);
+    expect(exams).toHaveLength(1);
+    expect(exams[0]).toMatchObject({
+      courseCode: "SYNT 1010",
+      crn: "90101",
+      termCode: "202630",
+      section: "A",
+      title: "Synthetic Systems",
+      examType: "Final",
+      date: "2026-12-12",
+      startTime: "14:00",
+      endTime: "17:00",
+      durationMinutes: 180,
+      availability: "Fixed Duration",
+      location: "EX",
+      rows: "1-12",
+      delivery: "in_person",
+      alternate: false,
+    });
+  });
 });

@@ -207,6 +207,14 @@ function extractTables(html: string): string[] {
       stack.push({ start: m.index, hasNestedTable: false });
     }
   }
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    found.push({
+      start: frame.start,
+      html: html.slice(frame.start),
+      hasNestedTable: frame.hasNestedTable,
+    });
+  }
   found.sort((a, b) => a.start - b.start);
   // Keep leaf tables plus any outer table that explicitly carries class="datadisplaytable" on its own tag.
   return found
@@ -237,24 +245,87 @@ function cleanBannerInstructor(raw: string | undefined): string | undefined {
   return cleaned;
 }
 
+function normMetaKey(raw: string | undefined): string {
+  return (raw ?? "").replace(/\s*:\s*$/, "").trim().toLowerCase();
+}
+
+/**
+ * Linear, browser-tolerant HTML table row/cell extractor for real Banner 8 / PL/SQL markup:
+ * - Preserves bare `<th>`/`<td>` cells placed directly inside `<table>` without a `<tr>` wrapper
+ *   (e.g. Carleton Central `bwskfshd.P_CrseSchdDetl`'s `<th class="ddtitle">...</th>`).
+ * - Accepts mismatched `<td>...</th>` and `<th>...</td>` closing tags as well as unclosed cells/rows
+ *   (e.g. Carleton Central `pkg_exam_class_list.p_exam_list`'s `<td align="left">...</th>`).
+ * - Tracks nested `<table>` depth so inner tables never split outer rows.
+ */
 function extractRows(tableHtml: string): Array<Array<{ tag: "th" | "td"; cls: string; text: string }>> {
   const rows: Array<Array<{ tag: "th" | "td"; cls: string; text: string }>> = [];
-  const trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
-  let tr: RegExpExecArray | null;
-  while ((tr = trRe.exec(tableHtml)) !== null) {
-    const cells: Array<{ tag: "th" | "td"; cls: string; text: string }> = [];
-    const cellRe = /<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
-    let c: RegExpExecArray | null;
-    while ((c = cellRe.exec(tr[1]!)) !== null) {
-      const clsMatch = c[2]!.match(/\bclass\s*=\s*(?:["']([^"']*)["']|([^\s>]+))/i);
-      cells.push({
-        tag: c[1]!.toLowerCase() as "th" | "td",
-        cls: clsMatch ? (clsMatch[1] ?? clsMatch[2] ?? "") : "",
-        text: stripHtml(c[3]!),
-      });
+  const outerOpen = /^<table\b[^>]*>/i.exec(tableHtml);
+  const startOffset = outerOpen ? outerOpen[0].length : 0;
+  const endOffset = /<\/table\s*>\s*$/i.test(tableHtml)
+    ? tableHtml.replace(/<\/table\s*>\s*$/i, "").length
+    : tableHtml.length;
+  const inner = tableHtml.slice(startOffset, endOffset);
+
+  const tagRe = /<(\/?)(table|tr|th|td)\b([^>]*)>/gi;
+  let tableDepth = 0;
+  let currentRow: Array<{ tag: "th" | "td"; cls: string; text: string }> = [];
+  let openCell: { tag: "th" | "td"; cls: string; contentStart: number } | null = null;
+
+  const flushCell = (endIdx: number) => {
+    if (!openCell) return;
+    currentRow.push({
+      tag: openCell.tag,
+      cls: openCell.cls,
+      text: stripHtml(inner.slice(openCell.contentStart, endIdx)),
+    });
+    openCell = null;
+  };
+
+  const flushRow = (endIdx: number) => {
+    flushCell(endIdx);
+    if (currentRow.length > 0) {
+      rows.push(currentRow);
+      currentRow = [];
     }
-    if (cells.length > 0) rows.push(cells);
+  };
+
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(inner)) !== null) {
+    const isClose = m[1] === "/";
+    const name = m[2]!.toLowerCase();
+    const attrs = m[3] ?? "";
+    const isSelfClosing = !isClose && /\/\s*$/.test(attrs);
+
+    if (name === "table") {
+      if (!isClose && !isSelfClosing) tableDepth += 1;
+      else if (isClose && tableDepth > 0) tableDepth -= 1;
+      continue;
+    }
+    if (tableDepth > 0) continue;
+
+    if (name === "tr") {
+      flushRow(m.index);
+      continue;
+    }
+
+    if (name === "th" || name === "td") {
+      if (isClose) {
+        // Real Banner PL/SQL pages frequently close `<td>` with `</th>` (or vice versa).
+        flushCell(m.index);
+      } else {
+        flushCell(m.index);
+        const clsMatch = attrs.match(/\bclass\s*=\s*(?:["']([^"']*)["']|([^\s>]+))/i);
+        const cls = clsMatch ? (clsMatch[1] ?? clsMatch[2] ?? "") : "";
+        if (isSelfClosing) {
+          currentRow.push({ tag: name, cls, text: "" });
+        } else {
+          openCell = { tag: name, cls, contentStart: m.index + m[0].length };
+        }
+      }
+    }
   }
+
+  flushRow(inner.length);
   return rows;
 }
 
@@ -423,16 +494,16 @@ function extractCourseHeaderFromTable(
   const caption = extractTableCaption(tbl);
   if (caption && !/^Scheduled Meeting Times$/i.test(caption)) {
     const hasCourseMeta = rows.some((r) => {
-      const k = r[0]?.text.replace(/:$/, "").toLowerCase() ?? "";
+      const k = normMetaKey(r[0]?.text);
       return k === "crn" || k === "associated term" || k === "assigned instructor";
     });
     if (COURSE_HEADER_RE.test(caption) || COURSE_HEADER_CODE_FIRST_RE.test(caption) || hasCourseMeta) {
       return { headerText: caption, metaStartRow: 0 };
     }
   }
-  const titleCell = rows[0]?.[0];
-  if (titleCell && /ddtitle/i.test(titleCell.cls)) {
-    return { headerText: titleCell.text, metaStartRow: 1 };
+  const titleRowIdx = rows.findIndex((r) => r[0] && /ddtitle/i.test(r[0].cls));
+  if (titleRowIdx >= 0) {
+    return { headerText: rows[titleRowIdx]![0]!.text, metaStartRow: titleRowIdx + 1 };
   }
   return null;
 }
@@ -483,7 +554,7 @@ export function parseBannerDetailSchedule(
     const meta = new Map<string, string>();
     for (const r of rows.slice(headerInfo.metaStartRow)) {
       if (r.length >= 2) {
-        meta.set(r[0]!.text.replace(/:$/, "").toLowerCase(), r[1]!.text);
+        meta.set(normMetaKey(r[0]!.text), r[1]!.text);
       }
     }
 
@@ -713,7 +784,7 @@ export function parseBannerFinalGrades(
     if (/Student Information|curriculum information/i.test(tbl)) {
       for (const r of rows) {
         if (r.length >= 2) {
-          const key = r[0]!.text.replace(/:$/, "").toLowerCase();
+          const key = normMetaKey(r[0]!.text);
           const val = r[1]!.text.trim();
           if (val) profile[key] = val;
         }
@@ -803,7 +874,7 @@ export function parseBannerRegStatus(html: string): Partial<StudentProfile> {
     if (/Curriculum Information/i.test(tbl)) {
       for (const r of rows) {
         if (r.length >= 2) {
-          const key = r[0]!.text.replace(/:$/, "").toLowerCase();
+          const key = normMetaKey(r[0]!.text);
           const val = r[1]!.text.trim();
           if (val) kv[key] = val;
         }
