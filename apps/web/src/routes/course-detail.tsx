@@ -6,13 +6,14 @@ import {
   evaluateCourseGrades,
   getLocalParts,
   getUniversity,
+  isSubmittedLate,
   MATERIAL_CATEGORY_ORDER,
   organizeCourseMaterials,
   universityLetterGrade,
   type MaterialCategory,
 } from "@hayzen/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { ArrowLeft, Ban, ChevronRight, CircleCheck, ExternalLink, FolderOpen, Layers, Mail, MapPin, MessageSquareText, MoreHorizontal, Pencil, Plus, RotateCcw, Sparkles, Timer, Trash2, Undo2, User } from "lucide-react";
+import { ArrowLeft, Ban, ChevronRight, CircleCheck, Copy, ExternalLink, FolderOpen, Layers, Mail, MapPin, MessageSquareText, MoreHorizontal, Pencil, Plus, RotateCcw, Sparkles, Timer, Trash2, Undo2, User } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { isManualAssessment } from "~/components/AddDialogs";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
@@ -23,7 +24,7 @@ import { Button, buttonVariants } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
 import { COURSE_COLOR, countdownLabel, cx, daysBetween, durationLabel, formatDay, MEETING_KIND_SHORT, parseScoreInput, pct, WEEK_ORDER, clockLabel, dueLabel, submittedLabel } from "~/lib/format";
 import { openExternal } from "~/lib/external";
-import { examCourse } from "~/lib/schedule";
+import { examCourse, findNextClass, minutesLabel } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import {
   defaultGroupOpen,
@@ -153,15 +154,20 @@ function AssessmentActions({ a }: { readonly a: Assessment }) {
         message: `Deleted “${a.title}”`,
         action: {
           label: "Undo",
-          run: () =>
-            mutate("assessment.create", {
+          run: async () => {
+            const restored = await mutate("assessment.create", {
               courseId: a.courseId,
               title: a.title,
               kind: a.kind,
               weight: a.weight,
               ...(a.due ? { due: a.due } : {}),
               ...(a.notes ? { notes: a.notes } : {}),
-            }),
+            });
+            // Create starts every item fresh; put back the score and status the student had entered.
+            if (a.score !== null || a.state !== "upcoming") {
+              await mutate("assessment.update", { id: restored.id, state: a.state, ...(a.score !== null ? { score: a.score } : {}) });
+            }
+          },
         },
       });
     } catch (e) {
@@ -251,11 +257,41 @@ function LmsUpdates({ course }: { readonly course: Course }) {
   );
 }
 
+/** The course's Brightspace home page, when the sync knows its org unit. */
+function BrightspaceHomeLink({ course }: { readonly course: Course }) {
+  if (!course.brightspaceOrgId) return null;
+  const url = `${getUniversity(course.universityId).brightspaceOrigin}/d2l/home/${encodeURIComponent(course.brightspaceOrgId)}`;
+  return (
+    <button type="button" className="inline-flex cursor-pointer items-center gap-1 hover:text-fg" onClick={() => openExternal(url)} title={`Open ${course.code} on Brightspace`}>
+      <ExternalLink size={13} /> Brightspace
+    </button>
+  );
+}
+
+/** Instructor email as a mail link, plus a copy button for students who write from webmail. */
+function InstructorEmail({ email }: { readonly email: string }) {
+  const copy = () =>
+    navigator.clipboard.writeText(email).then(
+      () => toast({ message: `Copied ${email}` }),
+      () => toast({ message: "Couldn't copy to the clipboard.", tone: "error" }),
+    );
+  return (
+    <span className="inline-flex items-center gap-1">
+      <a href={`mailto:${email}`} className="inline-flex items-center gap-1 hover:text-fg">
+        <Mail size={13} /> {email}
+      </a>
+      <button type="button" onClick={() => void copy()} aria-label={`Copy ${email}`} title="Copy email" className="grid size-5 cursor-pointer place-items-center rounded text-fg-subtle transition-colors hover:bg-hover hover:text-fg">
+        <Copy size={11} />
+      </button>
+    </span>
+  );
+}
+
 /** Second line under an assessment: category, LMS hand-in time, notes, then instructor feedback. */
 function AssessmentDetails({ a, category }: { readonly a: Assessment; readonly category: string | undefined }) {
   const { settings } = useHayzen();
   const submitted = submittedLabel(a, settings?.timezone);
-  const late = submitted?.endsWith("late") ?? false;
+  const late = isSubmittedLate(a) === true;
   const parts = [category, a.notes].filter((p): p is string => Boolean(p));
   if (!submitted && parts.length === 0 && !a.feedback) return null;
   return (
@@ -739,7 +775,8 @@ export default function CourseDetailPage() {
   const now = useNow();
   const { settings } = useHayzen();
   const { setAddDialog } = useUi();
-  const today = getLocalParts(now, settings?.timezone ?? "America/Toronto").date;
+  const tz = settings?.timezone ?? "America/Toronto";
+  const today = getLocalParts(now, tz).date;
   const [error, setError] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<AssessmentKind | "all">("all");
   const course = semester.courses.find((c) => c.id === courseId);
@@ -764,10 +801,11 @@ export default function CourseDetailPage() {
   const activeKind = showKindFilter && kindFilter !== "all" && kindOptions.some((o) => o.value === kindFilter) ? kindFilter : "all";
   const visible = activeKind === "all" ? items : items.filter((a) => a.kind === activeKind);
   const bySort = (a: Assessment, b: Assessment) => dueSortKeyMs(a.due) - dueSortKeyMs(b.due);
-  const graded = visible.filter((a) => a.score !== null).sort(bySort);
-  const upcoming = visible.filter((a) => a.score === null && (a.state === "upcoming" || a.state === "missing") && !classifyUrgency(a, now).missed).sort(bySort);
-  const submitted = visible.filter((a) => a.score === null && (a.state === "submitted" || a.state === "graded")).sort(bySort);
-  const missed = visible.filter((a) => a.score === null && (a.state === "missed" || ((a.state === "upcoming" || a.state === "missing") && classifyUrgency(a, now).missed))).sort(bySort);
+  const isMissedNow = (a: Assessment) => classifyUrgency(a, now, tz).missed;
+  const graded = visible.filter((a) => a.score !== null || a.state === "graded").sort(bySort);
+  const upcoming = visible.filter((a) => a.score === null && (a.state === "upcoming" || a.state === "missing") && !isMissedNow(a)).sort(bySort);
+  const submitted = visible.filter((a) => a.score === null && a.state === "submitted").sort(bySort);
+  const missed = visible.filter((a) => a.score === null && (a.state === "missed" || ((a.state === "upcoming" || a.state === "missing") && isMissedNow(a)))).sort(bySort);
   const excused = visible.filter((a) => a.score === null && a.state === "excused");
   const droppedIds = new Set<string>(grades.droppedAssessmentIds);
   // Plain mean of the scores shown (dropped ones excluded): a quick read, not the weighted course grade.
@@ -777,6 +815,14 @@ export default function CourseDetailPage() {
   const meetings = semester.meetings
     .filter((m) => m.courseId === course.id)
     .sort((a, b) => WEEK_ORDER.indexOf(a.day) - WEEK_ORDER.indexOf(b.day) || a.startTime.localeCompare(b.startTime));
+  const nextClass = meetings.length > 0 ? findNextClass({ ...semester, meetings }, now, tz) : null;
+  const nextClassLabel = !nextClass
+    ? null
+    : nextClass.status === "in_progress"
+      ? `Now · until ${clockLabel(nextClass.meeting.endTime)}`
+      : nextClass.status === "upcoming"
+        ? `Next ${MEETING_KIND_SHORT[nextClass.meeting.kind]} ${minutesLabel(nextClass.minutesUntil ?? 0)}`
+        : `Next ${MEETING_KIND_SHORT[nextClass.meeting.kind]} ${formatDay(nextClass.date, { weekday: "short" })} ${clockLabel(nextClass.meeting.startTime)}`;
   const s = grades.summary;
   const exams = (semester.exams ?? [])
     .filter((e) => examCourse(semester, e)?.id === course.id)
@@ -795,11 +841,8 @@ export default function CourseDetailPage() {
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className={cx("chip font-mono", COURSE_COLOR[course.color].chip)}>{course.code}</span>
             {course.instructor && <span>{course.instructor}</span>}
-            {course.email && (
-              <a href={`mailto:${course.email}`} className="inline-flex items-center gap-1 hover:text-fg">
-                <Mail size={13} /> {course.email}
-              </a>
-            )}
+            {course.email && <InstructorEmail email={course.email} />}
+            <BrightspaceHomeLink course={course} />
             <LmsUpdates course={course} />
           </span>
         }
@@ -905,7 +948,7 @@ export default function CourseDetailPage() {
             </Section>
           )}
           {meetings.length > 0 && (
-            <Section title="Class meetings" className="!mb-0">
+            <Section title="Class meetings" className="!mb-0" aside={nextClassLabel ? <span className="nums font-medium text-brand-ink">{nextClassLabel}</span> : undefined}>
               <ul className="card divided overflow-hidden text-[0.75rem]">
                 {meetings.map((m) => (
                   <li key={m.id} className="flex items-start gap-2.5 px-3.5 py-2">
