@@ -9,6 +9,7 @@ import {
   CURSOR_STALE_MS,
   INSTALL_TICKET_TTL_MS,
   LAN_MARKER_FILE,
+  MAX_FAILED_REDEEMS,
   PAIRING_GRANT_TTL_MS,
   createPairingService,
   listLanAddresses,
@@ -30,12 +31,12 @@ function makeClock(start = T0) {
 }
 
 describe("pairing grants", () => {
-  it("mints short-lived URL-safe codes that redeem exactly once", () => {
+  it("mints short-lived six-digit codes that redeem exactly once", () => {
     const clock = makeClock();
     const pairing = createPairingService({ dataDir: makeTempDir(), now: clock.now });
 
     const grant = pairing.createPairingGrant();
-    expect(grant.code).toMatch(/^[A-Za-z0-9_-]{24}$/);
+    expect(grant.code).toMatch(/^[0-9]{6}$/);
     expect(Date.parse(grant.expiresAt)).toBe(T0 + PAIRING_GRANT_TTL_MS);
     expect(pairing.createPairingGrant().code).not.toBe(grant.code);
 
@@ -52,6 +53,28 @@ describe("pairing grants", () => {
       expect.objectContaining({ code: "Unauthorized" }),
     );
     expect(pairing.listDevices()).toHaveLength(1);
+  });
+
+  it("accepts a code typed with a space or dash", () => {
+    const pairing = createPairingService();
+    const spaced = pairing.createPairingGrant().code;
+    expect(pairing.redeemPairingGrant(` ${spaced.slice(0, 3)} ${spaced.slice(3)} `, "iPad", "ipados").deviceName).toBe("iPad");
+    const dashed = pairing.createPairingGrant().code;
+    expect(pairing.redeemPairingGrant(`${dashed.slice(0, 3)}-${dashed.slice(3)}`, "iPad 2", "ipados").deviceName).toBe("iPad 2");
+  });
+
+  it("burns every outstanding code after too many wrong guesses", () => {
+    const pairing = createPairingService();
+    const grant = pairing.createPairingGrant();
+    const wrong = grant.code === "000000" ? "000001" : "000000";
+    for (let i = 1; i < MAX_FAILED_REDEEMS; i++) {
+      expect(() => pairing.redeemPairingGrant(wrong, "x", "ios")).toThrow(/Invalid or already used/);
+    }
+    expect(() => pairing.redeemPairingGrant(wrong, "x", "ios")).toThrow(/Too many wrong codes/);
+    expect(() => pairing.redeemPairingGrant(grant.code, "iPad", "ipados")).toThrow(/Invalid or already used/);
+
+    // A fresh QR code works again.
+    expect(pairing.redeemPairingGrant(pairing.createPairingGrant().code, "iPad", "ipados").deviceName).toBe("iPad");
   });
 
   it("expires grants after the 5-minute TTL and burns them on failed attempts", () => {

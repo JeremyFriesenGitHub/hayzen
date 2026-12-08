@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,15 @@ export const PAIRING_GRANT_TTL_MS = 5 * 60 * 1000;
 /** Long enough to read the "Add to Home Screen" steps and do them; short enough to not linger. */
 export const INSTALL_TICKET_TTL_MS = 60 * 60 * 1000;
 export const MAX_ACTIVE_GRANTS = 8;
+/** Pairing codes are typed by hand on the iPad, so they are short: six digits. */
+export const PAIRING_CODE_DIGITS = 6;
+const PAIRING_CODE_RE = new RegExp(`^[0-9]{${PAIRING_CODE_DIGITS}}$`);
+/**
+ * A six-digit code is guessable, so wrong guesses are capped: after this many, every outstanding code
+ * is burned and the student shows a fresh QR code. Worst case an attacker on the same Wi-Fi gets
+ * MAX_FAILED_REDEEMS * MAX_ACTIVE_GRANTS chances in a million per QR code the student shows.
+ */
+export const MAX_FAILED_REDEEMS = 5;
 export const MAX_PAIRED_DEVICES = 32;
 /** Desk views older than this are treated as gone (iPad backgrounded / walked away). */
 export const CURSOR_STALE_MS = 2 * 60 * 1000;
@@ -138,6 +147,7 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
 
   /** Active grants keyed by sha256(code) hex → expiry (ms). Plaintext codes are never retained. */
   const grants = new Map<string, number>();
+  let failedRedeems = 0;
   /** Install tickets keyed by sha256(ticket) hex. Plaintext tickets are never retained. */
   const installTickets = new Map<string, { readonly deviceId: string; readonly expiresAt: number }>();
   const devices = new Map<string, StoredDevice>();
@@ -193,14 +203,19 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
         const oldest = grants.keys().next().value;
         if (oldest !== undefined) grants.delete(oldest);
       }
-      const code = randomBytes(18).toString("base64url");
+      let code: string;
+      do {
+        code = randomInt(0, 10 ** PAIRING_CODE_DIGITS).toString().padStart(PAIRING_CODE_DIGITS, "0");
+      } while (grants.has(sha256(code).toString("hex")));
       const expiresAt = at + ttlMs;
       grants.set(sha256(code).toString("hex"), expiresAt);
       return { code, expiresAt: new Date(expiresAt).toISOString() };
     },
 
-    redeemPairingGrant(code, deviceName, platform) {
-      if (typeof code !== "string" || code.length < 8 || code.length > 128) {
+    redeemPairingGrant(rawCode, deviceName, platform) {
+      // Students may type "123 456" or "123-456".
+      const code = typeof rawCode === "string" && rawCode.length <= 32 ? rawCode.replace(/[\s-]/g, "") : "";
+      if (!PAIRING_CODE_RE.test(code)) {
         throw new HayzenRpcError("Unauthorized", "Invalid or already used pairing code.");
       }
       const key = sha256(code).toString("hex");
@@ -208,8 +223,15 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
       // Single-use: consume synchronously before any other work so a racing redeem can never reuse it.
       grants.delete(key);
       if (expiresAt === undefined) {
+        failedRedeems += 1;
+        if (failedRedeems >= MAX_FAILED_REDEEMS) {
+          grants.clear();
+          failedRedeems = 0;
+          throw new HayzenRpcError("Unauthorized", "Too many wrong codes. Show a new QR code on your computer.");
+        }
         throw new HayzenRpcError("Unauthorized", "Invalid or already used pairing code.");
       }
+      failedRedeems = 0;
       if (expiresAt <= now()) {
         throw new HayzenRpcError("Unauthorized", "Pairing code expired. Generate a new QR code on the desktop.");
       }

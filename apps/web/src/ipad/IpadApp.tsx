@@ -123,10 +123,14 @@ function PairScreen({ message, onPaired }: { readonly message?: string | undefin
               id="pair-code"
               value={code}
               onChange={(e) => setCode(e.target.value)}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={7}
+              placeholder="123 456"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
-              className="h-10 w-full rounded-lg border border-input bg-background px-3 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-10 w-full rounded-lg border border-input bg-background px-3 font-mono text-sm tracking-widest outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <button
               type="submit"

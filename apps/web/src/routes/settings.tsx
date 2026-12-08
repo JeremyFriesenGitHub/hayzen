@@ -1613,7 +1613,7 @@ function DevicesGroup() {
                     <span className="ml-auto text-[0.68rem] text-muted-foreground">
                       Code:{" "}
                       <code className="rounded bg-card px-1.5 py-0.5 font-mono text-foreground ring-1 ring-border">
-                        {grant.code}
+                        {grant.code.replace(/^(\d{3})(\d{3})$/, "$1 $2")}
                       </code>
                     </span>
                   </div>
