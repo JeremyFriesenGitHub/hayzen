@@ -39,7 +39,7 @@ import {
 } from "~/lib/studyContext";
 import { isLassoSelection, lassoBounds, renderLassoImage, selectionContextItem, textInLasso, type LassoPoint } from "~/lib/lasso";
 import { NOTEBOOK_ASPECT, paperBackground } from "~/lib/paper";
-import { PdfPage, usePdfPage } from "~/pdf/PdfPage";
+import { pageAspect, PdfPage, usePdfPage } from "~/pdf/PdfPage";
 import { pageTextRuns } from "~/pdf/pdfjs";
 import { usePdfDocument } from "~/pdf/usePdfDocument";
 import { errorMessage } from "~/rpc/client";
@@ -49,6 +49,22 @@ import { MaterialIcon, materialMeta } from "./MaterialRow";
 
 const QUICK_TAGS: ReadonlyArray<AnnotationTag> = ["key", "confused", "exam", "formula"];
 const AI_NOTES_KEY = "hayzen.sideView.aiNotes";
+const NOTES_PANEL_KEY = "hayzen.sideView.notesPanel";
+
+function readNotesFlag(): boolean {
+  try {
+    return localStorage.getItem(NOTES_PANEL_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** The biggest page that fits whole inside the viewer, with a 16px margin all round. */
+function fitWholePage(width: number, height: number, aspect: number, max = 1000): number {
+  const byWidth = Math.max(0, width - 32);
+  const byHeight = height > 0 ? Math.max(0, height - 32) / aspect : byWidth;
+  return Math.min(byWidth, byHeight, max);
+}
 
 function readAiFlag(): boolean {
   try {
@@ -188,21 +204,22 @@ function Highlighted({
 // ═════════════════════════════════════════════════════════════════════════════
 // Ink: strokes in [0..1] page coordinates (Apple Pencil / PDFKit compatible)
 // ═════════════════════════════════════════════════════════════════════════════
-function useElementWidth<T extends HTMLElement>(): [(el: T | null) => void, number] {
-  const [width, setWidth] = useState(0);
+function useElementSize<T extends HTMLElement>(): [(el: T | null) => void, number, number] {
+  const [size, setSize] = useState({ width: 0, height: 0 });
   const observer = useRef<ResizeObserver | null>(null);
   const ref = useCallback((el: T | null) => {
     observer.current?.disconnect();
     observer.current = null;
     if (!el) return;
-    setWidth(el.getBoundingClientRect().width);
+    const box = el.getBoundingClientRect();
+    setSize({ width: box.width, height: box.height });
     observer.current = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w !== undefined) setWidth(w);
+      const rect = entries[0]?.contentRect;
+      if (rect) setSize((prev) => (prev.width === rect.width && prev.height === rect.height ? prev : { width: rect.width, height: rect.height }));
     });
     observer.current.observe(el);
   }, []);
-  return [ref, width];
+  return [ref, size.width, size.height];
 }
 
 /**
@@ -353,8 +370,8 @@ interface SelectionDraft {
 
 type PageState = { readonly status: "loading" } | { readonly status: "ready"; readonly page: MaterialPage | null } | { readonly status: "error"; readonly message: string };
 
-/** `followOffset` keeps the same spot on the page as a followed iPad (0 top, 1 bottom). */
-export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; readonly followOffset?: number | undefined }) {
+/** `showTitle` names the document in its own header, for when the tab strip doesn't (side by side). */
+export function MaterialViewer({ tab, showTitle = false }: { readonly tab: SideTab; readonly showTitle?: boolean }) {
   const { transport, semester, mode } = useHayzen();
   const { materials, reloadMaterials, fileUrl, setTabPage, onAnnotationOp, annotationEpoch, openFlashcardsTab } = useStudy();
   const attach = useAttachToAi();
@@ -477,8 +494,17 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
   const [lassoOn, setLassoOn] = useState(false);
   const docScroller = useRef<HTMLDivElement | null>(null);
   const pageCard = useRef<HTMLDivElement | null>(null);
-  const [pageWidthRef, pageWidth] = useElementWidth<HTMLDivElement>();
-  const [docWidthRef, docWidth] = useElementWidth<HTMLDivElement>();
+  const [pageWidthRef, pageWidth] = useElementSize<HTMLDivElement>();
+  const [docWidthRef, docWidth, docHeight] = useElementSize<HTMLDivElement>();
+  const [notesOpen, setNotesOpenState] = useState(readNotesFlag);
+  const setNotesOpen = (v: boolean) => {
+    setNotesOpenState(v);
+    try {
+      localStorage.setItem(NOTES_PANEL_KEY, v ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  };
   const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
@@ -486,14 +512,27 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
     setLassoOn(false);
     docScroller.current?.scrollTo({ top: 0 });
   }, [page]);
-  useEffect(() => {
-    const scroller = docScroller.current;
-    const card = pageCard.current;
-    if (followOffset === undefined || !scroller || !card) return;
-    // The iPad reports where its reading line (40% down the screen) sits on the page; match it.
-    const top = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-    scroller.scrollTop = Math.max(0, top + followOffset * card.offsetHeight - scroller.clientHeight * 0.4);
-  }, [followOffset, page, pdfPage, docWidth]);
+  // A whole page fits, so the wheel turns pages: one per gesture, however long a trackpad's momentum
+  // keeps sending events. A page that still scrolls (zoomed text) scrolls instead.
+  const wheel = useRef({ delta: 0, lockedUntilQuiet: false, quietTimer: 0 });
+  const onWheel = (e: { deltaY: number; ctrlKey: boolean; currentTarget: HTMLDivElement }) => {
+    const el = e.currentTarget;
+    if (e.ctrlKey || el.scrollHeight > el.clientHeight + 1) return;
+    const w = wheel.current;
+    window.clearTimeout(w.quietTimer);
+    w.quietTimer = window.setTimeout(() => {
+      w.lockedUntilQuiet = false;
+      w.delta = 0;
+    }, 220);
+    if (w.lockedUntilQuiet) return;
+    w.delta += e.deltaY;
+    if (Math.abs(w.delta) < 60) return;
+    const next = page + (w.delta > 0 ? 1 : -1);
+    w.delta = 0;
+    w.lockedUntilQuiet = true;
+    if (next >= 1 && (pageCount === 0 || next <= pageCount)) setPage(next);
+  };
+  useEffect(() => () => window.clearTimeout(wheel.current.quietTimer), []);
   useEffect(() => {
     if (!cardSaved) return;
     const t = setTimeout(() => setCardSaved(false), 2600);
@@ -507,6 +546,7 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
 
   const focusAnnotation = (id: string) => {
     setFocusedId(id);
+    setNotesOpenState(true);
     const ann = annotations.find((a) => a.id === id);
     if (ann && ann.pageNumber !== page) setPage(ann.pageNumber);
     requestAnimationFrame(() => {
@@ -806,14 +846,14 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
       </div>
     );
   } else if (showDocument && isPdf && blobUrl) {
-    const fit = Math.min(Math.max(0, docWidth - 32), 1000);
+    const fit = fitWholePage(docWidth, docHeight, pageAspect(pdfPage));
     documentArea =
       pdf.status === "error" ? (
         <p className="flex h-full items-center justify-center gap-2 p-6 text-sm text-destructive-foreground">
           <AlertCircle className="size-4" /> {pdf.message}
         </p>
       ) : (
-        <div className="flex min-h-full items-start justify-center p-4">
+        <div className="flex min-h-full items-center justify-center p-4">
           <div
             ref={(el) => {
               pageCard.current = el;
@@ -830,9 +870,9 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
         </div>
       );
   } else if (notebook) {
-    const fit = Math.min(Math.max(0, docWidth - 32), 1000);
+    const fit = fitWholePage(docWidth, docHeight, NOTEBOOK_ASPECT);
     documentArea = (
-      <div className="flex min-h-full items-start justify-center p-4">
+      <div className="flex min-h-full items-center justify-center p-4">
         <div
           ref={(el) => {
             pageCard.current = el;
@@ -923,77 +963,101 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
     );
   }
 
+  const noteCount = visible.filter((a) => !isBareInk(a)).length;
+  const panelOpen = notesOpen || Boolean(note) || Boolean(card) || cardSaved;
+
   return (
     <div className="@container flex min-h-0 flex-1 flex-col">
-      {/* Header: what this is + page-level actions */}
-      <div className="flex min-h-10 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/70 px-3 py-1.5">
-        <MaterialIcon material={material} className="text-muted-foreground" />
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[0.8125rem] font-medium" title={material.title}>
-              {material.title}
+      {/* One row: page, then the tools for it. The tab strip already names the document unless it's side by side. */}
+      <div className="flex h-10 flex-none items-center gap-1 border-b border-border/70 px-1.5">
+        {showTitle && (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-1" title={[material.title, material.modulePath, materialMeta(material)].filter(Boolean).join(" · ")}>
+            <MaterialIcon material={material} className="shrink-0 text-muted-foreground" />
+            <span className="truncate text-[0.8125rem] font-medium">{material.title}</span>
+            <span className="hidden shrink-0 @md:inline">
+              <CourseTag course={course} />
             </span>
-            <CourseTag course={course} className="shrink-0" />
           </div>
-          <p className="truncate text-xs text-muted-foreground">{[material.modulePath, materialMeta(material)].filter(Boolean).join(" · ")}</p>
-        </div>
-        <Button size="xs" variant="outline" onClick={attachPage} disabled={needsDownload} title="Attach this page to your next AI message">
-          {attachedPage ? <Check className="text-success" /> : <Paperclip />}
-          {attachedPage ? "Attached" : "Attach page to AI"}
-        </Button>
-      </div>
-
-      {/* Page switcher + layers */}
-      <div className="flex h-9 flex-none items-center gap-2 border-b border-border/70 px-2">
-        <div className="flex items-center gap-0.5">
+        )}
+        <div className="flex shrink-0 items-center">
           <Button size="icon-xs" variant="ghost-muted" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}>
             <ChevronLeft />
           </Button>
-          <span className="min-w-[5.5rem] text-center text-xs tabular-nums text-muted-foreground">
-            Page {page}
-            {pageCount > 0 ? ` of ${pageCount}` : ""}
+          <span className="min-w-[3.25rem] text-center text-xs tabular-nums text-muted-foreground" aria-label={`Page ${page}${pageCount > 0 ? ` of ${pageCount}` : ""}`}>
+            {page}
+            {pageCount > 0 ? ` / ${pageCount}` : ""}
           </span>
           <Button size="icon-xs" variant="ghost-muted" aria-label="Next page" disabled={pageCount > 0 && page >= pageCount} onClick={() => setPage(page + 1)}>
             <ChevronRight />
           </Button>
         </div>
-        {canLasso && (
+        {!showTitle && <span className="flex-1" />}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {hasDocument && isPdf && (
+            <div role="radiogroup" aria-label="View" className="mr-0.5 flex items-center rounded-md bg-muted/60 p-0.5 text-xs">
+              {(["document", "text"] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="radio"
+                  aria-checked={view === v}
+                  onClick={() => setView(v)}
+                  title={v === "document" ? "The page as it looks" : "The page's text, with your highlights"}
+                  className={cx(
+                    "h-5 cursor-pointer rounded-[5px] px-2 transition-colors",
+                    view === v ? "bg-background text-foreground shadow-xs/5" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {v === "document" ? "Page" : "Text"}
+                </button>
+              ))}
+            </div>
+          )}
+          {canLasso && (
+            <Button
+              size="icon-xs"
+              variant={lassoOn ? "secondary" : "ghost-muted"}
+              aria-pressed={lassoOn}
+              aria-label="Ask about an area"
+              onClick={() => setLassoOn(!lassoOn)}
+              title="Ask about an area: draw around part of the page"
+            >
+              <LassoSelect />
+            </Button>
+          )}
           <Button
             size="xs"
-            variant={lassoOn ? "secondary" : "ghost-muted"}
-            aria-pressed={lassoOn}
-            onClick={() => setLassoOn(!lassoOn)}
-            title="Draw around part of the page to ask Hayzen about it"
+            variant={showAi ? "secondary" : "ghost-muted"}
+            aria-pressed={showAi}
+            aria-label="Show AI notes"
+            onClick={() => setShowAi(!showAi)}
+            title={showAi ? "Hide notes written by Hayzen's AI" : "Show notes written by Hayzen's AI"}
           >
-            <LassoSelect />
-            Ask about an area
+            <Sparkles className={showAi ? "text-fuchsia-500" : undefined} />
+            {aiCount > 0 && <span className="tabular-nums">{aiCount}</span>}
           </Button>
-        )}
-        {hasDocument && isPdf && (
-          <div role="radiogroup" aria-label="View" className="flex items-center rounded-md bg-muted/60 p-0.5 text-xs">
-            {(["document", "text"] as const).map((v) => (
-              <button
-                key={v}
-                type="button"
-                role="radio"
-                aria-checked={view === v}
-                onClick={() => setView(v)}
-                className={cx(
-                  "h-5 cursor-pointer rounded-[5px] px-2 transition-colors",
-                  view === v ? "bg-background text-foreground shadow-xs/5" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {v === "document" ? "Document" : "Annotated text"}
-              </button>
-            ))}
-          </div>
-        )}
-        <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground" title="Show or hide notes written by Hayzen's AI">
-          <Sparkles className="size-3.5 text-fuchsia-500" />
-          <span className="hidden @xs:inline">AI notes</span>
-          {aiCount > 0 && <span className="tabular-nums">{aiCount}</span>}
-          <Switch size="sm" checked={showAi} onCheckedChange={setShowAi} aria-label="Show AI notes" />
-        </label>
+          <Button
+            size="xs"
+            variant={panelOpen ? "secondary" : "ghost-muted"}
+            aria-pressed={panelOpen}
+            aria-label="Notes and highlights"
+            onClick={() => {
+              if (panelOpen) {
+                setNote(null);
+                setCard(null);
+                setCardSaved(false);
+              }
+              setNotesOpen(!panelOpen);
+            }}
+            title="Notes and highlights"
+          >
+            <StickyNote />
+            {noteCount > 0 && <span className="tabular-nums">{noteCount}</span>}
+          </Button>
+          <Button size="icon-xs" variant="ghost-muted" onClick={attachPage} disabled={needsDownload} aria-label="Attach page to AI" title="Attach this page to your next AI message">
+            {attachedPage ? <Check className="text-success" /> : <Paperclip />}
+          </Button>
+        </div>
       </div>
 
       {(actionError || annError) && (
@@ -1011,12 +1075,14 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
             docScroller.current = el;
             docWidthRef(el);
           }}
+          onWheel={onWheel}
           className="relative min-h-0 flex-1 overflow-y-auto"
         >
           {documentArea}
         </div>
 
-        {/* Annotation bar */}
+        {/* Annotation bar: closed unless asked for, so the page gets the room */}
+        {panelOpen && (
         <section aria-label="Annotations" className="flex max-h-[42%] min-h-0 flex-none flex-col border-t border-border/70 bg-background @3xl:max-h-none @3xl:w-[300px] @3xl:border-l @3xl:border-t-0">
           <div className="flex flex-none flex-wrap items-center gap-1 px-2.5 pb-1.5 pt-2">
             <div role="radiogroup" aria-label="Annotation scope" className="flex items-center rounded-md bg-muted/60 p-0.5 text-xs">
@@ -1197,6 +1263,7 @@ export function MaterialViewer({ tab, followOffset }: { readonly tab: SideTab; r
           </ul>
           {mode === "offline" && <p className="flex-none px-3 pb-2 text-[0.68rem] text-muted-foreground/70">Offline preview — notes last until you reload.</p>}
         </section>
+        )}
       </div>
     </div>
   );

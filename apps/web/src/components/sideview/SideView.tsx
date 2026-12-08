@@ -7,7 +7,6 @@ import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
-import { Switch } from "~/components/ui/switch";
 import { COURSE_COLOR, cx } from "~/lib/format";
 import { clampSideViewWidth, SIDE_VIEW_DEFAULT_WIDTH, useHayzen, useStudy, type SideTab } from "~/state/store";
 import { FlashcardsTab } from "./FlashcardsTab";
@@ -409,17 +408,11 @@ function LiveDeviceControl({
   const titleOf = (p: DeskPane | undefined) => (p ? `${materials.find((m) => m.id === p.materialId)?.title ?? "a material"} · p.${p.pageNumber}` : "");
   const where = view.panes.map(titleOf).join(" and ");
   const split = view.panes.length === 2;
+  const name = view.deviceName || "iPad";
   return (
-    <div className="flex shrink-0 items-center gap-1.5 pr-1" title={`${view.deviceName} is on ${where}`}>
-      <span className="flex items-center gap-1 text-[0.68rem] font-medium text-success">
-        <span aria-hidden className="relative flex size-1.5">
-          <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60 motion-reduce:hidden" />
-          <span className="relative inline-flex size-1.5 rounded-full bg-success" />
-        </span>
-        <span className="max-w-24 truncate max-sm:hidden">Live on {view.deviceName || "iPad"}</span>
-      </span>
+    <div className="flex shrink-0 items-center gap-1 pr-1">
       {follow && split && (
-        <div role="radiogroup" aria-label="Which iPad pane to show" className="flex items-center rounded-md bg-muted/70 p-0.5 text-[0.68rem]">
+        <div role="radiogroup" aria-label={`Which side of ${name} to show`} className="flex items-center rounded-md bg-muted/70 p-0.5 text-[0.68rem]">
           {(["left", "right", "both"] as const).map((p) => (
             <button
               key={p}
@@ -435,10 +428,22 @@ function LiveDeviceControl({
           ))}
         </div>
       )}
-      <label className="flex cursor-pointer items-center gap-1 text-[0.68rem] text-muted-foreground hover:text-foreground">
-        Follow
-        <Switch size="sm" checked={follow} onCheckedChange={onFollow} aria-label={`Follow ${view.deviceName || "iPad"}`} />
-      </label>
+      <button
+        type="button"
+        aria-pressed={follow}
+        onClick={() => onFollow(!follow)}
+        title={follow ? `Showing the page ${name} is on (${where}). Click to stop.` : `${name} is on ${where}. Click to show the same page here.`}
+        className={cx(
+          "flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[0.68rem] font-medium transition-colors",
+          follow ? "bg-success/10 text-success" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+        )}
+      >
+        <span aria-hidden className="relative flex size-1.5">
+          {follow && <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60 motion-reduce:hidden" />}
+          <span className="relative inline-flex size-1.5 rounded-full bg-success" />
+        </span>
+        <span className="max-w-28 truncate">{follow ? `Following ${name}` : `Follow ${name}`}</span>
+      </button>
     </div>
   );
 }
@@ -509,10 +514,10 @@ function ResizeHandle({ width, onLive, onCommit }: { readonly width: number; rea
   );
 }
 
-function TabContent({ tab, active, followOffset }: { readonly tab: SideTab; readonly active: boolean; readonly followOffset?: number | undefined }): ReactNode {
+function TabContent({ tab, active }: { readonly tab: SideTab; readonly active: boolean }): ReactNode {
   switch (tab.kind) {
     case "material":
-      return <MaterialViewer tab={tab} followOffset={followOffset} />;
+      return <MaterialViewer tab={tab} />;
     case "flashcards":
       return <FlashcardsTab tab={tab} active={active} />;
     case "evidence":
@@ -570,19 +575,15 @@ export function SideView() {
   const width = liveWidth ?? sideView.width;
   const maximized = sideView.maximized;
   const showLauncher = libraryOpen || !sideView.tabs.some((t) => t.id === sideView.activeTabId);
-  // The iPad's scroll offset only means something on the page it was measured on.
-  const offsetFor = (tab: SideTab, pane = ipad.shown.find((p) => tab.kind === "material" && p.materialId === tab.materialId)) =>
-    pane && tab.kind === "material" && (tab.pageNumber ?? 1) === pane.pageNumber ? pane.offset : undefined;
   // Following an iPad with lecture and notes side by side: show both, the way the iPad does.
   // The same document on both sides is one tab, so it shows once.
-  const splitPanes =
+  const splitTabs =
     ipad.shown.length === 2 && !showLauncher && ipad.shown[0]!.materialId !== ipad.shown[1]!.materialId
       ? ipad.shown.flatMap((p) => {
           const tab = sideView.tabs.find((t) => t.kind === "material" && t.materialId === p.materialId);
-          return tab ? [{ tab, pane: p }] : [];
+          return tab ? [tab] : [];
         })
       : [];
-  const splitTabs = splitPanes.map((s) => s.tab);
 
   return (
     <aside
@@ -632,10 +633,10 @@ export function SideView() {
         {showLauncher && <Launcher />}
         {splitTabs.length === 2 && (
           <div className="@container flex min-h-0 flex-1 flex-col">
-            <div className="flex min-h-0 flex-1 flex-col @3xl:flex-row">
-              {splitPanes.map(({ tab, pane }, i) => (
-                <div key={tab.id} className={cx("flex min-h-0 min-w-0 flex-1 flex-col", i === 1 && "border-t border-border @3xl:border-t-0 @3xl:border-l")}>
-                  <MaterialViewer tab={tab} followOffset={offsetFor(tab, pane)} />
+            <div className="flex min-h-0 flex-1 flex-col @xl:flex-row">
+              {splitTabs.map((tab, i) => (
+                <div key={tab.id} className={cx("flex min-h-0 min-w-0 flex-1 flex-col", i === 1 && "border-t border-border @xl:border-t-0 @xl:border-l")}>
+                  <MaterialViewer tab={tab} showTitle />
                 </div>
               ))}
             </div>
@@ -648,7 +649,7 @@ export function SideView() {
             const active = !showLauncher && tab.id === sideView.activeTabId;
             return (
               <div key={tab.id} role="tabpanel" hidden={!active} className={cx("min-h-0 flex-1 flex-col", active ? "flex" : "hidden")}>
-                <TabContent tab={tab} active={active} followOffset={active ? offsetFor(tab) : undefined} />
+                <TabContent tab={tab} active={active} />
               </div>
             );
           })}
