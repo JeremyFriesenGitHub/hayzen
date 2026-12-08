@@ -1,12 +1,12 @@
 import { Eraser, Hand, Highlighter, PenLine, Redo2, Undo2, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { cx } from "~/lib/format";
 import { HIGHLIGHTERS, PEN_COLORS, PEN_WIDTHS } from "./ink";
 import type { Tool } from "./InkSurface";
 
 /**
- * Tools for the page in front of you: pen, highlighter, eraser, then only the options of the tool
- * in hand. Undo and redo stay one tap away.
+ * Tools for the page in front of you: pen, highlighter, eraser, then the options of the pen or
+ * highlighter, always in the same spot. Undo and redo stay one tap away.
  */
 export function Toolbar({
   tool,
@@ -39,6 +39,11 @@ export function Toolbar({
   readonly onRedo: () => void;
   readonly extraTools?: ReactNode;
 }) {
+  // The pen or highlighter whose options show: the one in hand, else the last one used.
+  const lastInk = useRef<"pen" | "highlighter">("pen");
+  if (tool.kind === "pen" || tool.kind === "highlighter") lastInk.current = tool.kind;
+  const inkKind = lastInk.current;
+  const writing = tool.kind === inkKind;
   return (
     <div className="flex items-center gap-1.5">
       <div className="flex items-center rounded-xl bg-muted/70 p-0.5">
@@ -48,8 +53,11 @@ export function Toolbar({
         {extraTools}
       </div>
 
-      {tool.kind === "pen" && (
-        <div className="flex items-center gap-0.5 pl-1">
+      {/* Both option sets share one grid cell, so the slot is always as wide as the widest and
+          nothing after it moves when you change tools. The eraser and lasso keep showing the last
+          pen or highlighter's options, dimmed: one tap picks it back up. */}
+      <div className={cx("grid pl-1 transition-opacity", !writing && "opacity-45")}>
+        <div className={cx("flex items-center gap-0.5 [grid-area:1/1]", inkKind !== "pen" && "invisible")} inert={inkKind !== "pen"}>
           {PEN_COLORS.map((c) => (
             <Swatch key={c} color={c} active={penColor === c} label="Pen colour" onClick={() => onPen(c, penWidth)} />
           ))}
@@ -67,14 +75,12 @@ export function Toolbar({
             </button>
           ))}
         </div>
-      )}
-      {tool.kind === "highlighter" && (
-        <div className="flex items-center gap-0.5 pl-1">
+        <div className={cx("flex items-center gap-0.5 [grid-area:1/1]", inkKind !== "highlighter" && "invisible")} inert={inkKind !== "highlighter"}>
           {HIGHLIGHTERS.map((h, i) => (
             <Swatch key={h.color} color={h.ink} active={highlighter === i} label={`${h.label} highlighter`} title={h.label} onClick={() => onHighlighter(i)} />
           ))}
         </div>
-      )}
+      </div>
 
       <span aria-hidden className="mx-1 h-6 w-px bg-border" />
       <ToolButton icon={Undo2} label="Undo" disabled={!canUndo} onClick={onUndo} />

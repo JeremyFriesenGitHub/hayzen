@@ -8,8 +8,13 @@ const ERASER_RADIUS = 0.01;
 
 type Step = { readonly kind: "add" | "remove"; readonly annotation: MaterialAnnotation };
 
-/** Turns strokes and eraser swipes into annotations, with undo and redo for this session. */
-export function useInkActions(sync: AnnotationSync) {
+/**
+ * Turns strokes and eraser swipes into annotations, with undo and redo for this session.
+ * `onStep` hears about every new undoable step (to mirror it into the system's undo stack).
+ */
+export function useInkActions(sync: AnnotationSync, onStep?: () => void) {
+  const onStepRef = useRef(onStep);
+  onStepRef.current = onStep;
   const [undo, setUndo] = useState<ReadonlyArray<Step>>([]);
   const [redo, setRedo] = useState<ReadonlyArray<Step>>([]);
   const erased = useRef(new Set<string>());
@@ -29,6 +34,7 @@ export function useInkActions(sync: AnnotationSync) {
       });
       setUndo((u) => [...u.slice(-199), { kind: "add", annotation }]);
       setRedo([]);
+      onStepRef.current?.();
     },
     [sync],
   );
@@ -41,6 +47,7 @@ export function useInkActions(sync: AnnotationSync) {
         sync.remove(a.materialId, a.id);
         setUndo((u) => [...u.slice(-199), { kind: "remove", annotation: a }]);
         setRedo([]);
+        onStepRef.current?.();
       }
     },
     [sync],

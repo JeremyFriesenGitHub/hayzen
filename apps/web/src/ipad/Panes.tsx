@@ -1,5 +1,5 @@
 import type { Course, CourseMaterial } from "@hayzen/contracts";
-import { NotebookPen, Plus, X } from "lucide-react";
+import { NotebookPen, PanelLeft, Plus, X } from "lucide-react";
 import { useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { COURSE_COLOR, cx } from "~/lib/format";
 
@@ -68,10 +68,10 @@ export function EmptyPane({
           <button type="button" onClick={onNew} className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium text-primary hover:bg-background/70">
             <Plus className="size-4 flex-none" /> New notebook
           </button>
+          <button type="button" onClick={onLibrary} className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 text-left text-sm font-medium text-foreground hover:bg-background/70">
+            <PanelLeft className="size-4 flex-none text-muted-foreground" /> Open from the library
+          </button>
         </div>
-        <button type="button" onClick={onLibrary} className="mt-3 cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:underline">
-          Or open anything from the library
-        </button>
       </div>
     </div>
   );

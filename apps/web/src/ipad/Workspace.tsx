@@ -8,6 +8,7 @@ import { errorMessage, type LiveRpcClient, type TransportStatus } from "~/rpc/cl
 import { AnnotationSync, useAnnotations, usePendingCount } from "./annotations";
 import { AskPanel } from "./AskPanel";
 import { useInkActions } from "./inkActions";
+import { useSystemUndo } from "./systemUndo";
 import { DEFAULT_TOOL, type Tool } from "./InkSurface";
 import { PEN_COLORS, PEN_WIDTHS } from "./ink";
 import { isWritable, Library, needsDownload } from "./Library";
@@ -266,7 +267,10 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
       }),
     [],
   );
-  const ink = useInkActions(sync);
+  // The ink's undo is mirrored into iPadOS's, so the system gestures and the Pencil palette work.
+  const systemUndo = useRef<{ record: () => void } | null>(null);
+  const ink = useInkActions(sync, () => systemUndo.current?.record());
+  systemUndo.current = useSystemUndo(ink.undo, ink.redo);
 
   // ── Lasso → Ask Hayzen ──
   const [askOpen, setAskOpen] = useState(false);
