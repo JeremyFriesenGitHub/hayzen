@@ -1,0 +1,139 @@
+import { Minus, PanelRightOpen, X } from "lucide-react";
+import { memo, useEffect, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { cx } from "~/lib/format";
+import { useStudy, type FloatingWindow, type SideTab, type WindowRect } from "~/state/store";
+import { TabContent, TabGlyph } from "./SideView";
+import { beginWindowDrag, clampRect, deskRects, snapRect, useWindowDrag, type DragMode } from "./windowDrag";
+
+const WindowContent = memo(TabContent);
+
+function useViewport() {
+  const [size, setSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  useEffect(() => {
+    const onResize = () => setSize({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return size;
+}
+
+/**
+ * Side View tabs torn off into windows over the app: drag by the title bar, resize from the edges
+ * or bottom corners, minimize to the tab strip, drag back over the Side View to put them back.
+ */
+export function FloatingWindows() {
+  const { sideView, dockTab, setWindowRect, setWindowMinimized, raiseWindow, closeTab } = useStudy();
+  const drag = useWindowDrag();
+  const viewport = useViewport();
+  const floating = sideView.tabs.flatMap((tab) => {
+    const win = sideView.windows[tab.id];
+    return win ? [{ tab, win }] : [];
+  });
+  if (floating.length === 0 && !drag) return null;
+  const frontId = floating.filter((f) => !f.win.minimized).reduce<{ id: string | null; z: number }>((top, f) => (f.win.z > top.z ? { id: f.tab.id, z: f.win.z } : top), { id: null, z: -1 }).id;
+
+  const start = (tab: SideTab, win: FloatingWindow, mode: DragMode, e: ReactPointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    raiseWindow(tab.id);
+    beginWindowDrag({
+      id: tab.id,
+      mode,
+      from: { x: e.clientX, y: e.clientY },
+      start: clampRect(win.rect, viewport.w, viewport.h),
+      restore: win.restore,
+      sideWidth: sideView.width,
+      actions: { dockTab, setWindowRect },
+    });
+  };
+  const toggleFill = (tab: SideTab, win: FloatingWindow) => {
+    if (win.restore) setWindowRect(tab.id, win.restore);
+    else {
+      const { desk, side } = deskRects();
+      setWindowRect(tab.id, snapRect("fill", desk, side, sideView.width), win.rect);
+    }
+  };
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-30 max-lg:hidden">
+      {floating.map(({ tab, win }) => {
+        const rect: WindowRect = drag?.id === tab.id ? drag.rect : clampRect(win.rect, viewport.w, viewport.h);
+        const front = tab.id === frontId;
+        return (
+          <section
+            key={tab.id}
+            role="dialog"
+            aria-label={tab.title}
+            onPointerDownCapture={() => raiseWindow(tab.id)}
+            style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h, zIndex: win.z }}
+            className={cx(
+              "pointer-events-auto absolute flex-col overflow-hidden rounded-lg border bg-background",
+              win.minimized ? "hidden" : "flex",
+              front ? "border-border shadow-2xl" : "border-border/70 shadow-lg",
+              drag?.id === tab.id && drag.snap && "opacity-80",
+            )}
+          >
+            <header
+              onPointerDown={(e) => {
+                if (!(e.target as Element).closest("button")) start(tab, win, "move", e);
+              }}
+              onDoubleClick={(e) => {
+                if (!(e.target as Element).closest("button")) toggleFill(tab, win);
+              }}
+              className={cx("flex h-8 flex-none cursor-grab select-none items-center gap-1.5 border-b border-border/70 pl-2.5 pr-1 text-xs", front ? "bg-muted/60 text-foreground" : "bg-muted/30 text-muted-foreground")}
+            >
+              <TabGlyph tab={tab} />
+              <span className="min-w-0 flex-1 truncate font-medium">{tab.title}</span>
+              <WindowButton label="Minimize" onClick={() => setWindowMinimized(tab.id, true)}>
+                <Minus />
+              </WindowButton>
+              <WindowButton label="Put back in the Side View" onClick={() => dockTab(tab.id)}>
+                <PanelRightOpen />
+              </WindowButton>
+              <WindowButton label={`Close ${tab.title}`} onClick={() => closeTab(tab.id)}>
+                <X />
+              </WindowButton>
+            </header>
+            <div className="flex min-h-0 flex-1 flex-col">
+              <WindowContent tab={tab} active={front} />
+            </div>
+            {(["w", "e", "s", "sw", "se"] as const).map((mode) => (
+              <div key={mode} aria-hidden onPointerDown={(e) => start(tab, win, mode, e)} className={cx("absolute touch-none", RESIZE_HANDLE[mode])} />
+            ))}
+          </section>
+        );
+      })}
+      {drag?.outline && (
+        <div
+          aria-hidden
+          className="pointer-events-none fixed rounded-lg border-2 border-primary bg-primary/10 transition-[left,top,width,height] duration-150 ease-out"
+          style={{ left: drag.outline.x + 4, top: drag.outline.y + 4, width: drag.outline.w - 8, height: drag.outline.h - 8, zIndex: 100_000 }}
+        />
+      )}
+      {/* Over PDFs and iframes the pointer would get lost mid-drag; this catches it everywhere. */}
+      {drag && <div aria-hidden className="pointer-events-auto fixed inset-0" style={{ zIndex: 100_001 }} />}
+    </div>
+  );
+}
+
+const RESIZE_HANDLE: Record<"w" | "e" | "s" | "sw" | "se", string> = {
+  w: "inset-y-8 left-0 w-1.5 cursor-ew-resize",
+  e: "inset-y-8 right-0 w-1.5 cursor-ew-resize",
+  s: "inset-x-3 bottom-0 h-1.5 cursor-ns-resize",
+  sw: "bottom-0 left-0 size-3 cursor-nesw-resize",
+  se: "bottom-0 right-0 size-3 cursor-nwse-resize",
+};
+
+function WindowButton({ label, onClick, children }: { readonly label: string; readonly onClick: () => void; readonly children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground [&_svg]:size-3.5"
+    >
+      {children}
+    </button>
+  );
+}

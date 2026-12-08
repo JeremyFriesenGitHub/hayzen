@@ -7,6 +7,7 @@ import { ConnectSheet } from "./components/ConnectSheet";
 import { DemoBanner } from "./components/DemoBanner";
 import { DropOverlay } from "./components/DropOverlay";
 import { Sidebar } from "./components/Sidebar";
+import { FloatingWindows } from "./components/sideview/FloatingWindows";
 import { SideView } from "./components/sideview/SideView";
 import { Toaster } from "./components/Toaster";
 import { Badge } from "./components/ui/badge";
@@ -267,7 +268,7 @@ export function AppShell() {
         <TopBar />
         <SyncBanner />
         <DemoBanner />
-        <div className="flex min-h-0 flex-1">
+        <div data-desk className="flex min-h-0 flex-1">
           <main
             id="main"
             className={cx("min-h-0 min-w-0 flex-1", isAssistant ? "flex flex-col overflow-hidden" : "overflow-y-auto", sideMaximized && "lg:hidden")}
@@ -283,6 +284,7 @@ export function AppShell() {
           <SideView />
         </div>
       </div>
+      <FloatingWindows />
       <CommandPalette />
       <ConnectSheet />
       <AddDialogs />

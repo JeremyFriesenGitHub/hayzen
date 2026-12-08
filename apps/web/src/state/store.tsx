@@ -263,12 +263,31 @@ export interface SideTab {
   readonly courseId?: CourseId;
 }
 
+export interface WindowRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/** A Side View tab torn off into a window over the app. Its tab stays in the strip. */
+export interface FloatingWindow {
+  readonly rect: WindowRect;
+  readonly minimized: boolean;
+  /** Stacking order: higher is in front. */
+  readonly z: number;
+  /** Snapped to half or all of the app: the size to go back to when dragged away. */
+  readonly restore?: WindowRect | undefined;
+}
+
 export interface SideViewState {
   readonly open: boolean;
   readonly maximized: boolean;
   readonly width: number;
   readonly tabs: ReadonlyArray<SideTab>;
+  /** The tab shown in the Side View itself; never a floating one. */
   readonly activeTabId: string | null;
+  readonly windows: Readonly<Record<string, FloatingWindow>>;
 }
 
 export interface ImportResult {
@@ -290,12 +309,21 @@ export interface StudyStore {
   readonly toggleSideView: () => void;
   readonly setSideViewMaximized: (maximized: boolean) => void;
   readonly setSideViewWidth: (width: number) => void;
-  readonly openMaterialTab: (materialId: MaterialId, pageNumber?: number) => void;
+  /** `reveal: false` only moves an already-open tab's page, without raising or restoring its window (iPad follow). */
+  readonly openMaterialTab: (materialId: MaterialId, pageNumber?: number, options?: { readonly reveal?: boolean }) => void;
   readonly openFlashcardsTab: (courseId?: CourseId) => void;
   readonly openEvidenceTab: (sourceId: SourceId) => void;
   readonly activateTab: (id: string) => void;
   readonly closeTab: (id: string) => void;
   readonly setTabPage: (id: string, pageNumber: number) => void;
+  /** Tears a tab off into a window at `rect`, in front. */
+  readonly floatTab: (id: string, rect: WindowRect) => void;
+  /** Puts a floating tab back in the Side View, as the shown tab. */
+  readonly dockTab: (id: string) => void;
+  readonly setWindowRect: (id: string, rect: WindowRect, restore?: WindowRect) => void;
+  readonly setWindowMinimized: (id: string, minimized: boolean) => void;
+  /** Brings a window to the front, restoring it if minimized. */
+  readonly raiseWindow: (id: string) => void;
 
   readonly composerContext: ReadonlyArray<ChatContextItem>;
   /** Adds a chip (de-duplicated, capped at the contract's 12). Returns false when it was full. */
@@ -315,6 +343,15 @@ export interface StudyStore {
 export const SIDE_VIEW_MIN_WIDTH = 320;
 export const SIDE_VIEW_DEFAULT_WIDTH = 460;
 const SIDE_VIEW_WIDTH_KEY = "hayzen.sideView.width";
+
+const topZ = (windows: Readonly<Record<string, FloatingWindow>>) => Object.values(windows).reduce((z, w) => Math.max(z, w.z), 0);
+
+/** The docked tab to show after the one at `index` leaves the Side View. */
+function nextDocked(tabs: ReadonlyArray<SideTab>, windows: Readonly<Record<string, FloatingWindow>>, index: number): string | null {
+  const after = tabs.slice(index).find((t) => !windows[t.id]);
+  const before = tabs.slice(0, index).reverse().find((t) => !windows[t.id]);
+  return (after ?? before)?.id ?? null;
+}
 
 export function clampSideViewWidth(width: number): number {
   const max = typeof window === "undefined" ? 1200 : Math.max(SIDE_VIEW_MIN_WIDTH, window.innerWidth - 380);
@@ -382,6 +419,7 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
     width: readWidth(),
     tabs: [],
     activeTabId: null,
+    windows: {},
   }));
   const setSideViewOpen = useCallback((open: boolean) => setSideView((s) => ({ ...s, open, ...(open ? {} : { maximized: false }) })), []);
   const toggleSideView = useCallback(() => setSideView((s) => ({ ...s, open: !s.open, maximized: s.open ? false : s.maximized })), []);
@@ -401,13 +439,19 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
   const semesterRef = useRef(semester);
   semesterRef.current = semester;
 
-  /** Focuses an existing tab matching `match`, or appends `make()`. */
-  const upsertTab = useCallback((match: (t: SideTab) => boolean, make: () => SideTab, patch?: Partial<SideTab>) => {
+  /**
+   * Focuses an existing tab matching `match`, or appends `make()`. A floating tab's window comes to
+   * the front instead (or, with `reveal: false`, is only patched where it is).
+   */
+  const upsertTab = useCallback((match: (t: SideTab) => boolean, make: () => SideTab, patch?: Partial<SideTab>, reveal = true) => {
     setSideView((s) => {
       const existing = s.tabs.find(match);
       if (existing) {
         const updated = patch ? ({ ...existing, ...patch } as SideTab) : existing;
-        return { ...s, open: true, activeTabId: existing.id, tabs: patch ? s.tabs.map((t) => (t.id === existing.id ? updated : t)) : s.tabs };
+        const tabs = patch ? s.tabs.map((t) => (t.id === existing.id ? updated : t)) : s.tabs;
+        const win = s.windows[existing.id];
+        if (win) return { ...s, tabs, windows: reveal ? { ...s.windows, [existing.id]: { ...win, minimized: false, z: topZ(s.windows) + 1 } } : s.windows };
+        return { ...s, open: true, activeTabId: existing.id, tabs };
       }
       const tab = make();
       return { ...s, open: true, activeTabId: tab.id, tabs: [...s.tabs, tab] };
@@ -415,7 +459,7 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
   }, []);
 
   const openMaterialTab = useCallback(
-    (materialId: MaterialId, pageNumber?: number) => {
+    (materialId: MaterialId, pageNumber?: number, options?: { readonly reveal?: boolean }) => {
       const mat = materialsRef.current.find((m) => m.id === materialId);
       upsertTab(
         (t) => t.kind === "material" && t.materialId === materialId,
@@ -427,6 +471,7 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
           pageNumber: pageNumber ?? 1,
         }),
         pageNumber ? { pageNumber } : undefined,
+        options?.reveal ?? true,
       );
     },
     [upsertTab],
@@ -451,16 +496,57 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
     },
     [upsertTab],
   );
-  const activateTab = useCallback((id: string) => setSideView((s) => (s.tabs.some((t) => t.id === id) ? { ...s, activeTabId: id, open: true } : s)), []);
+  const activateTab = useCallback(
+    (id: string) => setSideView((s) => (s.tabs.some((t) => t.id === id) && !s.windows[id] ? { ...s, activeTabId: id, open: true } : s)),
+    [],
+  );
   const closeTab = useCallback((id: string) => {
     setSideView((s) => {
       const index = s.tabs.findIndex((t) => t.id === id);
       if (index < 0) return s;
       const tabs = s.tabs.filter((t) => t.id !== id);
-      let activeTabId = s.activeTabId;
-      if (activeTabId === id) activeTabId = (tabs[index] ?? tabs[index - 1])?.id ?? null;
+      const { [id]: _closed, ...windows } = s.windows;
+      const activeTabId = s.activeTabId === id ? nextDocked(tabs, windows, index) : s.activeTabId;
       // The last tab closing leaves the launcher (library + deck) rather than collapsing the panel.
-      return { ...s, tabs, activeTabId, ...(tabs.length === 0 ? { maximized: false } : {}) };
+      return { ...s, tabs, windows, activeTabId, ...(tabs.length === 0 ? { maximized: false } : {}) };
+    });
+  }, []);
+  const floatTab = useCallback((id: string, rect: WindowRect) => {
+    setSideView((s) => {
+      const index = s.tabs.findIndex((t) => t.id === id);
+      if (index < 0 || s.windows[id]) return s;
+      const windows = { ...s.windows, [id]: { rect, minimized: false, z: topZ(s.windows) + 1 } };
+      const activeTabId = s.activeTabId === id ? nextDocked(s.tabs, windows, index) : s.activeTabId;
+      return { ...s, windows, activeTabId };
+    });
+  }, []);
+  const dockTab = useCallback((id: string) => {
+    setSideView((s) => {
+      if (!s.windows[id]) return s;
+      const { [id]: _docked, ...windows } = s.windows;
+      return { ...s, windows, activeTabId: id, open: true };
+    });
+  }, []);
+  const setWindowRect = useCallback((id: string, rect: WindowRect, restore?: WindowRect) => {
+    setSideView((s) => {
+      const win = s.windows[id];
+      return win ? { ...s, windows: { ...s.windows, [id]: { ...win, rect, restore } } } : s;
+    });
+  }, []);
+  const setWindowMinimized = useCallback((id: string, minimized: boolean) => {
+    setSideView((s) => {
+      const win = s.windows[id];
+      if (!win || win.minimized === minimized) return s;
+      return { ...s, windows: { ...s.windows, [id]: { ...win, minimized, ...(minimized ? {} : { z: topZ(s.windows) + 1 }) } } };
+    });
+  }, []);
+  const raiseWindow = useCallback((id: string) => {
+    setSideView((s) => {
+      const win = s.windows[id];
+      if (!win) return s;
+      const z = topZ(s.windows);
+      if (!win.minimized && win.z === z) return s;
+      return { ...s, windows: { ...s.windows, [id]: { ...win, minimized: false, z: z + 1 } } };
     });
   }, []);
   const setTabPage = useCallback((id: string, pageNumber: number) => {
@@ -537,6 +623,11 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
       activateTab,
       closeTab,
       setTabPage,
+      floatTab,
+      dockTab,
+      setWindowRect,
+      setWindowMinimized,
+      raiseWindow,
       composerContext,
       addContextItem,
       removeContextItem,
@@ -563,6 +654,11 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
       activateTab,
       closeTab,
       setTabPage,
+      floatTab,
+      dockTab,
+      setWindowRect,
+      setWindowMinimized,
+      raiseWindow,
       composerContext,
       addContextItem,
       removeContextItem,
