@@ -16,7 +16,7 @@ import { MaterialDocument, NotebookDocument, Notice, type WritingProps } from ".
 import { NoteSheet, type NoteDraft } from "./NoteSheet";
 import type { PageStackHandle } from "./PageStack";
 import { pen } from "./palm";
-import { clampRatio, EmptyPane, PaneBar, PaneFrame, SplitDivider, type Side } from "./Panes";
+import { clampRatio, closePane, EmptyPane, PaneBar, PaneFrame, SplitDivider, toggleSplit, type Side } from "./Panes";
 import { Toolbar, ToolButton } from "./Toolbar";
 
 const OPEN_KEY = "hayzen.ipad.open";
@@ -119,7 +119,7 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
     setPages((prev) => ({ ...prev, [side]: page }));
   };
 
-  const open = async (m: CourseMaterial, page = 1) => {
+  const open = async (m: CourseMaterial, page = 1, side: Side = activeSide) => {
     setActionError(null);
     if (needsDownload(m)) {
       setDownloading((s) => new Set(s).add(m.id));
@@ -137,20 +137,20 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
       }
     }
     setLibraryOpen(false);
-    if (docs[activeSide]?.id === m.id) stacks.current[activeSide]?.scrollToPage(page);
-    else show(activeSide, m.id, page);
+    if (docs[side]?.id === m.id) stacks.current[side]?.scrollToPage(page);
+    else show(side, m.id, page);
   };
 
-  const setSplit = (on: boolean) => {
-    setSplitState(on);
-    writePref(SPLIT_KEY, on ? "1" : "0");
-    // Turning it on, the empty notes side waits for you; turning it off keeps the left side.
-    setFocus(on ? "right" : "left");
+  const applyPanes = (next: ReturnType<typeof closePane>, leftPage?: number) => {
+    if (next.left !== ids.left) show("left", next.left, leftPage ?? 1);
+    if (next.right !== ids.right) show("right", next.right);
+    setSplitState(next.split);
+    writePref(SPLIT_KEY, next.split ? "1" : "0");
+    setFocus(next.focus);
   };
-  const closeSide = (side: Side) => {
-    if (side === "left") show("left", ids.right, positions.current.right.page);
-    setSplit(false);
-  };
+  const setSplit = (on: boolean) => applyPanes(toggleSplit({ left: ids.left, right: ids.right, split, focus }, on));
+  const closeSide = (side: Side) =>
+    applyPanes(closePane({ left: ids.left, right: ids.right, split, focus }, side), side === "left" ? positions.current.right.page : undefined);
   const setRatio = (r: number) => {
     setRatioState(r);
     writePref(RATIO_KEY, r.toFixed(3));
@@ -326,7 +326,24 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
       <div ref={splitRef} className="relative flex min-h-0 flex-1">
         <PaneFrame side="left" onFocus={() => setFocus("left")} style={{ width: `${ratio * 100}%` }} className="flex-none">
           <PaneBar material={docs.left} course={courseOf(docs.left)} page={pages.left} focused={focus === "left"} onClose={() => closeSide("left")} />
-          {docs.left ? renderDoc("left") : <EmptyPane course={undefined} notebooks={[]} onOpen={(m) => void open(m)} onNew={() => newNotebook(docs.left?.courseId)} onLibrary={() => setLibraryOpen(true)} />}
+          {docs.left ? (
+            renderDoc("left")
+          ) : (
+            <EmptyPane
+              course={undefined}
+              heading="Open on this side"
+              notebooks={[]}
+              onOpen={(m) => void open(m, 1, "left")}
+              onNew={() => {
+                setFocus("left");
+                newNotebook(docs.right?.courseId);
+              }}
+              onLibrary={() => {
+                setFocus("left");
+                setLibraryOpen(true);
+              }}
+            />
+          )}
         </PaneFrame>
         <SplitDivider container={splitRef} ratio={ratio} onRatio={setRatio} />
         <PaneFrame side="right" onFocus={() => setFocus("right")} className="flex-1">
@@ -336,12 +353,19 @@ export function Workspace({ transport }: { readonly transport: LiveRpcClient }) 
           ) : (
             <EmptyPane
               course={rightCourse}
+              heading={docs.left?.sourceKind === "notebook" ? "Open on this side" : undefined}
               notebooks={materials
-                .filter((m) => m.sourceKind === "notebook" && m.courseId === docs.left?.courseId)
+                .filter((m) => m.sourceKind === "notebook" && m.courseId === docs.left?.courseId && m.id !== docs.left?.id)
                 .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))}
-              onOpen={(m) => void open(m)}
-              onNew={() => newNotebook(docs.left?.courseId)}
-              onLibrary={() => setLibraryOpen(true)}
+              onOpen={(m) => void open(m, 1, "right")}
+              onNew={() => {
+                setFocus("right");
+                newNotebook(docs.left?.courseId);
+              }}
+              onLibrary={() => {
+                setFocus("right");
+                setLibraryOpen(true);
+              }}
             />
           )}
         </PaneFrame>

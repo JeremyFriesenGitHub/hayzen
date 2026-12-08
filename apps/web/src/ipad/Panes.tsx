@@ -5,6 +5,36 @@ import { COURSE_COLOR, cx } from "~/lib/format";
 
 export type Side = "left" | "right";
 
+export interface PaneSelection {
+  readonly left: string | null;
+  readonly right: string | null;
+  readonly split: boolean;
+  readonly focus: Side;
+}
+
+/**
+ * Closing one side exits split view, keeps the remaining document in `left`, and clears `right` so
+ * opening split view again starts with a picker instead of reopening what was just closed.
+ */
+export function closePane(state: PaneSelection, side: Side): PaneSelection {
+  return {
+    left: side === "left" ? state.right : state.left,
+    right: null,
+    split: false,
+    focus: "left",
+  };
+}
+
+/** Toggling split view on focuses `right` (clearing it if it matches `left`); off keeps `left`. */
+export function toggleSplit(state: PaneSelection, on: boolean): PaneSelection {
+  return {
+    left: state.left,
+    right: on && state.right === state.left ? null : state.right,
+    split: on,
+    focus: on ? "right" : "left",
+  };
+}
+
 export const MIN_RATIO = 0.28;
 export const MAX_RATIO = 0.72;
 export const clampRatio = (r: number) => Math.min(MAX_RATIO, Math.max(MIN_RATIO, r));
@@ -40,15 +70,17 @@ export function PaneBar({
   );
 }
 
-/** An empty notes side: this class's notebooks one tap away, or a fresh one. */
+/** An empty side: this class's notebooks one tap away, a fresh notebook, or the library. */
 export function EmptyPane({
   course,
+  heading,
   notebooks,
   onOpen,
   onNew,
   onLibrary,
 }: {
   readonly course: Course | undefined;
+  readonly heading?: string | undefined;
   readonly notebooks: ReadonlyArray<CourseMaterial>;
   readonly onOpen: (m: CourseMaterial) => void;
   readonly onNew: () => void;
@@ -57,7 +89,7 @@ export function EmptyPane({
   return (
     <div className="hz-desk flex flex-1 items-center justify-center p-6">
       <div className="w-full max-w-xs">
-        <p className="text-sm font-medium">{course ? `Notes for ${course.code}` : "Your notes"}</p>
+        <p className="text-sm font-medium">{heading ?? (course ? `Notes for ${course.code}` : "Your notes")}</p>
         <div className="mt-3 space-y-1">
           {notebooks.slice(0, 5).map((m) => (
             <button key={m.id} type="button" onClick={() => onOpen(m)} className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg bg-background px-3 text-left text-sm shadow-xs ring-1 ring-border/60">
