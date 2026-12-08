@@ -11,7 +11,7 @@ import type {
   ThreadId,
 } from "@hayzen/contracts";
 import { HayzenRpcError } from "@hayzen/contracts";
-import type { CoreUserMessage, ImagePart } from "ai";
+import type { ImagePart, UserModelMessage } from "ai";
 import { verifyCitations } from "@hayzen/core";
 import { z } from "zod";
 import type { AiService, SecretStore, SemesterStore } from "../interfaces.js";
@@ -123,7 +123,7 @@ function selectionImages(items: ReadonlyArray<ChatContextItem> | undefined): Ima
   const images: ImagePart[] = [];
   for (const item of items ?? []) {
     const match = item.image ? /^data:(image\/[a-z]+);base64,(.+)$/s.exec(item.image) : null;
-    if (match) images.push({ type: "image", image: match[2]!, mimeType: match[1]! });
+    if (match) images.push({ type: "image", image: match[2]!, mediaType: match[1]! });
   }
   return images.slice(0, 2);
 }
@@ -479,7 +479,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
         }
       } else {
         const languageModel = await modelFactory(spec);
-        const { streamText, tool, jsonSchema } = await import("ai");
+        const { streamText, tool, jsonSchema, stepCountIs } = await import("ai");
 
         const tools = Object.fromEntries(
           EAGER_HAYZEN_TOOLS.map((raw) => {
@@ -488,8 +488,8 @@ export function createAiService(deps: AiServiceDeps): AiService {
               def.name,
               tool({
                 description: def.description,
-                parameters: jsonSchema<Record<string, unknown>>(toolJsonSchema(def.inputSchema) as never),
-                execute: async (args: Record<string, unknown>, { toolCallId }) => {
+                inputSchema: jsonSchema<Record<string, unknown>>(toolJsonSchema(def.inputSchema) as never),
+                execute: async (args, { toolCallId }) => {
                   const parsed = def.inputSchema.safeParse(args);
                   if (!parsed.success) {
                     const result: ToolExecutionResult = {
@@ -513,7 +513,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
         const messages = [
           ...history.slice(-HISTORY_LIMIT).map((m) => ({ role: m.role, content: m.content })),
           canSee && images.length > 0
-            ? ({ role: "user", content: [{ type: "text", text: turnPrompt }, ...images] } satisfies CoreUserMessage)
+            ? ({ role: "user", content: [{ type: "text", text: turnPrompt }, ...images] } satisfies UserModelMessage)
             : { role: "user" as const, content: turnPrompt },
         ];
 
@@ -522,31 +522,38 @@ export function createAiService(deps: AiServiceDeps): AiService {
           system: buildSystemPrompt({ now: new Date(), timezone: settings.timezone }),
           messages,
           tools,
-          maxSteps: MAX_STEPS,
+          stopWhen: stepCountIs(MAX_STEPS),
           abortSignal: controller.signal,
-          providerOptions: { openai: { strictSchemas: false } },
+          providerOptions: { openai: { strictJsonSchema: false } },
         });
 
         for await (const part of result.fullStream) {
           if (controller.signal.aborted) break;
           switch (part.type) {
             case "text-delta":
-              if (!part.textDelta) break;
-              text += part.textDelta;
-              yield { type: "text-delta", threadId, messageId: assistantId, delta: part.textDelta };
+              if (!part.text) break;
+              text += part.text;
+              yield { type: "text-delta", threadId, messageId: assistantId, delta: part.text };
               break;
             case "tool-call":
-              yield { type: "tool-call", threadId, toolCallId: part.toolCallId, name: part.toolName, input: part.args };
+              yield { type: "tool-call", threadId, toolCallId: part.toolCallId, name: part.toolName, input: part.input };
               break;
             case "tool-result": {
               const res = toolResults.get(part.toolCallId);
               const summary = res?.summary ?? "Done";
-              toolCalls.push({ id: part.toolCallId, name: part.toolName, input: part.args, outputSummary: summary });
+              toolCalls.push({ id: part.toolCallId, name: part.toolName, input: part.input, outputSummary: summary });
               yield { type: "tool-result", threadId, toolCallId: part.toolCallId, name: part.toolName, summary };
               if (res?.proposedChangeId) {
                 proposedChangeIds.push(res.proposedChangeId);
                 yield { type: "change-proposed", threadId, changeId: res.proposedChangeId, summary };
               }
+              break;
+            }
+            case "tool-error": {
+              // v5 reports a thrown tool as a tool-error part instead of aborting the stream.
+              const summary = "Tool failed";
+              toolCalls.push({ id: part.toolCallId, name: part.toolName, input: part.input, outputSummary: summary });
+              yield { type: "tool-result", threadId, toolCallId: part.toolCallId, name: part.toolName, summary };
               break;
             }
             case "error":

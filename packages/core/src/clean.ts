@@ -7,21 +7,38 @@ function escapeRegExp(raw: string): string {
 /** Brightspace/Banner course names carry section, delivery and term noise: keep the human course name. */
 export function cleanCourseTitle(raw: string, code = ""): string {
   let t = raw.replace(/\s+/g, " ").trim();
-  t = t.replace(/\s*\[[^\]]*\]\s*$/, "");
+  // Strip a trailing "[...]" annotation with a linear scan instead of an ambiguous regex.
+  // Only the bracket pair that ends the title counts; an earlier "]" leaves the text intact.
+  const end = t.trimEnd();
+  if (end.endsWith("]")) {
+    const previousClose = end.lastIndexOf("]", end.length - 2);
+    const open = end.indexOf("[", previousClose + 1);
+    if (open !== -1) t = end.slice(0, open).trimEnd();
+  }
   t = t.replace(/^(merged?|combined)\s+/i, "");
-  t = t.replace(
-    /\s*\((?:LEC|LAB|TUT|SEM|DIS|PA|ONL|BLD|HYB|STU|WRK|IND|THE|REM|LECTURE|LABORATORY|TUTORIAL)\)\s*/gi,
-    " ",
-  );
+  t = t
+    .replace(
+      /\((?:LEC|LAB|TUT|SEM|DIS|PA|ONL|BLD|HYB|STU|WRK|IND|THE|REM|LECTURE|LABORATORY|TUTORIAL)\)/gi,
+      " ",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
   t = t.replace(
     /\s*\b(?:Fall|Winter|Summer|Spring|Automne|Hiver|Été|Printemps)\s+(?:Term\s+)?\d{4}\b.*$/i,
     "",
   );
-  t = t.replace(/\s*\(\d{4}[^)]*\)\s*$/, "");
+  // Drop a trailing "(2026 ...)" annotation without a whitespace-heavy suffix regex.
+  const withoutYear = t.trimEnd();
+  if (withoutYear.endsWith(")")) {
+    const open = withoutYear.lastIndexOf("(", withoutYear.length - 2);
+    if (open !== -1 && /^\d{4}[^()]*$/.test(withoutYear.slice(open + 1, -1))) {
+      t = withoutYear.slice(0, open).trimEnd();
+    }
+  }
   const compact = code.replace(/\s+/g, "");
   const codePattern = compact
     ? (() => {
-        const split = /^([A-Za-z]+)(\d+)(.*)$/.exec(compact);
+        const split = /^([A-Za-z]+)(\d+)([^\d].*)?$/.exec(compact);
         const body = split
           ? `${escapeRegExp(split[1]!)}\\s?${escapeRegExp(split[2]!)}${escapeRegExp(split[3] ?? "")}`
           : escapeRegExp(compact);
@@ -30,16 +47,29 @@ export function cleanCourseTitle(raw: string, code = ""): string {
     : /^[A-Z]{3,4}\s?\d{4}(?:[LT]\d+[A-Z]?|[A-Z]?\d?)\b/i;
   t = t.replace(codePattern, "").trim();
   t = t.replace(/^(?:[A-Z]\d?(?::[A-Z]\d?)+|[A-Z]\d{0,2}|[A-Z]\d{2})\s+(?=\S)/, "");
-  t = t.replace(/^[-–:·\s]+|[-–:·\s]+$/g, "").trim();
+  t = trimTitleEdges(t);
   return t.length >= 3 ? t : raw.trim();
 }
 
 const BOILERPLATE =
   /\b(?:upload|place|submit|submission|drop ?box|hand[- ]?in|solution|deposit|dépôt|remise)\b/i;
 const NUMBERED =
-  /\b(assignment|assn|lab(?:oratory)?|quiz|project|report|homework|hw|problem set|pset|test|midterm|deliverable|milestone|tutorial|devoir|laboratoire|examen)\s*#?\s*(\d+[a-z]?)\b/i;
+  /\b(assignment|assn|lab(?:oratory)?|quiz|project|report|homework|hw|problem set|pset|test|midterm|deliverable|milestone|tutorial|devoir|laboratoire|examen)\s*(?:#\s*)?(\d+[a-z]?)\b/i;
+// Every quantifier is bounded or disjoint so untrusted LMS titles cannot trigger backtracking blowups.
 const TERM_TAG =
-  /(?:[\s_]*[([]?\b(?:[FWS][23]\d|(?:Fall|Winter|Summer|Spring|Automne|Hiver|Été)[\s_]*(?:20)?[23]\d)\b[)\]]?|\s*[_(]\s*20[23]\d\)?)[\s_.\-–]*$/i;
+  /(?:[ _]{0,8}[([]?\b(?:[FWS][23]\d\b|(?:Fall|Winter|Summer|Spring|Automne|Hiver|Été)[ _]{0,2}(?:20)?[23]\d\b)[)\]]?|[ _]{0,8}[(_][ _]{0,2}20[23]\d\)?)[ ._\-–]{0,4}$/i;
+
+const EDGE_PUNCTUATION = new Set(["-", "–", ":", "·"]);
+
+/** Drops leading/trailing punctuation and whitespace in one linear pass. */
+function trimTitleEdges(raw: string): string {
+  const isEdge = (ch: string): boolean => EDGE_PUNCTUATION.has(ch) || /\s/.test(ch);
+  let start = 0;
+  let end = raw.length;
+  while (start < end && isEdge(raw[start]!)) start++;
+  while (end > start && isEdge(raw[end - 1]!)) end--;
+  return raw.slice(start, end);
+}
 
 export function tidyTitle(raw: string): string {
   let t = raw.replace(/\s+/g, " ").trim();
@@ -60,7 +90,7 @@ export function tidyTitle(raw: string): string {
     .replace(/\s*_+\s*/g, " ");
   dropTerm();
   t = t.replace(/^(.{0,40}?\d+[a-z]?)\s*:\s*(?=[A-Za-z])/, "$1: ");
-  return t.replace(/^[-–:·\s]+|[-–:·\s]+$/g, "").trim() || raw.trim();
+  return trimTitleEdges(t) || raw.trim();
 }
 
 /** "Assignment 1_Place to Upload Your Complete Solution" -> "Assignment 1". */
@@ -83,7 +113,7 @@ export function cleanAssessmentTitle(raw: string): string {
           : match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
     return `${word} ${match[2].toUpperCase()}`;
   }
-  const head = (t.split(/\s*[_:|–—]\s*|\s+-\s+/)[0] ?? "").trim();
+  const head = (t.split(/[_:|–—]|\s-/)[0] ?? "").trim();
   return head.length >= 3 && !BOILERPLATE.test(head) ? head : t;
 }
 
@@ -96,21 +126,44 @@ export function inferAssessmentKind(title: string): AssessmentKind {
   return "Assignment";
 }
 
+/** Replaces `<...>` tags with a space in one linear pass (no backtracking on malformed HTML). */
+function stripHtmlTags(html: string): string {
+  const parts: string[] = [];
+  let index = 0;
+  for (;;) {
+    const open = html.indexOf("<", index);
+    if (open === -1) {
+      parts.push(html.slice(index));
+      return parts.join("");
+    }
+    parts.push(html.slice(index, open));
+    const close = html.indexOf(">", open + 2);
+    if (close === -1) {
+      parts.push(html.slice(open));
+      return parts.join("");
+    }
+    parts.push(" ");
+    index = close + 1;
+  }
+}
+
 /** Strip HTML tags and decode basic entities to readable plain text (used for Brightspace bodies). */
 export function htmlToPlainText(html: string): string {
-  return html
+  const withoutBlocks = html
     .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ")
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, " ")
     .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(?:p|div|li|tr|h[1-6])\s*>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<\/(?:p|div|li|tr|h[1-6])\s*>/gi, "\n");
+  return stripHtmlTags(withoutBlocks)
     .replace(/&nbsp;/gi, " ")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&amp;/gi, "&")
-    .replace(/[ \t]+\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
