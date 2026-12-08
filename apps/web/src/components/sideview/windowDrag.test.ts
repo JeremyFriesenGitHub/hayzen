@@ -21,10 +21,10 @@ describe("snapping", () => {
     expect(snapTargetAt({ x: 600, y: 20 }, desk, side)).toBe("fill");
   });
 
-  it("fills exactly the space beside an open Side View, with no gap", () => {
+  it("snaps left flush beside an open Side View, while fill covers the whole work area", () => {
     const beside = { x: 240, y: 48, w: 740, h: 852 };
     expect(snapRect("left", desk, side, 460)).toEqual(beside);
-    expect(snapRect("fill", desk, side, 460)).toEqual(beside);
+    expect(snapRect("fill", desk, side, 460)).toEqual(desk);
     const r = snapRect("left", desk, side, 460);
     expect(r.x + r.w).toBe(side.x);
   });

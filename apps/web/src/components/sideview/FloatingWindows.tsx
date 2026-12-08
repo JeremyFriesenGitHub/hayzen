@@ -1,4 +1,4 @@
-import { Minus, PanelRightOpen, X } from "lucide-react";
+import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 import { memo, useEffect, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { cx } from "~/lib/format";
 import { useStudy, type FloatingWindow, type SideTab, type WindowRect } from "~/state/store";
@@ -60,8 +60,15 @@ export function FloatingWindows() {
     });
   };
   const toggleFill = (tab: SideTab, win: FloatingWindow) => {
-    if (win.snapped && win.restore) setWindowRect(tab.id, win.restore);
-    else setWindowRect(tab.id, snapRect("fill", desk, side, sideView.width), win.rect, "fill");
+    if (win.snapped === "fill") {
+      if (win.restoreSnapped === "left") {
+        setWindowRect(tab.id, snapRect("left", desk, side, sideView.width), win.restore, "left");
+      } else if (win.restore) {
+        setWindowRect(tab.id, win.restore);
+      }
+      return;
+    }
+    setWindowRect(tab.id, snapRect("fill", desk, side, sideView.width), win.restore ?? win.rect, "fill", win.snapped === "left" ? "left" : undefined);
   };
 
   return (
@@ -69,7 +76,9 @@ export function FloatingWindows() {
       {floating.map(({ tab, win }) => {
         const rect: WindowRect = drag?.id === tab.id ? drag.rect : placed(win);
         const snapped = Boolean(win.snapped) && drag?.id !== tab.id;
+        const filled = win.snapped === "fill" && drag?.id !== tab.id;
         const front = tab.id === frontId;
+        const resizeModes: ReadonlyArray<"w" | "e" | "s" | "sw" | "se"> = filled ? [] : snapped ? (side ? [] : ["e"]) : ["w", "e", "s", "sw", "se"];
         return (
           <section
             key={tab.id}
@@ -78,11 +87,11 @@ export function FloatingWindows() {
             onPointerDownCapture={() => raiseWindow(tab.id)}
             style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h, zIndex: win.z }}
             className={cx(
-              "pointer-events-auto absolute flex-col overflow-hidden border bg-background",
+              "pointer-events-auto absolute flex-col overflow-hidden bg-background",
               // Snapped windows sit flush like a pane; free ones float like a window.
-              snapped ? "rounded-none border-0" : "rounded-lg",
+              snapped ? (win.snapped === "left" && !side ? "rounded-none border-r border-border shadow-none" : "rounded-none border-0 shadow-none") : "rounded-lg border",
               win.minimized ? "hidden" : "flex",
-              snapped ? "border-border shadow-none" : front ? "border-border shadow-2xl" : "border-border/70 shadow-lg",
+              !snapped && (front ? "border-border shadow-2xl" : "border-border/70 shadow-lg"),
               drag?.id === tab.id && drag.snap && "opacity-80",
             )}
           >
@@ -105,8 +114,8 @@ export function FloatingWindows() {
               <WindowButton label="Minimize" onClick={() => setWindowMinimized(tab.id, true)}>
                 <Minus />
               </WindowButton>
-              <WindowButton label="Put back in the Side View" onClick={() => dockTab(tab.id)}>
-                <PanelRightOpen />
+              <WindowButton label={filled ? "Restore" : "Maximize"} onClick={() => toggleFill(tab, win)}>
+                {filled ? <Minimize2 /> : <Maximize2 />}
               </WindowButton>
               <WindowButton label={`Close ${tab.title}`} onClick={() => closeTab(tab.id)}>
                 <X />
@@ -115,7 +124,7 @@ export function FloatingWindows() {
             <div className="flex min-h-0 flex-1 flex-col">
               <WindowContent tab={tab} active={front} />
             </div>
-            {(["w", "e", "s", "sw", "se"] as const).map((mode) => (
+            {resizeModes.map((mode) => (
               <div key={mode} aria-hidden onPointerDown={(e) => start(tab, win, mode, e)} className={cx("absolute touch-none", RESIZE_HANDLE[mode])} />
             ))}
           </section>

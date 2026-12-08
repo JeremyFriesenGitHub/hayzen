@@ -646,6 +646,8 @@ export function SideView() {
         })
       : [];
 
+  const windowFilled = Object.values(sideView.windows).some((w) => !w.minimized && w.snapped === "fill");
+
   return (
     <aside
       aria-label="Side View"
@@ -658,7 +660,7 @@ export function SideView() {
         "max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-full! max-lg:border-l-0 max-lg:shadow-lg/20",
       )}
     >
-      {!maximized && <ResizeHandle width={width} onLive={setLiveWidth} onCommit={setSideViewWidth} />}
+      {!maximized && !windowFilled && <ResizeHandle width={width} onLive={setLiveWidth} onCommit={setSideViewWidth} />}
       <div className="flex h-10 flex-none items-center gap-1 border-b border-border/70 pl-2 pr-1.5">
         <div
           ref={stripRef}

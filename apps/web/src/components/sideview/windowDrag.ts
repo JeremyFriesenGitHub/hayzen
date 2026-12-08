@@ -3,9 +3,9 @@ import type { WindowRect } from "~/state/store";
 
 /**
  * Moving and resizing the Side View's floating windows, and snapping them like desktop windows:
- * over the Side View or against the right edge puts a window back in it; the left or top edge
- * fills the space beside the Side View (with the Side View closed, the left edge takes the left
- * half). While dragging, an outline shows where it will land. Windows never leave the work area,
+ * over the Side View or against the right edge puts a window back in it; the left edge fills the
+ * space beside an open Side View (or the left half when closed); the top edge fills the whole work
+ * area. While dragging, an outline shows where it will land. Windows never leave the work area,
  * so they can't slide under the sidebar or top bar.
  *
  * Drags live here, outside React state, so a moving window re-renders only the window layer.
@@ -44,7 +44,8 @@ export function snapTargetAt(p: Point, desk: WindowRect, side: WindowRect | null
 
 /**
  * The outline for a snap target, flush with everything around it: the Side View (or where it will
- * open); the whole space left of an open Side View; with it closed, the left half or everything.
+ * open); the whole space left of an open Side View (or the left half when closed); or the full
+ * work area when maximized / snapped to the top edge.
  */
 export function snapRect(target: SnapTarget, desk: WindowRect, side: WindowRect | null, sideWidth: number): WindowRect {
   if (target === "dock") {
@@ -52,10 +53,10 @@ export function snapRect(target: SnapTarget, desk: WindowRect, side: WindowRect 
     const w = Math.min(sideWidth, desk.w);
     return { x: desk.x + desk.w - w, y: desk.y, w, h: desk.h };
   }
+  if (target === "fill") return desk;
   const beside = besideSide(side, desk);
   if (beside) return { x: desk.x, y: desk.y, w: beside.x - desk.x, h: desk.h };
-  if (target === "left") return { x: desk.x, y: desk.y, w: Math.round(desk.w / 2), h: desk.h };
-  return desk;
+  return { x: desk.x, y: desk.y, w: Math.round(desk.w / 2), h: desk.h };
 }
 
 /** Keeps a window big enough to use and wholly inside `bounds` (the work area). */
@@ -184,7 +185,7 @@ export function beginWindowDrag(input: {
     if (!commit || !done) return;
     if (done.snap === "dock") actions.dockTab(id);
     else if (done.snap && done.outline) actions.setWindowRect(id, done.outline, input.restore ?? input.start, done.snap);
-    else if (!restored && input.snapped) actions.setWindowRect(id, done.rect, input.restore, input.snapped);
+    else if (!restored && input.snapped) return;
     else actions.setWindowRect(id, done.rect);
   };
   const onUp = (e: PointerEvent) => {
