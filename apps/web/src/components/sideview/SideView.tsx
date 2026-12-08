@@ -267,23 +267,18 @@ function Launcher() {
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-4">
-      <div className="mb-4 grid grid-cols-2 gap-2">
+    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-3">
+      <div className="mb-2.5 flex items-center gap-1.5">
+        <ImportButton label="Import files" size="xs" variant="outline" onError={setError} />
         <button
           type="button"
           onClick={() => openFlashcardsTab()}
-          className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/50"
+          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <Layers className="size-4 text-muted-foreground" />
-          <span className="min-w-0">
-            <span className="block text-[0.8125rem] font-medium">Flashcards</span>
-            <span className="block text-xs tabular-nums text-muted-foreground">{due === null ? "Review deck" : due === 0 ? "All caught up" : `${due} due now`}</span>
-          </span>
+          <Layers className="size-3.5 shrink-0" />
+          <span>Flashcards</span>
+          {due !== null && due > 0 && <span className="rounded bg-accent px-1.5 py-0.5 text-[0.68rem] tabular-nums text-foreground">{due} due</span>}
         </button>
-        <div className="flex flex-col justify-center gap-1 rounded-lg border border-dashed border-border px-3 py-2">
-          <ImportButton label="Import files" size="xs" variant="ghost" className="justify-start px-1" onError={setError} />
-          <span className="px-1 text-[0.68rem] leading-tight text-muted-foreground">or drop PDFs, notes & images anywhere</span>
-        </div>
       </div>
       {error && <p className="mb-3 rounded-md bg-error-surface px-2.5 py-1.5 text-xs text-destructive-foreground">{error}</p>}
       {groups.length === 0 ? (
