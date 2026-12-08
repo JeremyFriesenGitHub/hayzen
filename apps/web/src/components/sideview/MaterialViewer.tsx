@@ -207,18 +207,24 @@ function Highlighted({
 function useElementSize<T extends HTMLElement>(): [(el: T | null) => void, number, number] {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const observer = useRef<ResizeObserver | null>(null);
+  const attached = useRef<T | null>(null);
+  // Callers attach this through inline refs, which React detaches (null) and re-attaches on every
+  // render. Re-measuring each time would set state each render and loop, so the same element is
+  // measured once and keeps its observer; only a different element starts over.
   const ref = useCallback((el: T | null) => {
+    if (!el || el === attached.current) return;
     observer.current?.disconnect();
-    observer.current = null;
-    if (!el) return;
+    attached.current = el;
+    const update = (width: number, height: number) => setSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
     const box = el.getBoundingClientRect();
-    setSize({ width: box.width, height: box.height });
+    update(box.width, box.height);
     observer.current = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (rect) setSize((prev) => (prev.width === rect.width && prev.height === rect.height ? prev : { width: rect.width, height: rect.height }));
+      if (rect) update(rect.width, rect.height);
     });
     observer.current.observe(el);
   }, []);
+  useEffect(() => () => observer.current?.disconnect(), []);
   return [ref, size.width, size.height];
 }
 
