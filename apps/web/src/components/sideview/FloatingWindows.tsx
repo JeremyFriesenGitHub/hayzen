@@ -7,14 +7,23 @@ import { beginWindowDrag, clampRect, deskRects, snapRect, useWindowDrag, type Dr
 
 const WindowContent = memo(TabContent);
 
-function useViewport() {
-  const [size, setSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+/**
+ * Re-renders when the work area or the Side View changes size (window resize, Side View dragged
+ * wider, opened or closed), so windows stay inside it and snapped ones stay flush.
+ */
+function useLayoutTick(sideKey: string) {
+  const [, setTick] = useState(0);
   useEffect(() => {
-    const onResize = () => setSize({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-  return size;
+    const bump = () => setTick((n) => n + 1);
+    const observer = new ResizeObserver(bump);
+    for (const el of document.querySelectorAll("[data-desk], [data-side-view]")) observer.observe(el);
+    window.addEventListener("resize", bump);
+    bump();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", bump);
+    };
+  }, [sideKey]);
 }
 
 /**
@@ -24,7 +33,10 @@ function useViewport() {
 export function FloatingWindows() {
   const { sideView, dockTab, setWindowRect, setWindowMinimized, raiseWindow, closeTab } = useStudy();
   const drag = useWindowDrag();
-  const viewport = useViewport();
+  useLayoutTick(`${sideView.open}:${sideView.maximized}`);
+  const { desk, side } = deskRects();
+  /** Where a window is drawn: its snapped spot as the layout is now, else its rect kept inside the work area. */
+  const placed = (win: FloatingWindow): WindowRect => (win.snapped ? snapRect(win.snapped, desk, side, sideView.width) : clampRect(win.rect, desk));
   const floating = sideView.tabs.flatMap((tab) => {
     const win = sideView.windows[tab.id];
     return win ? [{ tab, win }] : [];
@@ -40,24 +52,23 @@ export function FloatingWindows() {
       id: tab.id,
       mode,
       from: { x: e.clientX, y: e.clientY },
-      start: clampRect(win.rect, viewport.w, viewport.h),
+      start: placed(win),
       restore: win.restore,
+      snapped: win.snapped,
       sideWidth: sideView.width,
       actions: { dockTab, setWindowRect },
     });
   };
   const toggleFill = (tab: SideTab, win: FloatingWindow) => {
-    if (win.restore) setWindowRect(tab.id, win.restore);
-    else {
-      const { desk, side } = deskRects();
-      setWindowRect(tab.id, snapRect("fill", desk, side, sideView.width), win.rect);
-    }
+    if (win.snapped && win.restore) setWindowRect(tab.id, win.restore);
+    else setWindowRect(tab.id, snapRect("fill", desk, side, sideView.width), win.rect, "fill");
   };
 
   return (
     <div className="pointer-events-none fixed inset-0 z-30 max-lg:hidden">
       {floating.map(({ tab, win }) => {
-        const rect: WindowRect = drag?.id === tab.id ? drag.rect : clampRect(win.rect, viewport.w, viewport.h);
+        const rect: WindowRect = drag?.id === tab.id ? drag.rect : placed(win);
+        const snapped = Boolean(win.snapped) && drag?.id !== tab.id;
         const front = tab.id === frontId;
         return (
           <section
@@ -67,9 +78,11 @@ export function FloatingWindows() {
             onPointerDownCapture={() => raiseWindow(tab.id)}
             style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h, zIndex: win.z }}
             className={cx(
-              "pointer-events-auto absolute flex-col overflow-hidden rounded-lg border bg-background",
+              "pointer-events-auto absolute flex-col overflow-hidden border bg-background",
+              // Snapped windows sit flush like a pane; free ones float like a window.
+              snapped ? "rounded-none border-0" : "rounded-lg",
               win.minimized ? "hidden" : "flex",
-              front ? "border-border shadow-2xl" : "border-border/70 shadow-lg",
+              snapped ? "border-border shadow-none" : front ? "border-border shadow-2xl" : "border-border/70 shadow-lg",
               drag?.id === tab.id && drag.snap && "opacity-80",
             )}
           >
@@ -80,7 +93,12 @@ export function FloatingWindows() {
               onDoubleClick={(e) => {
                 if (!(e.target as Element).closest("button")) toggleFill(tab, win);
               }}
-              className={cx("flex h-8 flex-none cursor-grab select-none items-center gap-1.5 border-b border-border/70 pl-2.5 pr-1 text-xs", front ? "bg-muted/60 text-foreground" : "bg-muted/30 text-muted-foreground")}
+              // The Side View's tab strip height, so a snapped window's toolbar lines up with the Side View's.
+              className={cx(
+                "flex h-10 flex-none cursor-grab select-none items-center gap-1.5 border-b border-border/70 pl-3 pr-1.5 text-xs",
+                snapped ? "bg-background" : front ? "bg-muted/60" : "bg-muted/30",
+                front ? "text-foreground" : "text-muted-foreground",
+              )}
             >
               <TabGlyph tab={tab} />
               <span className="min-w-0 flex-1 truncate font-medium">{tab.title}</span>
@@ -117,8 +135,8 @@ export function FloatingWindows() {
 }
 
 const RESIZE_HANDLE: Record<"w" | "e" | "s" | "sw" | "se", string> = {
-  w: "inset-y-8 left-0 w-1.5 cursor-ew-resize",
-  e: "inset-y-8 right-0 w-1.5 cursor-ew-resize",
+  w: "inset-y-10 left-0 w-1.5 cursor-ew-resize",
+  e: "inset-y-10 right-0 w-1.5 cursor-ew-resize",
   s: "inset-x-3 bottom-0 h-1.5 cursor-ns-resize",
   sw: "bottom-0 left-0 size-3 cursor-nesw-resize",
   se: "bottom-0 right-0 size-3 cursor-nwse-resize",

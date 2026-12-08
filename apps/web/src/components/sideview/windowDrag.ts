@@ -3,21 +3,25 @@ import type { WindowRect } from "~/state/store";
 
 /**
  * Moving and resizing the Side View's floating windows, and snapping them like desktop windows:
- * over the Side View or against the right edge puts a window back in it, the left edge fills the
- * left half, the top edge fills everything. While dragging, an outline shows where it will land.
+ * over the Side View or against the right edge puts a window back in it; the left or top edge
+ * fills the space beside the Side View (with the Side View closed, the left edge takes the left
+ * half). While dragging, an outline shows where it will land. Windows never leave the work area,
+ * so they can't slide under the sidebar or top bar.
  *
  * Drags live here, outside React state, so a moving window re-renders only the window layer.
  */
 
 export type SnapTarget = "dock" | "left" | "fill";
+/** A window snapped into place: its rect follows the layout instead of being stored. */
+export type Snapped = "left" | "fill";
 export type DragMode = "move" | "e" | "w" | "s" | "se" | "sw";
 
 export const MIN_WINDOW_W = 320;
 export const MIN_WINDOW_H = 220;
-/** How close to an edge of the app the pointer must get to snap. */
-const EDGE = 16;
-/** How much of a window must stay on screen, so its title bar can always be grabbed. */
-const KEEP_VISIBLE = 96;
+/** How close to an edge of the work area the pointer must get to snap (or past it, over the sidebar or top bar). */
+const EDGE_LEFT = 40;
+const EDGE_TOP = 24;
+const EDGE_RIGHT = 16;
 
 interface Point {
   readonly x: number;
@@ -26,31 +30,43 @@ interface Point {
 
 const inside = (p: Point, r: WindowRect) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 
+/** The Side View takes the whole work area when maximized; then there's nothing beside it. */
+const besideSide = (side: WindowRect | null, desk: WindowRect) => (side && side.x - desk.x >= MIN_WINDOW_W ? side : null);
+
 /** Where a window dropped with the pointer at `p` goes. `side` is the open Side View, if any. */
 export function snapTargetAt(p: Point, desk: WindowRect, side: WindowRect | null): SnapTarget | null {
   if (side && inside(p, side)) return "dock";
-  if (p.x >= desk.x + desk.w - EDGE) return "dock";
-  if (p.x <= desk.x + EDGE) return "left";
-  if (p.y <= desk.y + EDGE) return "fill";
+  if (p.x >= desk.x + desk.w - EDGE_RIGHT) return "dock";
+  if (p.x <= desk.x + EDGE_LEFT) return "left";
+  if (p.y <= desk.y + EDGE_TOP) return "fill";
   return null;
 }
 
-/** The outline for a snap target: the Side View (or where it would open), the left half, or all of it. */
+/**
+ * The outline for a snap target, flush with everything around it: the Side View (or where it will
+ * open); the whole space left of an open Side View; with it closed, the left half or everything.
+ */
 export function snapRect(target: SnapTarget, desk: WindowRect, side: WindowRect | null, sideWidth: number): WindowRect {
-  if (target === "dock") return side ?? { x: desk.x + desk.w - Math.min(sideWidth, desk.w), y: desk.y, w: Math.min(sideWidth, desk.w), h: desk.h };
+  if (target === "dock") {
+    if (side) return side;
+    const w = Math.min(sideWidth, desk.w);
+    return { x: desk.x + desk.w - w, y: desk.y, w, h: desk.h };
+  }
+  const beside = besideSide(side, desk);
+  if (beside) return { x: desk.x, y: desk.y, w: beside.x - desk.x, h: desk.h };
   if (target === "left") return { x: desk.x, y: desk.y, w: Math.round(desk.w / 2), h: desk.h };
   return desk;
 }
 
-/** Keeps a window big enough to use and its title bar reachable inside a `vw` x `vh` viewport. */
-export function clampRect(r: WindowRect, vw: number, vh: number): WindowRect {
-  const w = Math.max(MIN_WINDOW_W, Math.min(r.w, vw));
-  const h = Math.max(MIN_WINDOW_H, Math.min(r.h, vh));
+/** Keeps a window big enough to use and wholly inside `bounds` (the work area). */
+export function clampRect(r: WindowRect, bounds: WindowRect): WindowRect {
+  const w = Math.min(bounds.w, Math.max(MIN_WINDOW_W, r.w));
+  const h = Math.min(bounds.h, Math.max(MIN_WINDOW_H, r.h));
   return {
-    w,
-    h,
-    x: Math.round(Math.min(vw - KEEP_VISIBLE, Math.max(KEEP_VISIBLE - w, r.x))),
-    y: Math.round(Math.min(vh - 40, Math.max(0, r.y))),
+    w: Math.round(w),
+    h: Math.round(h),
+    x: Math.round(Math.min(bounds.x + bounds.w - w, Math.max(bounds.x, r.x))),
+    y: Math.round(Math.min(bounds.y + bounds.h - h, Math.max(bounds.y, r.y))),
   };
 }
 
@@ -80,7 +96,7 @@ export function deskRects(): { readonly desk: WindowRect; readonly side: WindowR
 
 export interface WindowDragActions {
   readonly dockTab: (id: string) => void;
-  readonly setWindowRect: (id: string, rect: WindowRect, restore?: WindowRect) => void;
+  readonly setWindowRect: (id: string, rect: WindowRect, restore?: WindowRect, snapped?: Snapped) => void;
 }
 
 export interface WindowDrag {
@@ -116,6 +132,8 @@ export function beginWindowDrag(input: {
   readonly from: Point;
   readonly start: WindowRect;
   readonly restore?: WindowRect | undefined;
+  /** The window is snapped: a click on its title (no real move) leaves it snapped. */
+  readonly snapped?: Snapped | undefined;
   readonly sideWidth: number;
   readonly actions: WindowDragActions;
 }): void {
@@ -136,11 +154,11 @@ export function beginWindowDrag(input: {
       const along = (from.x - start.x) / Math.max(1, start.w);
       start = { ...input.restore, x: from.x - along * input.restore.w, y: from.y - Math.min(16, from.y - start.y) };
     }
-    const rect = dragRect(mode, start, last.x - from.x, last.y - from.y);
+    const { desk, side } = deskRects();
+    const rect = clampRect(dragRect(mode, start, last.x - from.x, last.y - from.y), desk);
     let snap: SnapTarget | null = null;
     let outline: WindowRect | null = null;
     if (mode === "move") {
-      const { desk, side } = deskRects();
       snap = snapTargetAt(last, desk, side);
       outline = snap ? snapRect(snap, desk, side, sideWidth) : null;
     }
@@ -164,11 +182,10 @@ export function beginWindowDrag(input: {
     current = null;
     emit();
     if (!commit || !done) return;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
     if (done.snap === "dock") actions.dockTab(id);
-    else if (done.snap && done.outline) actions.setWindowRect(id, done.outline, input.restore ?? input.start);
-    else actions.setWindowRect(id, clampRect(done.rect, vw, vh), restored ? undefined : input.restore);
+    else if (done.snap && done.outline) actions.setWindowRect(id, done.outline, input.restore ?? input.start, done.snap);
+    else if (!restored && input.snapped) actions.setWindowRect(id, done.rect, input.restore, input.snapped);
+    else actions.setWindowRect(id, done.rect);
   };
   const onUp = (e: PointerEvent) => {
     last = { x: e.clientX, y: e.clientY };

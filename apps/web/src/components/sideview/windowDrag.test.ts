@@ -14,12 +14,25 @@ describe("snapping", () => {
     expect(snapRect("dock", desk, null, 460)).toEqual({ x: 980, y: 48, w: 460, h: 852 });
   });
 
-  it("fills the left half at the left edge and everything at the top edge, including over the sidebar and top bar", () => {
-    expect(snapTargetAt({ x: 250, y: 400 }, desk, side)).toBe("left");
+  it("snaps from the left or top edge, including over the sidebar and top bar", () => {
+    expect(snapTargetAt({ x: 275, y: 400 }, desk, side)).toBe("left");
     expect(snapTargetAt({ x: 100, y: 400 }, desk, side)).toBe("left");
-    expect(snapRect("left", desk, side, 460)).toEqual({ x: 240, y: 48, w: 600, h: 852 });
+    expect(snapTargetAt({ x: 600, y: 60 }, desk, side)).toBe("fill");
     expect(snapTargetAt({ x: 600, y: 20 }, desk, side)).toBe("fill");
-    expect(snapRect("fill", desk, side, 460)).toEqual(desk);
+  });
+
+  it("fills exactly the space beside an open Side View, with no gap", () => {
+    const beside = { x: 240, y: 48, w: 740, h: 852 };
+    expect(snapRect("left", desk, side, 460)).toEqual(beside);
+    expect(snapRect("fill", desk, side, 460)).toEqual(beside);
+    const r = snapRect("left", desk, side, 460);
+    expect(r.x + r.w).toBe(side.x);
+  });
+
+  it("takes the left half or everything when the Side View is closed or maximized", () => {
+    expect(snapRect("left", desk, null, 460)).toEqual({ x: 240, y: 48, w: 600, h: 852 });
+    expect(snapRect("fill", desk, null, 460)).toEqual(desk);
+    expect(snapRect("fill", desk, desk, 460)).toEqual(desk);
   });
 
   it("leaves a window where it is anywhere else", () => {
@@ -41,9 +54,9 @@ describe("window geometry", () => {
     expect(sw.x + sw.w).toBe(start.x + start.w);
   });
 
-  it("keeps a window's title bar on screen after the window or the screen changes size", () => {
-    expect(clampRect({ x: 2000, y: -50, w: 600, h: 500 }, 1440, 900)).toEqual({ x: 1344, y: 0, w: 600, h: 500 });
-    expect(clampRect({ x: -900, y: 2000, w: 600, h: 500 }, 1440, 900)).toEqual({ x: -504, y: 860, w: 600, h: 500 });
-    expect(clampRect({ x: 0, y: 0, w: 3000, h: 3000 }, 1440, 900)).toEqual({ x: 0, y: 0, w: 1440, h: 900 });
+  it("keeps a window wholly inside the work area: never under the sidebar or top bar, never off screen", () => {
+    expect(clampRect({ x: 100, y: 0, w: 600, h: 500 }, desk)).toEqual({ x: 240, y: 48, w: 600, h: 500 });
+    expect(clampRect({ x: 2000, y: 2000, w: 600, h: 500 }, desk)).toEqual({ x: 840, y: 400, w: 600, h: 500 });
+    expect(clampRect({ x: 0, y: 0, w: 3000, h: 3000 }, desk)).toEqual(desk);
   });
 });

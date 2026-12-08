@@ -278,6 +278,8 @@ export interface FloatingWindow {
   readonly z: number;
   /** Snapped to half or all of the app: the size to go back to when dragged away. */
   readonly restore?: WindowRect | undefined;
+  /** Snapped windows fill their spot as the layout changes; `rect` is only where they were last drawn. */
+  readonly snapped?: "left" | "fill" | undefined;
 }
 
 export interface SideViewState {
@@ -320,7 +322,7 @@ export interface StudyStore {
   readonly floatTab: (id: string, rect: WindowRect) => void;
   /** Puts a floating tab back in the Side View, as the shown tab. */
   readonly dockTab: (id: string) => void;
-  readonly setWindowRect: (id: string, rect: WindowRect, restore?: WindowRect) => void;
+  readonly setWindowRect: (id: string, rect: WindowRect, restore?: WindowRect, snapped?: "left" | "fill") => void;
   readonly setWindowMinimized: (id: string, minimized: boolean) => void;
   /** Brings a window to the front, restoring it if minimized. */
   readonly raiseWindow: (id: string) => void;
@@ -527,10 +529,10 @@ function useStudyState(transport: RpcTransport, ready: boolean, semester: Semest
       return { ...s, windows, activeTabId: id, open: true };
     });
   }, []);
-  const setWindowRect = useCallback((id: string, rect: WindowRect, restore?: WindowRect) => {
+  const setWindowRect = useCallback((id: string, rect: WindowRect, restore?: WindowRect, snapped?: "left" | "fill") => {
     setSideView((s) => {
       const win = s.windows[id];
-      return win ? { ...s, windows: { ...s.windows, [id]: { ...win, rect, restore } } } : s;
+      return win ? { ...s, windows: { ...s.windows, [id]: { ...win, rect, restore, snapped } } } : s;
     });
   }, []);
   const setWindowMinimized = useCallback((id: string, minimized: boolean) => {
