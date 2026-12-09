@@ -68,7 +68,8 @@ export const PROVIDER_CATALOG: Readonly<Record<AiProviderId, ProviderCatalogEntr
     id: "anthropic",
     label: "Claude (Anthropic API)",
     requiresKey: true,
-    defaultModel: "claude-sonnet-4-5",
+    // Keep in step with the Anthropic quick picks in apps/web/src/components/chat/providers.ts.
+    defaultModel: "claude-sonnet-5-5",
     capabilities: cloud,
   },
   gemini: {
