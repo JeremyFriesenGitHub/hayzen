@@ -45,6 +45,7 @@ import { expandSlashCommand, filterSlashCommands, parseSlashQuery, type SlashCom
 import { ScrollToEndButton, useTimelineFollow } from "~/components/chat/TimelineFollow";
 import { ChangeCard } from "~/components/ChangeCard";
 import { countdownLabel, cx, formatDay, clockLabel } from "~/lib/format";
+import { recordAnswer } from "~/lib/starPrompt";
 import { findNextClass, minutesLabel, upcomingExams } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import { useHayzen, useNow, useSemester, useStudy, useUi } from "~/state/store";
@@ -731,6 +732,7 @@ export default function AssistantPage() {
               setLoadedThreadId(evt.threadId);
               void navigate({ search: { thread: evt.threadId }, replace: true });
             }
+            if (evt.type === "done") recordAnswer();
             // Ignore late events if the user navigated to a different thread.
             if (activeThreadRef.current !== streamThreadId) return;
             if (evt.type === "done") {

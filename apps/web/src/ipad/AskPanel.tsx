@@ -3,6 +3,7 @@ import { ArrowUp, Loader2, Sparkles, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ChatMarkdown, type ChatMarkdownRenderers } from "~/components/chat/ChatMarkdown";
 import { cx } from "~/lib/format";
+import { recordAnswer } from "~/lib/starPrompt";
 import { errorMessage, type LiveRpcClient } from "~/rpc/client";
 
 interface Turn {
@@ -65,7 +66,10 @@ export function AskPanel({
           if (!e.threadId.startsWith("thr_unsaved_")) setThreadId(e.threadId);
           if (e.type === "text-delta") update(id, (t) => ({ answer: t.answer + e.delta, working: null }));
           else if (e.type === "tool-call") update(id, () => ({ working: "Checking your courses…" }));
-          else if (e.type === "done") update(id, () => ({ answer: e.message.content, working: null, done: true }));
+          else if (e.type === "done") {
+            recordAnswer();
+            update(id, () => ({ answer: e.message.content, working: null, done: true }));
+          }
           else if (e.type === "error") update(id, () => ({ error: e.message, working: null, done: true }));
         },
         onError: (err) => update(id, () => ({ error: errorMessage(err), working: null, done: true })),
