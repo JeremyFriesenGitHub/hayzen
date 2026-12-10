@@ -185,6 +185,14 @@ describe("AiService providers", () => {
     expect(saved.model).toBe("claude-sonnet-5-5");
   });
 
+  it("moves a key saved with the retired claude-sonnet-4-5 default onto the current default", async () => {
+    const { store } = fakeStore();
+    await store.saveProviderMeta("anthropic", { enabled: true, isDefault: true, model: "claude-sonnet-4-5" });
+    const ai = createAiService({ store, secrets: memorySecrets() });
+    const list = await ai.listProviders();
+    expect(list.find((p) => p.id === "anthropic")?.model).toBe("claude-sonnet-5-5");
+  });
+
   it("saves config, keeps key when omitted, and removes cleanly", async () => {
     const secrets = memorySecrets();
     const { store } = fakeStore();
