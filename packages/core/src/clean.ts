@@ -33,9 +33,14 @@ export function cleanCourseTitle(raw: string, code = ""): string {
     if (open !== -1) t = end.slice(0, open).trimEnd();
   }
   t = t.replace(/^(merged?|combined)\s+/i, "");
+  // "Crosslist COMP4900E:COMP5900D [31165:31185] Approximation Algorithms"
+  t = t.replace(
+    /^cross-?list(?:ed)?\s+[A-Z]{2,5}\s?\d{4}[A-Z]?(?::[A-Z]{2,5}\s?\d{4}[A-Z]?)*\s+(?:\[[\d:]+\]\s+)?/i,
+    "",
+  );
   t = t
     .replace(
-      /\((?:LEC|LAB|TUT|SEM|DIS|PA|ONL|BLD|HYB|STU|WRK|IND|THE|REM|LECTURE|LABORATORY|TUTORIAL)\)/gi,
+      /\((?:LEC|LAB|TUT|SEM|DIS|PA|ONL|BLD|HYB|STU|WRK|IND|THE|REM|OTH|LECTURE|LABORATORY|TUTORIAL)\)/gi,
       " ",
     )
     .replace(/\s+/g, " ")

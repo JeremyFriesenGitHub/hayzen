@@ -36,8 +36,39 @@ export interface CourseGradesResult {
   readonly effectiveWeights: Readonly<Record<string, number>>;
   /** Confirmed plan: attainable course-point gain from one open score moving 0→100, others held at their low bound. */
   readonly marginalPoints?: Readonly<Record<string, number>>;
-  /** IDs of assessments currently dropped under category drop-lowest rules (unattempted/missed work drops first). */
+  /** Assessments that count for nothing: dropped by the LMS, by the student, or by a drop-lowest rule (missed work first). */
   readonly droppedAssessmentIds: ReadonlyArray<AssessmentId>;
+}
+
+/** True when the LMS or the student dropped this one item. A drop-lowest rule shows up in `droppedAssessmentIds` instead. */
+export function isDropped(a: Pick<Assessment, "drop">): boolean {
+  return a.drop === "lms" || a.drop === "student";
+}
+
+/** Drops the item or counts it again. Undoing the LMS's own drop is remembered, so the next sync keeps it. */
+export function withDropped(a: Assessment, dropped: boolean): Assessment {
+  if (dropped === isDropped(a)) return a;
+  const { drop, ...rest } = a;
+  if (dropped) return { ...rest, drop: drop === "kept" ? "lms" : "student" };
+  return drop === "lms" ? { ...rest, drop: "kept" } : rest;
+}
+
+/** The category once these items are dropped by hand or by the LMS: they use up its drop-lowest count first. */
+export function categoryAfterDrops(
+  category: GradeCategory,
+  items: ReadonlyArray<Assessment>,
+): GradeCategory {
+  const used = items.filter(
+    (a) => a.categoryId === category.id && isDropped(a) && a.state !== "excused",
+  ).length;
+  if (used === 0) return category;
+  return {
+    ...category,
+    dropLowest: Math.max(0, category.dropLowest - used),
+    ...(category.expectedItems !== undefined
+      ? { expectedItems: Math.max(0, category.expectedItems - used) }
+      : {}),
+  };
 }
 
 function isResolvedScore(a: Assessment): boolean {
@@ -54,7 +85,8 @@ export function isOpenGradeItem(
   a: Assessment,
   scenario?: Readonly<Record<string, number | null | undefined>>,
 ): boolean {
-  if (isResolvedScore(a) || a.state === "excused" || scenario?.[a.id] != null) return false;
+  if (isResolvedScore(a) || a.state === "excused" || isDropped(a) || scenario?.[a.id] != null)
+    return false;
   if (course.grading?.minimumExam?.assessmentId === a.id) return true;
   const category = course.grading?.categories.find((c) => c.id === a.categoryId);
   if (!category) return (a.weight ?? 0) > 0;
@@ -226,7 +258,8 @@ const isTypedScore = (a: Assessment): boolean =>
 /**
  * The LMS's own total, when it is the better answer for "my current grade". Ours can differ: Canvas counts a group in
  * full once one item in it is graded, and it knows extra credit. Only our calculation answers a confirmed plan, a
- * what-if, or a typed-in score, and the last only when it has a weight for every graded item.
+ * what-if, a typed-in score or a grade the student dropped, and the last two only when it has a weight for every
+ * graded item.
  */
 function officialPercent(
   course: Course,
@@ -236,7 +269,8 @@ function officialPercent(
 ): number | null {
   if (!course.lmsGrade || course.syllabus?.plan || Object.keys(scenario).length > 0) return null;
   const ownCoversAll = own.currentPercent !== null && own.unweightedGradedCount === 0;
-  return ownCoversAll && assessments.some(isTypedScore) ? null : course.lmsGrade.percent;
+  const changed = assessments.some((a) => isTypedScore(a) || a.drop === "student");
+  return ownCoversAll && changed ? null : course.lmsGrade.percent;
 }
 
 /** Letter for the current grade: the LMS's own when it totals this very percent, else the school's cutoffs (null if it has no letters). */
@@ -254,11 +288,49 @@ export function evaluateCourseGrades(
   target = 85,
   scenario: Readonly<Record<string, number | null | undefined>> = {},
 ): CourseGradesResult {
-  const result = evaluateGradingRules(course, assessments, target, scenario);
+  const result = evaluateCounted(course, assessments, target, scenario);
   const official = officialPercent(course, assessments, scenario, result.summary);
   return official === null
     ? result
     : { ...result, summary: { ...result.summary, currentPercent: official } };
+}
+
+/** Runs the grading rules on the items that count, then reports the dropped ones as worth nothing. */
+function evaluateCounted(
+  course: Course,
+  assessments: ReadonlyArray<Assessment>,
+  target: number,
+  scenario: Readonly<Record<string, number | null | undefined>>,
+): CourseGradesResult {
+  const dropped = assessments.filter((a) => isDropped(a) && a.state !== "excused");
+  if (dropped.length === 0) return evaluateGradingRules(course, assessments, target, scenario);
+  const counted: Course = course.grading
+    ? {
+        ...course,
+        grading: {
+          ...course.grading,
+          categories: course.grading.categories.map((c) => categoryAfterDrops(c, dropped)),
+        },
+      }
+    : course;
+  // Every rule already leaves excused work out of the total, the drops and the minimums.
+  const items = assessments.map((a) =>
+    dropped.includes(a) ? { ...a, state: "excused" as const } : a,
+  );
+  const result = evaluateGradingRules(counted, items, target, scenario);
+  const names = dropped.map((a) => a.title).join(", ");
+  return {
+    ...result,
+    notes: [
+      ...result.notes,
+      `${names} ${dropped.length === 1 ? "is" : "are"} dropped, so not counted.`,
+    ],
+    effectiveWeights: {
+      ...result.effectiveWeights,
+      ...Object.fromEntries(dropped.map((a) => [a.id, 0])),
+    },
+    droppedAssessmentIds: [...dropped.map((a) => a.id), ...result.droppedAssessmentIds],
+  };
 }
 
 /**

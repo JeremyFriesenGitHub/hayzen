@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_CONTEXT_ITEMS } from "~/lib/studyContext";
 import { LiveRpcClient } from "~/rpc/client";
 import {
+  clampSidebarWidth,
   clampSideViewWidth,
   HayzenProvider,
   SIDE_VIEW_DEFAULT_WIDTH,
@@ -47,12 +48,27 @@ describe("clampSideViewWidth", () => {
     expect(clampSideViewWidth(900, { viewportWidth: 1440, sidebarOpen: true })).toBe(772);
   });
 
+  it("reserves the width the student dragged the sidebar to", () => {
+    // 1440 - 400 (sidebar) - 420 (min main) = 620px max Side View
+    const opts = { viewportWidth: 1440, sidebarWidth: 400 };
+    expect(clampSideViewWidth(900, { ...opts, sidebarOpen: true })).toBe(620);
+    expect(clampSideViewWidth(900, { ...opts, sidebarOpen: false })).toBe(900);
+  });
+
   it("does not shrink the persisted width below the <lg overlay breakpoint (800px)", () => {
     vi.stubGlobal("window", { innerWidth: 800 });
     expect(clampSideViewWidth(SIDE_VIEW_DEFAULT_WIDTH, { sidebarOpen: true })).toBe(
       SIDE_VIEW_DEFAULT_WIDTH,
     );
     expect(clampSideViewWidth(600, { viewportWidth: 800, sidebarOpen: true })).toBe(600);
+  });
+});
+
+describe("clampSidebarWidth", () => {
+  it("keeps the sidebar usable however far it is dragged", () => {
+    expect(clampSidebarWidth(-50)).toBe(200);
+    expect(clampSidebarWidth(301.6)).toBe(302);
+    expect(clampSidebarWidth(5000)).toBe(440);
   });
 });
 

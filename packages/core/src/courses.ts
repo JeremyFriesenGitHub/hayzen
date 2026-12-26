@@ -186,6 +186,45 @@ export function normalizeCourseCode(code: string): string {
   return code.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
 }
 
+/** A letter glued to a four-digit code ("COMP4900D"), or set apart and followed by a break ("COMP 4900 D - Topic"). */
+const SECTION_LETTER_RE =
+  /(?:^|[^A-Za-z0-9])[A-Z]{2,5}[\s_*-]?\d{4}(?:[_-]?([A-Z])(?=$|[^A-Za-z0-9])|\s([A-Z])(?=\s*(?:$|[-–:(])))/;
+
+/** The section letter in a shell name or code. Null when it has none, or names a lab or tutorial like "L4E". */
+export function extractSectionLetter(text: string): string | null {
+  const m = text.match(SECTION_LETTER_RE);
+  return m?.[1] ?? m?.[2] ?? null;
+}
+
+function getEnrollmentSection(e: EnrollmentCandidate): string | null {
+  return extractSectionLetter(e.rawName ?? e.name) ?? extractSectionLetter(e.rawCode ?? e.code);
+}
+
+/** The lecture section a timetable section belongs to: "D" and its lab "D1" give "D", and "L4E" gives "E". */
+function lectureSectionOf(section: string): string | null {
+  const m = section
+    .trim()
+    .toUpperCase()
+    .match(/^(?:[LT]\d+([A-Z])|([A-Z])\d*)$/);
+  return m?.[1] ?? m?.[2] ?? null;
+}
+
+/**
+ * A course by its code. A student can take two sections of one code, such as two special topics courses; those are
+ * stored as "COMP 4900D" and "COMP 4900E", so a timetable or exam row for "COMP 4900" needs its section too.
+ */
+export function findCourseByCode<T extends { readonly code: string }>(
+  courses: ReadonlyArray<T>,
+  code: string,
+  section?: string,
+): T | undefined {
+  const wanted = normalizeCourseCode(code);
+  const exact = courses.find((c) => normalizeCourseCode(c.code) === wanted);
+  const letter = section ? lectureSectionOf(section) : null;
+  if (exact || !letter || !/\D\d{4}$/.test(wanted)) return exact;
+  return courses.find((c) => normalizeCourseCode(c.code) === wanted + letter);
+}
+
 export interface CompanionShellInfo {
   readonly kind: "Lab" | "Tutorial" | "Seminar";
   readonly section: string;
@@ -691,7 +730,10 @@ export function extractRegisteredCourseCodes(input: {
       const delta = diffCalendarDays(today, ex.date);
       if (ex.date >= termStart && delta >= -21 && delta <= 125) {
         const norm = normalizeCourseCode(ex.courseCode);
-        if (norm) codes.add(norm);
+        // "COMP 4900D" is section D of COMP 4900, which is the code a course shell gives.
+        const sec = (ex.section ?? "").trim().toUpperCase();
+        const named = Boolean(sec) && /\d{4}[A-Z]$/.test(norm) && norm.endsWith(sec);
+        if (norm) codes.add(named ? norm.slice(0, -1) : norm);
       }
     }
   }
@@ -803,7 +845,9 @@ function compareCandidates(
  * 3. Filter out non-course shells (clubs, orientation, training, advising hubs, evergreen sandboxes).
  * 4. Filter to the current term using parent Semester org unit (`orgUnitTypeId=5`), Access StartDate/EndDate window,
  *    and parsed academic term relative to `now` (excluding past semesters and pre-enrolled future semesters).
- * 5. Deduplicate retakes by normalized course code, keeping ONLY the current-term offering.
+ * 5. Deduplicate retakes by normalized course code, keeping ONLY the current-term offering. Two current sections with
+ *    different section letters (special topics "COMP4900D" and "COMP4900E") are two courses. A shell marked as a
+ *    lab counts as one only when its title differs too; Carleton marks some lecture sections "(LAB)".
  */
 export function selectCurrentTermCourses<T extends EnrollmentCandidate>(
   enrollments: ReadonlyArray<T>,
@@ -922,12 +966,28 @@ export function selectCurrentTermCourses<T extends EnrollmentCandidate>(
       fiveDigitCourseCodes,
     ),
   );
-  const seenCodes = new Set<string>();
+  const keptByCode = new Map<string, T[]>();
+  const isOtherSection = (e: T, kept: ReadonlyArray<T>): boolean => {
+    const section = getEnrollmentSection(e);
+    const isLab = Boolean(
+      extractCompanionShellInfo(e.rawName ?? e.name) ??
+      extractCompanionShellInfo(e.rawCode ?? e.code),
+    );
+    return (
+      section !== null &&
+      isExplicitlyCurrent(e) &&
+      kept.every((k) => {
+        const other = getEnrollmentSection(k);
+        return other !== null && other !== section && (!isLab || k.name !== e.name);
+      })
+    );
+  };
   const deduped: T[] = [];
   for (const e of sorted) {
     const normCode = getEnrollmentNormalizedCode(e, fiveDigitCourseCodes);
-    if (normCode && seenCodes.has(normCode)) continue;
-    if (normCode) seenCodes.add(normCode);
+    const kept = normCode ? keptByCode.get(normCode) : undefined;
+    if (kept && !isOtherSection(e, kept)) continue;
+    if (normCode) keptByCode.set(normCode, [...(kept ?? []), e]);
     deduped.push(e);
     if (deduped.length >= maxCourses) break;
   }
@@ -938,6 +998,8 @@ export function selectCurrentTermCourses<T extends EnrollmentCandidate>(
 export interface GroupedCourseSelection<T extends EnrollmentCandidate> {
   readonly primary: T;
   readonly companions: ReadonlyArray<T>;
+  /** Set only when the student takes another section of the same code this term. */
+  readonly section?: string;
 }
 
 /**
@@ -953,16 +1015,21 @@ export function selectCurrentTermCourseGroups<T extends EnrollmentCandidate>(
   if (primaries.length === 0) return [];
   const fiveDigitCourseCodes = options.fiveDigitCourseCodes ?? false;
 
-  const primaryByCode = new Map<string, GroupedCourseSelection<T> & { companions: T[] }>();
+  type Group = GroupedCourseSelection<T> & { companions: T[]; section?: string };
+  const primariesByCode = new Map<string, Group[]>();
   const primaryOrgIds = new Set<string>();
-  const groups: Array<GroupedCourseSelection<T> & { companions: T[] }> = [];
+  const groups: Group[] = [];
 
   for (const p of primaries) {
-    const g = { primary: p, companions: [] as T[] };
+    const g: Group = { primary: p, companions: [] };
     groups.push(g);
     primaryOrgIds.add(p.orgId);
     const code = getEnrollmentNormalizedCode(p, fiveDigitCourseCodes);
-    if (code) primaryByCode.set(code, g);
+    if (code) primariesByCode.set(code, [...(primariesByCode.get(code) ?? []), g]);
+  }
+  for (const same of primariesByCode.values()) {
+    if (same.length < 2) continue;
+    for (const g of same) g.section = getEnrollmentSection(g.primary)!;
   }
 
   const now = options.now ?? new Date();
@@ -993,7 +1060,9 @@ export function selectCurrentTermCourseGroups<T extends EnrollmentCandidate>(
     if ((termRel === "past" || termRel === "future") && win !== "current") continue;
 
     const code = getEnrollmentNormalizedCode(e, fiveDigitCourseCodes);
-    const parent = code ? primaryByCode.get(code) : undefined;
+    const parents = (code ? primariesByCode.get(code) : undefined) ?? [];
+    const lecture = lectureSectionOf(companionInfo.section);
+    const parent = parents.find((g) => g.section === lecture) ?? parents[0];
     const parentTerm = parent && getEnrollmentTerm(parent.primary);
     if (
       term &&

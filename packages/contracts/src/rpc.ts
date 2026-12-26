@@ -220,6 +220,8 @@ export const RPC_METHODS = {
       weight: z.number().min(0).max(100).nullable().optional(),
       score: z.number().min(0).max(150).nullable().optional(),
       state: AssessmentStateSchema.optional(),
+      /** Leave the item out of the course grade, or count it again. */
+      dropped: z.boolean().optional(),
       notes: z.string().max(4000).optional(),
       categoryId: CategoryIdSchema.optional(),
     }),

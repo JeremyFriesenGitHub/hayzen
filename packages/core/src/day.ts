@@ -7,7 +7,7 @@ import type {
   SemesterView,
   Weekday,
 } from "@hayzen/contracts";
-import { normalizeCourseCode } from "./courses.js";
+import { findCourseByCode } from "./courses.js";
 import { clockToMinutes, dueCalendarDate, getLocalParts } from "./time.js";
 
 const WEEKDAYS: readonly Weekday[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -57,9 +57,7 @@ export function examCourse(
 ): Course | undefined {
   return (
     semester.courses.find((c) => c.id === exam.courseId) ??
-    semester.courses.find(
-      (c) => normalizeCourseCode(c.code) === normalizeCourseCode(exam.courseCode),
-    )
+    findCourseByCode(semester.courses, exam.courseCode, exam.section)
   );
 }
 

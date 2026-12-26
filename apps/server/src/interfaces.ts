@@ -212,6 +212,7 @@ export interface SemesterStore {
     weight?: number | null | undefined;
     score?: number | null | undefined;
     state?: AssessmentState | undefined;
+    dropped?: boolean | undefined;
     notes?: string | undefined;
     categoryId?: CategoryId | undefined;
   }) => Promise<Assessment>;

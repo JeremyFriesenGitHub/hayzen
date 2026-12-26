@@ -643,7 +643,16 @@ function AssessmentTable(props: {
                         <span className="line-clamp-3 break-words">{a.title}</span>
                       </button>
                       {dropped && (
-                        <Badge variant="secondary" title="Dropped under course drop-lowest rule">
+                        <Badge
+                          variant="secondary"
+                          title={
+                            a.drop === "lms"
+                              ? `Dropped on ${lms}`
+                              : a.drop === "student"
+                                ? "You dropped this one"
+                                : "Dropped under course drop-lowest rule"
+                          }
+                        >
                           Dropped
                         </Badge>
                       )}
@@ -671,9 +680,12 @@ function AssessmentTable(props: {
                   {a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}
                 </td>
                 <td className="px-2 py-2 text-right">
-                  {props.grades.categoryMode ? (
-                    <span className="nums text-fg-muted" title={counts?.rule}>
-                      {counts ? pct(counts.percent) : "—"}
+                  {props.grades.categoryMode || dropped ? (
+                    <span
+                      className={cx("nums text-fg-muted", !props.grades.categoryMode && "pr-1.5")}
+                      title={counts?.rule}
+                    >
+                      {dropped ? pct(0) : counts ? pct(counts.percent) : "—"}
                     </span>
                   ) : (
                     <NumberCell
@@ -1600,8 +1612,10 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
           />{" "}
           {!grades.categoryMode && Math.abs(s.totalWeight - 100) > 0.01 && items.length > 0 && (
             <p className="nums -mt-4 mb-8 text-[0.82rem] text-warn">
-              Weights add up to {pct(s.totalWeight)}, not 100%. Fix them above so projections can be
-              trusted.
+              Weights add up to {pct(s.totalWeight)}, not 100%
+              {items.some((a) => a.drop === "student")
+                ? ", without what you dropped."
+                : ". Fix them above so projections can be trusted."}
             </p>
           )}
         </div>
