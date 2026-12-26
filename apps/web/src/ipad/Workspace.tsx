@@ -9,7 +9,7 @@ import {
 import { syncPin, downloadPin } from "./offline-pins";
 
 import { CompanionFlashcards, useDeck } from "./CompanionFlashcards";
-import { useCompanion, OfflineBanner } from "./useCompanion";
+import { type Companion, OfflineBanner } from "./useCompanion";
 import { OfflineNotebookDesk } from "./OfflineNotebookDesk";
 import type {
   ChatContextItem,
@@ -65,6 +65,7 @@ import { CalendarSheet } from "./CalendarSheet";
 import { DeskHome } from "./DeskHome";
 import {
   classBar,
+  canOpenClass,
   classMaterials,
   todaysNotebookTitle,
   useClock,
@@ -119,22 +120,22 @@ function writePref(key: string, value: string | null): void {
   }
 }
 
-function useStatus(transport: LiveRpcClient): TransportStatus {
-  const [status, setStatus] = useState(transport.status);
-  useEffect(() => transport.onStatus(setStatus), [transport]);
-  return status;
-}
-
 const SIDES: ReadonlyArray<Side> = ["left", "right"];
 
 export function Workspace({
   transport,
   onForgetDevice,
+  companion,
 }: {
+  readonly companion: Companion;
   readonly transport: LiveRpcClient;
   readonly onForgetDevice: () => Promise<void>;
 }) {
-  const status = useStatus(transport);
+  const { scope, canSync, semester, cachedAt } = companion;
+  const status: TransportStatus =
+    companion.status.kind === "open" && !canSync
+      ? { kind: "connecting", attempt: 0 }
+      : companion.status;
   const statusRef = useRef(status);
   statusRef.current = status;
   const sync = useMemo(() => new AnnotationSync(transport), [transport]);
@@ -150,19 +151,26 @@ export function Workspace({
   const inkRecovery = useInkRecoveryCount(sync);
 
   // ── Semester + files ──
-  const { scope, canSync, semester, cachedAt } = useCompanion(transport, status.kind === "open");
+  useEffect(() => {
+    sync.verify(canSync ? scope?.binding : undefined, companion.status);
+  }, [sync, scope, canSync, companion.status]);
   const review = useDeck(transport, scope, canSync);
   const courses: ReadonlyArray<Course> = semester?.courses ?? [];
   const [materials, setMaterials] = useState<ReadonlyArray<CourseMaterial>>([]);
   const [folders, setFolders] = useState<ReadonlyArray<NoteFolder>>([]);
+  const [loadedConnection, setLoadedConnection] = useState<TransportStatus>();
   const [loadError, setLoadError] = useState<string | null>(null);
   const reload = useCallback(async () => {
+    const connection = transport.status;
+    if (connection.kind !== "open") return;
     try {
       const [list, folderList] = await Promise.all([
         transport.call("materials.list", {}),
         transport.call("folders.list", {}),
       ]);
 
+      if (transport.status !== connection) return;
+      setLoadedConnection(connection);
       setMaterials(list);
       setFolders(folderList);
       setLoadError(null);
@@ -173,12 +181,10 @@ export function Workspace({
   // The initial child effect can run before the parent connects. Fetch once the
   // socket is really open, including reconnects; the subscription only delivers later edits.
   useEffect(() => {
-    if (status.kind === "open") void reload();
-  }, [status.kind, reload]);
-  useEffect(
-    () => transport.subscribe("semester.subscribe", {}, () => void reload()),
-    [transport, reload],
-  );
+    if (!canSync) return;
+    void reload();
+    return transport.subscribe("semester.subscribe", {}, () => void reload());
+  }, [canSync, reload]);
   const refreshPins = useCallback(async () => {
     if (scope) setPins(await listPins(scope));
   }, [scope]);
@@ -452,7 +458,7 @@ export function Workspace({
   };
   const addPage = async (side: Side, notebook: CourseMaterial, paper: NotebookPaper) => {
     setActionError(null);
-    if (!notebook.notebook) return;
+    if (!notebook.notebook || !canSync || transport.status.kind !== "open") return;
     const position = notebook.notebook.pages.length + 1;
     try {
       replaceMaterial(
@@ -493,8 +499,11 @@ export function Workspace({
       ? ids.left === barPair.lecture.id && split && ids.right === barPair.notebook.id
       : ids.left === barPair.notebook.id),
   );
+  const [openingClass, setOpeningClass] = useState(false);
+  const classReady = loadedConnection === status && canOpenClass(status, openingClass);
   const openClass = async () => {
-    if (!barCourse || !barPair) return;
+    if (!barCourse || !barPair || !classReady || transport.status !== status) return;
+    setOpeningClass(true);
     setActionError(null);
     try {
       let notebook = barPair.notebook;
@@ -514,6 +523,8 @@ export function Workspace({
       applyPanes({ left: barPair.lecture.id, right: notebook.id, split: true, focus: "right" });
     } catch (err) {
       setActionError(`Couldn't open ${barCourse.code}: ${errorMessage(err)}`);
+    } finally {
+      setOpeningClass(false);
     }
   };
 
@@ -624,7 +635,9 @@ export function Workspace({
         <NotebookDocument
           key={m.id}
           pages={m.notebook.pages}
-          onAddPage={(paper) => void addPage(side, m, paper)}
+          {...(canSync
+            ? { onAddPage: (paper: NotebookPaper) => void addPage(side, m, paper) }
+            : {})}
           {...writing}
         />
       );
@@ -758,6 +771,17 @@ export function Workspace({
     );
   }
 
+  const banner = status.kind !== "open" && (
+    <OfflineBanner
+      cachedAt={cachedAt}
+      message={
+        companion.status.kind === "open" ? (companion.error ?? "Checking workspace…") : undefined
+      }
+      retry={() =>
+        companion.status.kind === "open" ? void companion.load() : transport.retryNow()
+      }
+    />
+  );
   const writingOpen = Boolean(docs.left || docs.right);
   const changes = semester?.changes.filter((c) => c.status === "pending") ?? [];
 
@@ -841,8 +865,9 @@ export function Workspace({
           {bar && !barOpen && (
             <button
               type="button"
+              disabled={!classReady}
               onClick={() => void openClass()}
-              className="h-9 flex-none cursor-pointer rounded-[10px] border-[1.5px] border-(--button-edge) bg-(--surface-raised) px-3 text-[0.8rem] font-bold"
+              className="h-9 flex-none cursor-pointer disabled:opacity-50 rounded-[10px] border-[1.5px] border-(--button-edge) bg-(--surface-raised) px-3 text-[0.8rem] font-bold"
             >
               <span className="max-lg:hidden">
                 {barPair?.lecture ? "Open lecture and notes" : "Open today's notes"}
@@ -873,9 +898,7 @@ export function Workspace({
           </p>
         )}
       </header>
-      {!libraryOpen && status.kind !== "open" && (
-        <OfflineBanner cachedAt={cachedAt} retry={() => transport.retryNow()} />
-      )}
+      {!libraryOpen && banner}
 
       {inkRecovery > 0 && (
         <p className="border-b border-border bg-error-surface px-4 py-2 text-xs" role="status">
@@ -902,7 +925,7 @@ export function Workspace({
           </button>
         </p>
       )}
-      {currentBook?.notebook && (
+      {canSync && currentBook?.notebook && (
         <NotebookPageControls
           key={currentBook.id}
           material={currentBook}
@@ -955,9 +978,7 @@ export function Workspace({
             onClose={() => setLibraryOpen(false)}
             top={
               <>
-                {status.kind !== "open" && (
-                  <OfflineBanner cachedAt={cachedAt} retry={() => transport.retryNow()} />
-                )}
+                {banner}
                 {semester && (
                   <div className="flex items-center">
                     {" "}

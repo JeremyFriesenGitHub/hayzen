@@ -1,4 +1,4 @@
-import { offlineNotebookSnapshot, replayOfflineInk } from "./offline-notebook.js";
+import { offlineNotebookSnapshot, replayOfflineInk, workspaceBinding } from "./offline-notebook.js";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -90,7 +90,7 @@ import {
   isExamBeforeTerm,
   readNextTerm,
   toNextTerm,
-  archiveFinishedCanvasTerms,
+  archiveFinishedLmsTerms,
   pruneDroppedCourse,
   archiveList,
   archivedMaterialByHash,
@@ -1244,8 +1244,20 @@ export class SqliteEngine {
           if (!current || JSON.stringify(current.syllabus) !== JSON.stringify(change.newValue))
             throw new HayzenRpcError("Conflict", "A newer outline has already been applied.");
           restoredFrom = current;
+          const parsedOld =
+            change.oldValue == null ? null : CourseSyllabusSchema.safeParse(change.oldValue);
+          const restoredSyllabus =
+            change.oldValue == null
+              ? undefined
+              : parsedOld?.success
+                ? parsedOld.data
+                : prev.syllabus;
+          const nextCourse: Course = { ...current };
+          if (restoredSyllabus === undefined)
+            delete (nextCourse as { syllabus?: CourseSyllabus }).syllabus;
+          else nextCourse.syllabus = restoredSyllabus;
           this.stmt(this.activeDb, "UPDATE courses SET json = ? WHERE id = ?").run(
-            JSON.stringify({ ...current, syllabus: prev.syllabus }),
+            JSON.stringify(nextCourse),
             current.id,
           );
         } else if (priorReceipt?.previousSnapshot && change.entityType === "assessment") {
@@ -1385,6 +1397,7 @@ export class SqliteEngine {
     courses: ReadonlyArray<Course>;
     assessments: ReadonlyArray<Assessment>;
     announcements?: ReadonlyArray<Announcement> | undefined;
+    announcementCourseIds?: ReadonlyArray<CourseId> | undefined;
     sources: ReadonlyArray<Source>;
     materials?: ReadonlyArray<CourseMaterial> | undefined;
     proposedChanges: ReadonlyArray<ProposeChangeInput>;
@@ -1402,10 +1415,11 @@ export class SqliteEngine {
             this.getRevision(),
             this.localDate(payload.syncedAt),
           )
-        : archiveFinishedCanvasTerms(
+        : archiveFinishedLmsTerms(
             this.activeDb,
             payload.courses,
             payload.universityId,
+            payload.lmsDriver!,
             payload.syncedAt,
             this.getRevision(),
           );
@@ -1560,11 +1574,18 @@ export class SqliteEngine {
               .all() as Array<{ external_id: string }>
           ).map((r) => r.external_id),
         );
+        const annPrefix =
+          payload.lmsDriver === "canvas_lms"
+            ? "ann_canvas_%"
+            : payload.lmsDriver === "moodle_lms"
+              ? "ann_moodle_%"
+              : "ann_bs_%";
         const delSyncedCourseAnns = this.activeDb.prepare(
-          "DELETE FROM announcements WHERE course_id = ? AND id LIKE 'ann_bs_%'",
+          "DELETE FROM announcements WHERE course_id = ? AND id LIKE ?",
         );
-        for (const c of payload.courses) {
-          delSyncedCourseAnns.run(c.id);
+        const pruneCourseIds = payload.announcementCourseIds ?? payload.courses.map((c) => c.id);
+        for (const courseId of pruneCourseIds) {
+          delSyncedCourseAnns.run(courseId, annPrefix);
         }
         const insAnn = this.activeDb.prepare(`
           INSERT INTO announcements (id, course_id, external_id, posted_at, dismissed, json)
@@ -2428,10 +2449,23 @@ export class SqliteEngine {
   listAnnotations(filter?: Parameters<typeof matOps.listAnnotationsDb>[1]) {
     return matOps.listAnnotationsDb(this.activeDb, filter);
   }
-  upsertAnnotation(input: Parameters<typeof matOps.upsertAnnotationDb>[2]) {
+  private checkInkBinding(deviceId?: string, binding?: string) {
+    if (
+      binding &&
+      (!deviceId || binding !== workspaceBinding(this.offlineWorkspaceGeneration(), deviceId))
+    )
+      throw new HayzenRpcError("Conflict", "Workspace changed.", "workspace-changed");
+  }
+  upsertAnnotation(input: Parameters<typeof matOps.upsertAnnotationDb>[2] & { binding?: string }) {
+    this.checkInkBinding(input.deviceId, input.binding);
     return matOps.upsertAnnotationDb(this.activeDb, () => this.getRevision(), input);
   }
-  deleteAnnotation(id: Parameters<typeof matOps.deleteAnnotationDb>[2], deviceId?: string) {
+  deleteAnnotation(
+    id: Parameters<typeof matOps.deleteAnnotationDb>[2],
+    deviceId?: string,
+    binding?: string,
+  ) {
+    this.checkInkBinding(deviceId, binding);
     return matOps.deleteAnnotationDb(this.activeDb, () => this.getRevision(), id, deviceId);
   }
   listAnnotationOps(

@@ -26,6 +26,7 @@ import {
   evaluateCourseGrades,
   evaluateGradePlan,
   InvalidGradeScenario,
+  isOpenGradeItem,
   findFreeStudySlots,
   formatDueLabel,
   getLocalParts,
@@ -797,19 +798,11 @@ const BASE_TOOLS = [
       const open = items.filter((i) =>
         openTitles
           ? openTitles.has(i.title)
-          : i.record?.score === null &&
-            i.record.state !== "missed" &&
-            !assumed.has(key(i)) &&
-            (result.categoryMode || (i.record.weight ?? 0) > 0),
+          : i.record && isOpenGradeItem(course, i.record, scores),
       );
-      if (target && !result.categoryMode && !target.record?.weight) {
+      if (target && !open.includes(target)) {
         return invalid(
-          "The requested item has no positive weight. Confirm the grading rules before calculating its target.",
-        );
-      }
-      if (solveFor && !open.includes(target!)) {
-        return invalid(
-          "Choose one ungraded item by ID or exact title, without assuming its score: " + solveFor,
+          `Cannot solve for ${target.title}. Choose an ungraded item with positive weight or an exam minimum and leave its score unset.`,
         );
       }
       const other = open.filter((i) => i !== target);
@@ -866,7 +859,10 @@ const BASE_TOOLS = [
           (s) =>
             s.courseId === course.id &&
             linked.has(s.id) &&
-            (s.kind === "brightspace_grade" || s.kind === "syllabus" || s.kind === "manual"),
+            (s.kind === "brightspace_grade" ||
+              s.kind === "canvas_assignment" ||
+              s.kind === "syllabus" ||
+              s.kind === "manual"),
         )
         .slice(0, MAX_COURSE_SOURCES)
         .map(({ id, kind, title, observedAt }) => ({ id, kind, title, observedAt }));

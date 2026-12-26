@@ -1,5 +1,5 @@
 import { CompanionFlashcards, useDeck } from "./CompanionFlashcards";
-import { useCompanion, OfflineBanner } from "./useCompanion";
+import { type Companion, OfflineBanner } from "./useCompanion";
 import type { SemesterView } from "@hayzen/contracts";
 import {
   addCalendarDays,
@@ -26,7 +26,7 @@ import { HayzenMark } from "~/components/HayzenMark";
 import { COURSE_COLOR, cx, dueLabel, formatDay } from "~/lib/format";
 import { examLabel, findNextClass } from "~/lib/schedule";
 import { timesUnknown, todayLead } from "~/lib/todayLead";
-import { type LiveRpcClient, type TransportStatus } from "~/rpc/client";
+import { type LiveRpcClient } from "~/rpc/client";
 import { AskPanel } from "./AskPanel";
 import { ChangeRow } from "./TodayList";
 import { clockOf, useClock } from "./classMode";
@@ -56,27 +56,18 @@ export function usePhone(): boolean {
   return phone;
 }
 
-function useStatus(transport: LiveRpcClient): TransportStatus {
-  const [status, setStatus] = useState(transport.status);
-  useEffect(() => transport.onStatus(setStatus), [transport]);
-  return status;
-}
-
-/** The phone: what's next, how each course stands, and Ask. Writing on pages stays on the iPad. */
 export function PhoneApp({
   transport,
   onForgetDevice,
+  companion,
 }: {
+  readonly companion: Companion;
   readonly transport: LiveRpcClient;
   readonly onForgetDevice: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<Tab>("today");
   const [askMounted, setAskMounted] = useState(false);
-  const status = useStatus(transport);
-  const { scope, canSync, semester, cachedAt, error, load } = useCompanion(
-    transport,
-    status.kind === "open",
-  );
+  const { status, scope, canSync, semester, cachedAt, error, load } = companion;
   const review = useDeck(transport, scope, canSync);
 
   const [confirmForget, setConfirmForget] = useState(false);
@@ -116,6 +107,49 @@ export function PhoneApp({
       {tab === "cards" && <CompanionFlashcards review={review} />}
       {tab !== "cards" && tab !== "ask" && (
         <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8">
+          {tab === "today" && (
+            <div className="pt-6">
+              {" "}
+              <div className="mb-5 flex items-center justify-between gap-2">
+                <HayzenMark className="h-5 w-6" />
+                <button
+                  type="button"
+                  onClick={() => setConfirmForget((v) => !v)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <LogOut className="size-3.5" /> Unpair
+                </button>
+              </div>
+              {confirmForget && (
+                <div
+                  role="alert"
+                  className="mb-4 rounded-xl border border-border bg-card/60 p-3 text-xs text-foreground"
+                >
+                  <p>
+                    Forget this phone? This deletes local files and unsynced work. If offline, also
+                    remove the phone in Settings on your computer.
+                  </p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={forgetting}
+                      onClick={() => void forget()}
+                      className="h-8 cursor-pointer rounded-lg bg-(--button) px-3 font-semibold text-(--button-foreground) ring-1 ring-(--button-edge) disabled:opacity-60"
+                    >
+                      {forgetting ? "Unpairing…" : "Forget device"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmForget(false)}
+                      className="h-8 cursor-pointer rounded-lg px-3 font-medium text-muted-foreground hover:bg-accent"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {!semester ? (
             status.kind === "open" && (
               <div className="pt-16 text-center text-sm text-muted-foreground">
@@ -135,14 +169,7 @@ export function PhoneApp({
               </div>
             )
           ) : tab === "today" ? (
-            <TodayTab
-              semester={semester}
-              confirmForget={confirmForget}
-              forgetting={forgetting}
-              onRequestForget={() => setConfirmForget((v) => !v)}
-              onCancelForget={() => setConfirmForget(false)}
-              onConfirmForget={() => void forget()}
-            />
+            <TodayTab semester={semester} />
           ) : (
             <CoursesTab semester={semester} />
           )}
@@ -172,21 +199,7 @@ export function PhoneApp({
   );
 }
 
-function TodayTab({
-  semester,
-  confirmForget,
-  forgetting,
-  onRequestForget,
-  onCancelForget,
-  onConfirmForget,
-}: {
-  readonly semester: SemesterView;
-  readonly confirmForget: boolean;
-  readonly forgetting: boolean;
-  readonly onRequestForget: () => void;
-  readonly onCancelForget: () => void;
-  readonly onConfirmForget: () => void;
-}) {
+function TodayTab({ semester }: { readonly semester: SemesterView }) {
   const changes = semester.changes.filter((c) => c.status === "pending");
   const now = useClock();
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -212,42 +225,7 @@ function TodayTab({
   });
   return (
     <>
-      <header className="pb-5 pt-6">
-        <div className="mb-5 flex items-center justify-between gap-2">
-          <HayzenMark className="h-5 w-6" />
-          <button
-            type="button"
-            onClick={onRequestForget}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <LogOut className="size-3.5" /> Unpair
-          </button>
-        </div>
-        {confirmForget && (
-          <div
-            role="alert"
-            className="mb-4 rounded-xl border border-border bg-card/60 p-3 text-xs text-foreground"
-          >
-            <p>Forget this phone? You can pair it again anytime from Settings on your computer.</p>
-            <div className="mt-2.5 flex gap-2">
-              <button
-                type="button"
-                disabled={forgetting}
-                onClick={onConfirmForget}
-                className="h-8 cursor-pointer rounded-lg bg-(--button) px-3 font-semibold text-(--button-foreground) ring-1 ring-(--button-edge) disabled:opacity-60"
-              >
-                {forgetting ? "Unpairing…" : "Forget device"}
-              </button>
-              <button
-                type="button"
-                onClick={onCancelForget}
-                className="h-8 cursor-pointer rounded-lg px-3 font-medium text-muted-foreground hover:bg-accent"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
+      <header className="pb-5">
         <p className="text-xs text-muted-foreground">
           {formatDay(local.date, { weekday: "long", month: "long", day: "numeric" })}
         </p>
