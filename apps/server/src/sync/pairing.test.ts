@@ -453,7 +453,10 @@ describe("HTTP pairing → paired device access", () => {
       expect(dismiss.ok).toBe(false);
       if (!dismiss.ok) expect(dismiss.error.code).toBe("Unauthorized");
 
+      const workspace = await client.call("notebooks.offlineBinding", {});
+      if (!workspace.ok) throw new Error(workspace.error.message);
       const upsert = await client.call("annotations.upsert", {
+        binding: (workspace.result as { binding: string }).binding,
         materialId: "mat_demo_fsm",
         pageNumber: 1,
         kind: "highlight",
@@ -836,4 +839,68 @@ describe("install tickets", () => {
       expect.objectContaining({ code: "Unauthorized" }),
     );
   });
+});
+
+it("checks a live install ticket for the same device and replaces a ticket lost on restart", async () => {
+  const dataDir = makeTempDir();
+  const pairing = createPairingService({ dataDir });
+  const { deviceId } = pairing.redeemPairingGrant(
+    pairing.createPairingGrant().code,
+    "Tablet",
+    "ipados",
+  );
+  const first = pairing.createInstallTicket(deviceId);
+  expect(pairing.createInstallTicket(deviceId, first.code)).toEqual(first);
+  const restarted = createPairingService({ dataDir });
+  const fresh = restarted.createInstallTicket(deviceId, first.code);
+  expect(fresh.code).not.toBe(first.code);
+  expect(restarted.redeemInstallTicket(fresh.code).deviceId).toBe(deviceId);
+});
+
+it("revokes only the authenticated phone, closes its sockets and frees its slot", async () => {
+  const server = await startTestServer();
+  const { rpc } = server;
+  const pair = () =>
+    rpc.pairing.redeemPairingGrant(rpc.pairing.createPairingGrant().code, "Phone", "ios");
+  try {
+    const phone = pair();
+    const other = pair();
+    const ws = await connectRpc(rpc.wsUrl, phone.deviceToken);
+    const unpair = (token: string) =>
+      fetch(rpc.httpUrl + "/pair/session?deviceId=" + other.deviceId, {
+        method: "DELETE",
+        headers: { authorization: "Bearer " + token },
+      });
+    expect((await unpair(rpc.token)).status).toBe(401);
+    expect((await unpair("invalid")).status).toBe(401);
+    expect((await unpair(phone.deviceToken)).status).toBe(200);
+    expect(await ws.closed).toBe(4401);
+    expect((await unpair(phone.deviceToken)).status).toBe(401);
+    expect(rpc.pairing.listDevices().map((d) => d.deviceId)).toEqual([other.deviceId]);
+  } finally {
+    await server.close();
+  }
+});
+
+it("retires a paired socket that stops answering WebSocket pings", async () => {
+  const server = await startTestServer();
+  const { pairing, wsUrl } = server.rpc;
+  const device = pairing.redeemPairingGrant(pairing.createPairingGrant().code, "Phone", "ios");
+  const intervals = vi.spyOn(globalThis, "setInterval");
+  try {
+    const client = await connectRpc(wsUrl, device.deviceToken);
+    const tick = intervals.mock.calls.find(([, ms]) => ms === 60000)?.[0];
+    expect(tick).toBeTypeOf("function");
+    if (typeof tick !== "function") throw new Error("Missing heartbeat");
+    const ping = new Promise<void>((resolve) => client.ws.once("ping", () => resolve()));
+    vi.spyOn(client.ws, "pong").mockImplementation(() => {});
+    tick();
+    await ping;
+    tick();
+    expect(await client.closed).toBe(1006);
+    expect(pairing.listDevices()).toHaveLength(1);
+  } finally {
+    intervals.mockRestore();
+    await server.close();
+  }
 });

@@ -658,6 +658,88 @@ it("keeps an item live when its old lab shell is dropped after the item moved to
   }
 });
 
+it.each([true, false])(
+  "clears resolved changes and all receipts when a dropped course is pruned (hasWork %s)",
+  (hasWork) => {
+    const dir = makeTempDir();
+    const engine = new SqliteEngine(dir);
+    const keptCourse = "course_bs_kept" as CourseId;
+    const keptAsmt = "asmt_bs_kept" as AssessmentId;
+    try {
+      const droppedFeed = feed("Fall 2026");
+      const keptFeed = {
+        ...feed("Fall 2026", "Kept", keptCourse),
+        assessments: [{ ...droppedFeed.assessments[0]!, id: keptAsmt, courseId: keptCourse }],
+      };
+      engine.applyBrightspaceSync({
+        ...droppedFeed,
+        courses: [...droppedFeed.courses, ...keptFeed.courses],
+        assessments: [...droppedFeed.assessments, ...keptFeed.assessments],
+      });
+      const propose = (entityId: AssessmentId, newValue: string) =>
+        engine.proposeChange({
+          entityType: "assessment",
+          entityId,
+          entityTitle: "Fall 2026",
+          field: "notes",
+          oldValue: null,
+          newValue,
+          oldDisplay: "",
+          newDisplay: newValue,
+          reason: "test",
+          proposedBy: "ai_assistant",
+          sourceIds: [],
+        }).change.id;
+      const dismissedId = propose(assessmentId, "dismissed note");
+      engine.dismissChange(dismissedId);
+      const reopenedId = propose(assessmentId, "reopened note");
+      engine.dismissChange(reopenedId);
+      engine.undoChange(reopenedId); // pending again, with dismiss + undo receipts in SQLite
+      let approvedId: string | undefined;
+      if (hasWork) {
+        approvedId = propose(assessmentId, "saved work note");
+        engine.approveChange(approvedId as never);
+      }
+      const keptChange = propose(keptAsmt, "kept note");
+      engine.approveChange(keptChange);
+
+      engine.applyBrightspaceSync({
+        ...keptFeed,
+        completeEnrollmentOrgIds: ["kept"],
+      });
+
+      expect(engine.getSemester().changes.map((c) => c.id)).toEqual([keptChange]);
+      const db = new DatabaseSync(join(dir, "hayzen.db"), { readOnly: true });
+      try {
+        const receiptChanges = (
+          db.prepare("SELECT DISTINCT change_id FROM receipts").all() as Array<{
+            change_id: string;
+          }>
+        ).map((r) => r.change_id);
+        expect(receiptChanges).toEqual([keptChange]);
+      } finally {
+        db.close();
+      }
+      if (hasWork) {
+        const [archive] = engine.listArchivedTerms();
+        expect(archive?.label).toBe("Fall 2026 (dropped)");
+        expect(
+          engine
+            .getArchivedSemester(archive!.id)
+            .changes.map((c) => c.id)
+            .sort(),
+        ).toEqual([approvedId!, dismissedId, reopenedId].sort());
+      } else {
+        expect(engine.listArchivedTerms()).toEqual([]);
+      }
+      engine.undoChange(keptChange);
+      expect(engine.getSemester().assessments[0]?.notes).toBeUndefined();
+    } finally {
+      engine.close();
+    }
+  },
+);
+
 it.each([false, true])("retains manual due and live category on resync (retired %s)", (retired) => {
   const engine = new SqliteEngine(makeTempDir());
   try {
@@ -1025,6 +1107,107 @@ describe("Canvas semesters", () => {
           .sort(),
       ).toEqual(["2026-2027", "Fall 2026", "Summer 2026"]);
       expect(codes(engine.getSemester().courses)).toEqual(["SYN 210", "SYN 900"]);
+    } finally {
+      engine.close();
+    }
+  });
+});
+
+describe("Moodle semesters", () => {
+  const moodle = (
+    universityId: "concordia" | "yorku",
+    ...rows: ReadonlyArray<readonly [number: number, term: string]>
+  ) => ({
+    ...feed("Fall 2026"),
+    universityId,
+    lmsDriver: "moodle_lms" as const,
+    courses: rows.map(([n, term]) => ({
+      ...synthetic.courses[0]!,
+      id: `course_moodle_${universityId}_${n}` as CourseId,
+      universityId,
+      code: `COMP ${n}`,
+      name: `Course ${n}`,
+      term,
+    })),
+    assessments: rows.map(([n]) => ({
+      id: `asmt_moodle_${universityId}_${n}` as AssessmentId,
+      courseId: `course_moodle_${universityId}_${n}` as CourseId,
+      title: `Assignment ${n}`,
+      kind: "Assignment" as const,
+      weight: null,
+      score: null,
+      state: "upcoming" as const,
+      due: { date: "2027-01-04", tz: "UTC", dateOnly: true },
+      sourceIds: [],
+    })),
+  });
+
+  it("archives finished Moodle courses on rollover and keeps Concordia SIS rollover consistent", () => {
+    const engine = new SqliteEngine(makeTempDir());
+    try {
+      engine.applyBrightspaceSync(moodle("concordia", [101, "Fall 2026"], [102, "Fall 2026"]));
+      engine.updateAssessment({
+        id: "asmt_moodle_concordia_101" as AssessmentId,
+        notes: "fall moodle note",
+      });
+      engine.createTask({
+        title: "Fall moodle task",
+        assessmentId: "asmt_moodle_concordia_101" as AssessmentId,
+      });
+
+      // Overlap: Moodle lists both Fall and Winter, so nothing archives yet.
+      engine.applyBrightspaceSync(moodle("concordia", [102, "Fall 2026"], [201, "Winter 2027"]));
+      expect(engine.listArchivedTerms()).toEqual([]);
+
+      // Rollover: Moodle lists only Winter 2027, followed by Concordia SIS sync for Winter 2027.
+      engine.applyBrightspaceSync(moodle("concordia", [201, "Winter 2027"]));
+      engine.applySisSync({
+        universityId: "concordia",
+        meetings: [
+          {
+            ...synthetic.meetings[0]!,
+            courseId: "course_moodle_concordia_201" as CourseId,
+            startDate: "2027-01-11",
+          },
+        ],
+        exams: [],
+        transcript: [],
+        holds: [],
+        sources: [],
+        termLabel: "Winter 2027",
+        syncedAt: "2027-01-05T10:00:00.000Z",
+      });
+
+      const terms = engine.listArchivedTerms();
+      expect(terms).toMatchObject([{ label: "Fall 2026", universityId: "concordia" }]);
+      const archive = engine.getArchivedSemester(terms[0]!.id);
+      expect(archive.courses.map((c) => c.code).sort()).toEqual(["COMP 101", "COMP 102"]);
+      expect(archive.assessments.find((a) => a.title === "Assignment 101")?.notes).toBe(
+        "fall moodle note",
+      );
+      expect(archive.tasks.map((t) => t.title)).toEqual(["Fall moodle task"]);
+
+      const live = engine.getSemester();
+      expect(live.termLabel).toBe("Winter 2027");
+      expect(live.courses.map((c) => c.code)).toEqual(["COMP 201"]);
+      expect(live.assessments.map((a) => a.title)).toEqual(["Assignment 201"]);
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("leaves undated Moodle feeds untouched", () => {
+    const engine = new SqliteEngine(makeTempDir());
+    try {
+      engine.applyBrightspaceSync(moodle("yorku", [101, "Current Semester"]));
+      engine.applyBrightspaceSync(moodle("yorku", [201, "Current Semester"]));
+      expect(engine.listArchivedTerms()).toEqual([]);
+      expect(
+        engine
+          .getSemester()
+          .courses.map((c) => c.code)
+          .sort(),
+      ).toEqual(["COMP 101", "COMP 201"]);
     } finally {
       engine.close();
     }

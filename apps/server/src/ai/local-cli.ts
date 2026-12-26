@@ -239,7 +239,8 @@ export async function probeLocalCli(
       message: "Found the CLI, but its version check failed. Check it in a terminal and retry.",
     };
   }
-  const models = id === "claude_cli" ? ["default", "sonnet", "opus", "haiku"] : ["default"];
+  const models =
+    id === "claude_cli" ? ["default", "sonnet", "opus", "haiku", "fable"] : ["default"];
   return {
     ok: true,
     message: `Detected local CLI (${firstLine ?? bin.command}). Sign-in is checked when you send a message.`,

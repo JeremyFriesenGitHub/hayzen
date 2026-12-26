@@ -62,8 +62,8 @@ function termSpan(
   };
 }
 
-/** The one semester Canvas lists, or the one full year when it lists nothing shorter. */
-function listedCanvasTerm(listed: readonly Course[]) {
+/** The one semester an overlapping LMS lists, or the one full year when it lists nothing shorter. */
+function listedLmsTerm(listed: readonly Course[]) {
   const spans = listed.flatMap((c) => termSpan(c.term) ?? []);
   const single = spans.filter((s) => s.start === s.end);
   const pool = single.length > 0 ? single : spans;
@@ -169,7 +169,7 @@ const OWN_STUDY = `material_id IN (${OWN_MATERIALS}) OR (material_id IS NULL AND
 const OWN_CHANGES = `json_extract(json,'$.courseId') = $course OR json_extract(json,'$.entityId') = $course OR json_extract(json,'$.entityId') IN (${OWN_ASSESSMENTS}) OR json_extract(json,'$.entityId') IN (SELECT id FROM tasks WHERE ${OWN_TASKS})`;
 /** Everything one course owns. Rows that others are found through (assessments, materials) come after them. */
 const COURSE_ROWS: ReadonlyArray<readonly [table: string, where: string]> = [
-  ["changes", `status = 'pending' AND (${OWN_CHANGES})`],
+  ["changes", OWN_CHANGES],
   ["tasks", OWN_TASKS],
   ["annotations", OWN_STUDY],
   ["flashcards", OWN_STUDY],
@@ -181,7 +181,7 @@ const COURSE_ROWS: ReadonlyArray<readonly [table: string, where: string]> = [
   ["courses", "id = $course"],
 ];
 
-/** Moves one course and everything it owns out of the live semester: into `archiveId`, or nowhere when it is null. */
+/** Moves one course and everything it owns (including resolved Inbox history and receipts) out of the live semester. */
 function removeCourse(db: DatabaseSync, course: CourseId, archiveId: string | null): void {
   const params = { course };
   if (archiveId !== null) {
@@ -196,20 +196,11 @@ function removeCourse(db: DatabaseSync, course: CourseId, archiveId: string | nu
   }
   db.prepare(`DELETE FROM material_chunks_fts WHERE material_id IN (${OWN_MATERIALS})`).run(params);
   db.prepare(`DELETE FROM annotation_ops WHERE material_id IN (${OWN_MATERIALS})`).run(params);
+  db.prepare(
+    `DELETE FROM receipts WHERE change_id IN (SELECT id FROM changes WHERE ${OWN_CHANGES})`,
+  ).run(params);
   for (const [table, where] of COURSE_ROWS)
     db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(params);
-}
-
-/** Moves the course's resolved changes too. Undoing one after its course left the live semester would fail or reopen it. */
-function archiveChangeHistory(db: DatabaseSync, course: CourseId, archiveId: string): void {
-  const resolved = `status <> 'pending' AND (${OWN_CHANGES})`;
-  db.prepare(
-    `INSERT INTO term_archive_rows SELECT $id,'changes',id,json FROM changes WHERE ${resolved}`,
-  ).run({ course, id: archiveId });
-  db.prepare(
-    `DELETE FROM receipts WHERE change_id IN (SELECT id FROM changes WHERE ${resolved})`,
-  ).run({ course });
-  db.prepare(`DELETE FROM changes WHERE ${resolved}`).run({ course });
 }
 
 function createArchive(
@@ -261,26 +252,29 @@ export function pruneDroppedCourse(
 }
 
 /**
- * Canvas lists every active course, so two semesters overlap until the old one's courses end there. Once it lists only
- * a later semester, the earlier courses move to the archive. The later ones stay as they are: the student may have been
- * using them since the overlap. Returns the one term Canvas lists, or null when that is not clear.
+ * Canvas and Moodle list every active course, so two semesters overlap until the old one's courses end there. Once the
+ * feed lists only a later semester, the earlier courses move to the archive. The later ones stay as they are: the
+ * student may have been using them since the overlap. Returns the one term listed, or null when that is not clear.
  */
-export function archiveFinishedCanvasTerms(
+export function archiveFinishedLmsTerms(
   db: DatabaseSync,
   listed: readonly Course[],
   universityId: UniversityId,
+  driver: "canvas_lms" | "moodle_lms",
   syncedAt: string,
   revision: number,
 ): string | null {
-  const current = listedCanvasTerm(listed);
+  const current = listedLmsTerm(listed);
   if (!current) return null;
+  const prefix =
+    driver === "moodle_lms" ? `course_moodle_${universityId}_` : `course_canvas_${universityId}_`;
   const listedIds = new Set(listed.map((c) => c.id));
   const archives = new Map<string, string>();
   for (const row of db.prepare("SELECT json FROM courses").all()) {
     const course = JSON.parse(row.json as string) as Course;
     const term = termSpan(course.term);
     if (
-      !course.id.startsWith(`course_canvas_${universityId}_`) ||
+      !course.id.startsWith(prefix) ||
       listedIds.has(course.id) ||
       !term ||
       term.end >= current.start
@@ -290,7 +284,6 @@ export function archiveFinishedCanvasTerms(
       archives.get(term.label) ??
       createArchive(db, term.label, course.universityId, syncedAt, revision);
     archives.set(term.label, archiveId);
-    archiveChangeHistory(db, course.id, archiveId);
     removeCourse(db, course.id, archiveId);
   }
   return current.label;
