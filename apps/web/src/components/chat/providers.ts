@@ -28,6 +28,16 @@ export const PROVIDER_GROUP: Readonly<
   gemini: "API keys",
 };
 
+/**
+ * What a student should know about a model's cost before picking it. Depending on the plan, Fable bills to usage
+ * credits, and Claude Code only asks first in its own interactive sessions, never when Hayzen runs it.
+ */
+export function modelCostNote(provider: AiProviderId, model: string): string | null {
+  return provider === "claude_cli" && /\bfable\b/i.test(model)
+    ? "On some plans, Fable uses paid usage credits instead of your plan’s limits. Claude Code won’t ask first when Hayzen runs it."
+    : null;
+}
+
 type ModelCatalog = { models: string[]; names: Record<string, string>; error: string | null };
 
 export function modelChoices(
