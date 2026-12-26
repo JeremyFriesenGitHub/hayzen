@@ -120,7 +120,7 @@ A transcript update or an empty enrollment list alone does not trigger rollover.
 
 ## 2. Study with Side View, Drag-and-Drop Materials & FSRS Flashcards
 
-Hayzen pairs your AI workspace with a resizable **Side View** (`Ctrl+J` / `⌘+J`) so you can read slides, inspect cited evidence, and review flashcards alongside chat:
+Hayzen pairs your AI workspace with a resizable **Side View** (`Ctrl+J` / `⌘+J`) so you can read slides, inspect cited evidence, and review flashcards alongside chat. The sidebar on the left resizes too: drag its edge, or double-click the edge to reset it:
 
 - **Supported course materials:** Import local **PDF, PPTX, DOCX, and Markdown** files—or open materials synced from Brightspace. Every document is indexed locally with **BM25 full-text search** so both you and your AI can find exact pages in milliseconds.
 - **Universal drag-and-drop:** Drag any supported file from your computer (or a course's files list) onto the Hayzen window or chat composer to import it, open it in the Side View, and attach it directly as an AI context chip.
