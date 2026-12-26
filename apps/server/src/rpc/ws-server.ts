@@ -43,6 +43,7 @@ import {
 } from "@hayzen/core";
 import { syncUniversityAll } from "../connectors/university-sync.js";
 import type { BrightspaceService } from "../brightspace/sync.js";
+import { readDiscussionThreads, readDiscussionTopics } from "../brightspace/discussions.js";
 import { handleMcpHttpRequest } from "../mcp/mcp-http.js";
 import { getMcpToolDescriptors } from "../tools/registry.js";
 import { resolveBlobPath, serveBlobHttpRange } from "../materials/blob-store.js";
@@ -1704,6 +1705,10 @@ async function dispatchUnary(
         throw new HayzenRpcError("Unavailable", "Blob storage directory not configured.");
       return importLocalMaterial(ctx.deps.dataDir, store, input as never);
     }
+    case "discussions.topics":
+      return readDiscussionTopics(store, bridge, input.courseId as never);
+    case "discussions.threads":
+      return readDiscussionThreads(store, bridge, input as never);
     case "materials.download": {
       if (!ctx.deps.dataDir)
         throw new HayzenRpcError("Unavailable", "Blob storage directory not configured.");

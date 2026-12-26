@@ -25,6 +25,7 @@ import {
   type CourseGradesResult,
   type MaterialCategory,
   currentLetterGrade,
+  isBrightspaceLms,
 } from "@hayzen/core";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
@@ -52,6 +53,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { isManualAssessment } from "~/components/AddDialogs";
+import { CourseDiscussions } from "~/components/CourseDiscussions";
 import { EmptyNote, InlineError, PageHeader, Section, SourceChip } from "~/components/bits";
 import { useAttachToAi } from "~/components/chat/ComposerContextChips";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
@@ -1592,6 +1594,11 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
         </div>
         <div className="flex flex-col gap-6">
           <MaterialsSection course={course} />
+          {!isDemo &&
+            course.brightspaceOrgId &&
+            isBrightspaceLms(getUniversity(course.universityId)) && (
+              <CourseDiscussions key={course.id} course={course} />
+            )}
           {items.length > 0 && <Simulator course={course} items={items} />}
           {announcements.length > 0 && (
             <AnnouncementsSection announcements={announcements} demo={isDemo} />
