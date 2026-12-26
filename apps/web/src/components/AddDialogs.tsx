@@ -477,7 +477,7 @@ function ItemEditor({
                       font="mono"
                       inputMode="decimal"
                       value={weight}
-                      disabled={weightLocked}
+                      disabled={weightLocked || leftOut}
                       title={weightLocked ? "From your university" : undefined}
                       onChange={(e) => {
                         setWeight(e.target.value);
