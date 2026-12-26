@@ -22,7 +22,15 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { Button } from "~/components/ui/button";
 import { Kbd, KbdGroup } from "~/components/ui/kbd";
 import {
@@ -40,9 +48,19 @@ import { modeOf } from "~/lib/modes";
 import { primaryUpdateAction, shouldShowUpdatePill } from "~/lib/updates";
 import { useDesktopUpdate } from "~/lib/useDesktopUpdate";
 import { errorMessage } from "~/rpc/client";
-import { useHayzen, useNow, useSyncProgress, useUi } from "~/state/store";
+import {
+  clampSidebarWidth,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  useHayzen,
+  useNow,
+  useSyncProgress,
+  useUi,
+} from "~/state/store";
 import { MOD_KEY } from "./bits";
 import { HayzenMark } from "./HayzenMark";
+import { ResizeHandle } from "./ResizeHandle";
 
 const StudyLibrary = lazy(() =>
   import("./sideview/SideView").then((m) => ({ default: m.StudyLibrary })),
@@ -740,8 +758,9 @@ function AskNav() {
 }
 
 export function Sidebar() {
-  const { sidebarOpen, setSidebarOpen } = useUi();
+  const { sidebarOpen, setSidebarOpen, sidebarWidth, setSidebarWidth } = useUi();
   const mode = useRouterState({ select: (s) => modeOf(s.location.pathname) });
+  const [liveWidth, setLiveWidth] = useState<number | null>(null);
 
   return (
     <>
@@ -755,9 +774,10 @@ export function Sidebar() {
       <nav
         aria-label="Main"
         data-open={sidebarOpen}
+        style={{ "--sidebar-docked-width": `${liveWidth ?? sidebarWidth}px` } as CSSProperties}
         className={cx(
           "z-40 flex h-full w-[var(--sidebar-width)] flex-none flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground folder:border-r-[1.5px]",
-          "fixed inset-y-0 left-0 transition-transform duration-200 ease-[var(--ease-out-soft)] md:static md:transition-none",
+          "fixed inset-y-0 left-0 transition-transform duration-200 ease-[var(--ease-out-soft)] md:relative md:w-(--sidebar-docked-width) md:max-w-[calc(100vw-26rem)] md:transition-none",
           sidebarOpen ? "translate-x-0" : "-translate-x-full md:hidden",
         )}
       >
@@ -789,7 +809,21 @@ export function Sidebar() {
         )}
 
         <SidebarFooter />
+        <ResizeHandle
+          label="Resize sidebar"
+          edge="right"
+          width={sidebarWidth}
+          min={SIDEBAR_MIN_WIDTH}
+          max={SIDEBAR_MAX_WIDTH}
+          defaultWidth={SIDEBAR_DEFAULT_WIDTH}
+          clamp={clampSidebarWidth}
+          onLive={setLiveWidth}
+          onCommit={setSidebarWidth}
+          className="max-md:hidden"
+        />
       </nav>
+      {/* Iframes in the Side View swallow pointer events; a shield keeps the drag smooth over them. */}
+      {liveWidth !== null && <div aria-hidden className="fixed inset-0 z-50 cursor-col-resize" />}
     </>
   );
 }

@@ -264,6 +264,9 @@ export interface UiStore {
   readonly setAddDialog: (which: "task" | "assessment" | EditorRequest | null) => void;
   readonly sidebarOpen: boolean;
   readonly setSidebarOpen: (open: boolean) => void;
+  /** Width in px of the docked sidebar, as the student last dragged it. */
+  readonly sidebarWidth: number;
+  readonly setSidebarWidth: (width: number) => void;
   readonly toggleSidebar: () => void;
   readonly paletteOpen: boolean;
   readonly setPaletteOpen: (open: boolean) => void;
@@ -389,7 +392,11 @@ export const SIDE_VIEW_DEFAULT_WIDTH = 460;
 export const SIDE_VIEW_MAX_WIDTH = 1200;
 export const SIDE_VIEW_MIN_MAIN_WIDTH = 420;
 /** Matches `--sidebar-width` in `styles/theme.css` (static beside the desk at `md:` >= 768px). */
-export const SIDEBAR_DOCKED_WIDTH = 248;
+export const SIDEBAR_DEFAULT_WIDTH = 248;
+/** Narrow enough to give the desk room, wide enough for the header and a course code. */
+export const SIDEBAR_MIN_WIDTH = 200;
+export const SIDEBAR_MAX_WIDTH = 440;
+const SIDEBAR_WIDTH_KEY = "hayzen.sidebar.width";
 /** Breakpoint (`lg:`) where Side View docks beside `<main>` instead of using the full-screen overlay. */
 export const SIDE_VIEW_DOCK_BREAKPOINT = 1024;
 const SIDE_VIEW_WIDTH_KEY = "hayzen.sideView.width";
@@ -414,6 +421,11 @@ function nextDocked(
 export interface SideViewClampOptions {
   readonly viewportWidth?: number | undefined;
   readonly sidebarOpen?: boolean | undefined;
+  readonly sidebarWidth?: number | undefined;
+}
+
+export function clampSidebarWidth(width: number): number {
+  return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
 }
 
 function clampStoredSideViewWidth(width: number): number {
@@ -430,7 +442,8 @@ export function clampSideViewWidth(width: number, opts?: SideViewClampOptions): 
   if (viewportWidth === undefined || viewportWidth < SIDE_VIEW_DOCK_BREAKPOINT) {
     return clampStoredSideViewWidth(width);
   }
-  const available = viewportWidth - (opts?.sidebarOpen ? SIDEBAR_DOCKED_WIDTH : 0);
+  const available =
+    viewportWidth - (opts?.sidebarOpen ? (opts.sidebarWidth ?? SIDEBAR_DEFAULT_WIDTH) : 0);
   const max = Math.min(
     SIDE_VIEW_MAX_WIDTH,
     Math.max(SIDE_VIEW_MIN_WIDTH, available - SIDE_VIEW_MIN_MAIN_WIDTH),
@@ -438,12 +451,20 @@ export function clampSideViewWidth(width: number, opts?: SideViewClampOptions): 
   return Math.round(Math.min(max, Math.max(SIDE_VIEW_MIN_WIDTH, width)));
 }
 
-function readWidth(): number {
+function readWidth(key: string, fallback: number, clamp: (w: number) => number): number {
   try {
-    const v = Number(localStorage.getItem(SIDE_VIEW_WIDTH_KEY));
-    return Number.isFinite(v) && v > 0 ? clampStoredSideViewWidth(v) : SIDE_VIEW_DEFAULT_WIDTH;
+    const v = Number(localStorage.getItem(key));
+    return Number.isFinite(v) && v > 0 ? clamp(v) : fallback;
   } catch {
-    return SIDE_VIEW_DEFAULT_WIDTH;
+    return fallback;
+  }
+}
+
+function writeWidth(key: string, width: number): void {
+  try {
+    localStorage.setItem(key, String(width));
+  } catch {
+    // ignore
   }
 }
 
@@ -453,6 +474,7 @@ function useStudyState(
   semester: SemesterView | null,
   live: boolean,
   sidebarOpen: boolean,
+  sidebarWidth: number,
 ): StudyStore {
   // ── Materials ──
   const [materials, setMaterials] = useState<ReadonlyArray<CourseMaterial>>([]);
@@ -515,7 +537,7 @@ function useStudyState(
   const [sideView, setSideView] = useState<SideViewState>(() => ({
     open: false,
     maximized: false,
-    width: readWidth(),
+    width: readWidth(SIDE_VIEW_WIDTH_KEY, SIDE_VIEW_DEFAULT_WIDTH, clampStoredSideViewWidth),
     tabs: [],
     activeTabId: null,
     windows: {},
@@ -532,16 +554,12 @@ function useStudyState(
     (maximized: boolean) => setSideView((s) => ({ ...s, maximized, open: true })),
     [],
   );
-  const sidebarOpenRef = useRef(sidebarOpen);
-  sidebarOpenRef.current = sidebarOpen;
+  const sidebarRef = useRef({ sidebarOpen, sidebarWidth });
+  sidebarRef.current = { sidebarOpen, sidebarWidth };
   const setSideViewWidth = useCallback((width: number) => {
-    const next = clampSideViewWidth(width, { sidebarOpen: sidebarOpenRef.current });
+    const next = clampSideViewWidth(width, sidebarRef.current);
     setSideView((s) => (s.width === next ? s : { ...s, width: next }));
-    try {
-      localStorage.setItem(SIDE_VIEW_WIDTH_KEY, String(next));
-    } catch {
-      // ignore
-    }
+    writeWidth(SIDE_VIEW_WIDTH_KEY, next);
   }, []);
 
   const materialsRef = useRef(materials);
@@ -1412,6 +1430,9 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   const [sidebarOpen, setSidebarOpenState] = useState(() =>
     readFlag("hayzen.sidebar", typeof window === "undefined" || window.innerWidth >= 900),
   );
+  const [sidebarWidth, setSidebarWidthState] = useState(() =>
+    readWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT_WIDTH, clampSidebarWidth),
+  );
 
   // ── Study workspace (materials, Side View, composer chips, live annotations) ──
   const study = useStudyState(
@@ -1420,6 +1441,7 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     semester,
     transport.mode === "live" && status.kind === "open",
     sidebarOpen,
+    sidebarWidth,
   );
 
   // ── UI-only state ──
@@ -1448,6 +1470,11 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
   const setSidebarOpen = useCallback((open: boolean) => {
     setSidebarOpenState(open);
     writeFlag("hayzen.sidebar", open);
+  }, []);
+  const setSidebarWidth = useCallback((width: number) => {
+    const next = clampSidebarWidth(width);
+    setSidebarWidthState(next);
+    writeWidth(SIDEBAR_WIDTH_KEY, next);
   }, []);
   const toggleSidebar = useCallback(() => {
     setSidebarOpenState((o) => {
@@ -1482,6 +1509,8 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       setAddDialog,
       sidebarOpen,
       setSidebarOpen,
+      sidebarWidth,
+      setSidebarWidth,
       toggleSidebar,
       paletteOpen,
       setPaletteOpen,
@@ -1499,6 +1528,8 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
       setAddDialog,
       sidebarOpen,
       setSidebarOpen,
+      sidebarWidth,
+      setSidebarWidth,
       toggleSidebar,
       paletteOpen,
       newChatNonce,

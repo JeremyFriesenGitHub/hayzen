@@ -54,10 +54,10 @@ function useLayoutTick(sideKey: string) {
 export function FloatingWindows() {
   const { sideView, dockTab, setWindowRect, setWindowMinimized, raiseWindow, closeTab } =
     useStudy();
-  const { sidebarOpen } = useUi();
+  const { sidebarOpen, sidebarWidth } = useUi();
   const drag = useWindowDrag();
-  useLayoutTick(`${sideView.open}:${sideView.maximized}:${sidebarOpen}`);
-  const effectiveSideWidth = clampSideViewWidth(sideView.width, { sidebarOpen });
+  useLayoutTick(`${sideView.open}:${sideView.maximized}:${sidebarOpen}:${sidebarWidth}`);
+  const effectiveSideWidth = clampSideViewWidth(sideView.width, { sidebarOpen, sidebarWidth });
   const { desk, side } = deskRects();
   /** Where a window is drawn: its snapped spot as the layout is now, else its rect kept inside the work area. */
   const placed = (win: FloatingWindow): WindowRect =>
