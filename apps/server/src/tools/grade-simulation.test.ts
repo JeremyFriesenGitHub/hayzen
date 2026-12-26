@@ -34,6 +34,8 @@ function simulate(
   input: object,
   options: {
     assessments?: object[];
+    grading?: object;
+    canvas?: boolean;
     saved?: boolean;
     changed?: boolean;
     pending?: boolean;
@@ -44,17 +46,25 @@ function simulate(
     : undefined;
   const store = {
     getSemester: async () => ({
-      courses: [{ id: courseId, code: "TEST", universityId: "carleton", syllabus }],
+      courses: [
+        {
+          id: courseId,
+          code: "TEST",
+          universityId: options.canvas ? "utoronto" : "carleton",
+          grading: options.grading,
+          syllabus,
+        },
+      ],
       assessments: options.assessments ?? [midterm, final],
       sources: [
         {
           id: "mark",
           courseId,
-          kind: "brightspace_grade",
+          kind: options.canvas ? "canvas_assignment" : "brightspace_grade",
           title: "Test 1",
           observedAt: "2025-05-01T00:00:00Z",
         },
-        { id: "old", courseId, kind: "syllabus" },
+        { id: "old", courseId, kind: options.canvas ? "canvas_assignment" : "syllabus" },
       ],
       changes: options.pending ? [{ courseId, status: "pending", field: "syllabus" }] : [],
     }),
@@ -83,6 +93,16 @@ describe("simulate_grade", () => {
     expect(next.data).toMatchObject({ estimate: false, simulation: { requiredOnOpen: 97.5 } });
   });
 
+  it("cites only linked Canvas assignments for standing and what-if scores", async () => {
+    for (const input of [{}, { scenarioScores: { exam: 85 } }]) {
+      const result = await simulate(input, { canvas: true });
+      expect(result.sourceIds).toEqual(["mark"]);
+      expect(result.data).toMatchObject({
+        sources: [{ id: "mark", kind: "canvas_assignment", title: "Test 1" }],
+      });
+    }
+  });
+
   it("returns item bounds with no outline and resolves scenario titles to gradebook IDs", async () => {
     const assessments = [{ ...midterm, score: null, state: "submitted" }, final];
     const range = await simulate({ solveFor: "final" }, { assessments });
@@ -102,6 +122,60 @@ describe("simulate_grade", () => {
     expect(scenario.data).toMatchObject({
       openItems: ["Final"],
       simulation: { requiredOnOpen: 52.5 },
+    });
+  });
+
+  it("excludes zero shares from solve targets and uncertainty bounds", async () => {
+    const grading = {
+      categories: [
+        { id: "points", name: "Points", weight: 100, itemWeighting: "weighted", dropLowest: 0 },
+      ],
+    };
+    const assessments = [
+      {
+        ...midterm,
+        score: null,
+        state: "submitted",
+        categoryId: "points",
+        categoryWeight: 60,
+        weight: null,
+      },
+      { ...final, categoryId: "points", categoryWeight: 40, weight: null },
+      {
+        ...final,
+        id: "practice",
+        title: "Practice",
+        categoryId: "points",
+        categoryWeight: 0,
+        weight: 0,
+      },
+    ];
+    const options = { grading, assessments };
+    const range = await simulate({ solveFor: "exam" }, options);
+    expect(range.data).toMatchObject({
+      openItems: ["Test 1", "Final"],
+      bounds: { other: ["Test 1"], otherAtFull: { needed: expect.closeTo(37.5) } },
+    });
+    const single = await simulate({ solveFor: "exam", scenarioScores: { mid: 90 } }, options);
+    expect(single.data).not.toHaveProperty("bounds");
+    expect(single.data).toMatchObject({ simulation: { requiredOnOpen: expect.closeTo(52.5) } });
+    expect((await simulate({ solveFor: "practice" }, options)).data).toHaveProperty("error");
+  });
+
+  it("solves for a zero-weight exam with an independent minimum", async () => {
+    const result = await simulate(
+      { solveFor: "exam", targetPercent: 50 },
+      {
+        grading: { categories: [], minimumExam: { assessmentId: "exam", score: 65 } },
+        assessments: [
+          { ...midterm, weight: 100 },
+          { ...final, weight: 0 },
+        ],
+      },
+    );
+    expect(result.data).toMatchObject({
+      openItems: ["Final"],
+      simulation: { requiredOnOpen: expect.closeTo(65), projectedFinal: null },
     });
   });
 

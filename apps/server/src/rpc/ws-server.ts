@@ -7,7 +7,8 @@ import {
 } from "../sync/tailscale-tls.js";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { workspaceBinding } from "../db/offline-notebook.js";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -267,6 +268,11 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
   let boundPort = 0;
   let lanServer: Server | HttpsServer | null = null;
+  let startupRetry: NodeJS.Timeout | undefined;
+  const cancelStartupRetry = () => {
+    clearTimeout(startupRetry);
+    startupRetry = undefined;
+  };
   let renewalTimer: NodeJS.Timeout | undefined;
   let tlsTarget: Omit<LanTarget, "url"> | null = null;
   let lanTransportError: string | null = null;
@@ -424,8 +430,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         });
         try {
           lanBoundPort = await listenOn(srv, preferred, tls.bindAddress);
-        } catch {
-          throw new Error(TLS_PAIRING_LISTEN_ERROR);
+        } catch (cause) {
+          throw new Error(TLS_PAIRING_LISTEN_ERROR, { cause });
         }
         tlsTarget = { address: tls.hostname, label: "Secure Wi-Fi", kind: "other" };
         lanServer = srv;
@@ -452,7 +458,15 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           err instanceof Error && err.message === TLS_PAIRING_LISTEN_ERROR
             ? TLS_PAIRING_LISTEN_ERROR
             : COMPANION_TLS_SETUP_ERROR;
-        throw new HayzenRpcError("Unavailable", lanTransportError);
+        const code = (
+          err instanceof Error ? (err.cause as NodeJS.ErrnoException | undefined) : undefined
+        )?.code;
+        const transient = code === "EADDRNOTAVAIL" || code === "ENETDOWN" || code === "ENETUNREACH";
+        throw new HayzenRpcError(
+          "Unavailable",
+          lanTransportError,
+          transient ? "interface-unavailable" : undefined,
+        );
       }
       return;
     }
@@ -479,6 +493,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       }
       deviceSockets.clear();
     }
+    cancelStartupRetry();
     clearInterval(renewalTimer);
     renewalTimer = undefined;
     const srv = lanServer;
@@ -522,10 +537,29 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     lanTransition = next.catch(() => undefined);
     return next;
   };
-  const setLanEnabled = (enabled: boolean): Promise<void> =>
+  const startSecureLan = async (attempt = 0): Promise<void> => {
+    try {
+      await enableLan();
+    } catch (error) {
+      const delay = [2000, 5000, 10000, 20000, 40000][attempt];
+      if (!delay || !(error instanceof HayzenRpcError) || error.details !== "interface-unavailable")
+        return;
+      const timer = setTimeout(() => {
+        void transition(async () => {
+          if (startupRetry !== timer || !tlsRequired || lanActive()) return;
+          await startSecureLan(attempt + 1);
+        });
+      }, delay).unref();
+      startupRetry = timer;
+    }
+  };
+  const setLanEnabled = (enabled: boolean, requireHttps = false): Promise<void> =>
     transition(async () => {
       if (enabled) {
+        if (requireHttps && !tlsRequired)
+          throw new HayzenRpcError("Conflict", "Secure pairing settings changed.");
         await enableLan();
+        cancelStartupRetry();
       } else {
         await stopLanListener(true);
         if (lanMarker) rmSync(lanMarker, { force: true });
@@ -670,7 +704,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           if (typeof body.enabled !== "boolean") {
             throw new HayzenRpcError("Invalid", "enabled must be a boolean.");
           }
-          await setLanEnabled(body.enabled);
+          await setLanEnabled(body.enabled, body.requireHttps === true);
           return lanStatusPayload();
         }
         case "POST /pair/grant": {
@@ -706,7 +740,13 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
               "Unauthorized",
               "Only a paired device can ask for an install link.",
             );
-          const ticket = pairing.createInstallTicket(principal.device.deviceId);
+          const body = await readSmallJsonBody(req);
+          if (authenticateFor(surface, presentedTokenOf(req))?.kind !== "device")
+            throw new HayzenRpcError("Unauthorized", "Device not paired.");
+          const ticket = pairing.createInstallTicket(
+            principal.device.deviceId,
+            typeof body.ticket === "string" ? body.ticket : undefined,
+          );
           return { ticket: ticket.code, expiresAt: ticket.expiresAt };
         }
         case "POST /pair/redeem": {
@@ -728,13 +768,20 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         case "GET /devices":
           requireDesktop();
           return { devices: pairing.listDevices() };
+        case "DELETE /pair/session":
         case "DELETE /devices/:id": {
-          requireDesktop();
           let deviceId: string;
-          try {
-            deviceId = decodeURIComponent(path.slice("/devices/".length));
-          } catch {
-            throw new HayzenRpcError("Invalid", "Malformed device id.");
+          if (route === "DELETE /pair/session") {
+            if (principal?.kind !== "device")
+              throw new HayzenRpcError("Unauthorized", "Device not paired.");
+            deviceId = principal.device.deviceId;
+          } else {
+            requireDesktop();
+            try {
+              deviceId = decodeURIComponent(path.slice("/devices/".length));
+            } catch {
+              throw new HayzenRpcError("Invalid", "Malformed device id.");
+            }
           }
           const revoked = pairing.revokeDevice(deviceId);
           if (!revoked) throw new HayzenRpcError("NotFound", `Device ${deviceId} not found.`);
@@ -985,9 +1032,20 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       socketPrincipals.set(ws, principal);
       if (principal.kind === "device") {
         const set = deviceSockets.get(principal.device.deviceId) ?? new Set<WebSocket>();
+        let alive = true;
+        ws.on("pong", () => {
+          alive = true;
+        });
+        const heartbeat = setInterval(() => {
+          if (!alive) return ws.terminate();
+          if (ws.readyState !== ws.OPEN) return;
+          alive = false;
+          ws.ping();
+        }, 60_000).unref();
         set.add(ws);
         deviceSockets.set(principal.device.deviceId, set);
         ws.once("close", () => {
+          clearInterval(heartbeat);
           set.delete(ws);
           if (set.size === 0 && deviceSockets.get(principal.device.deviceId) === set) {
             deviceSockets.delete(principal.device.deviceId);
@@ -1354,7 +1412,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
   if (deps.lanEnabled) {
     if (tlsRequired) {
       // Keep the desktop and Settings reachable if the configured TLS listener cannot start.
-      await enableLan().catch(() => undefined);
+      await startSecureLan();
     } else {
       await startLanListener();
     }
@@ -1383,6 +1441,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     getLanPort: () => activeLanPort() || null,
     isLanEnabled: lanActive,
     async close() {
+      cancelStartupRetry();
       backgroundSync?.close();
       unsubCache();
       blobMetaCache.clear();
@@ -1465,10 +1524,7 @@ async function dispatchUnary(
     if (ctx.principal.kind !== "device")
       throw new HayzenRpcError("Unauthorized", "Pin offline notebooks from a paired companion.");
     const workspace = await store.offlineWorkspaceGeneration();
-    const binding = createHash("sha256")
-      .update(JSON.stringify([workspace, ctx.principal.device.deviceId]))
-      .digest("hex");
-    return binding;
+    return workspaceBinding(workspace, ctx.principal.device.deviceId);
   };
 
   switch (method) {
@@ -1578,13 +1634,17 @@ async function dispatchUnary(
                   onProgress: brightspace.emitProgress,
                 }),
               )
-            : await reportSync(ctx.deps, id, "lms", signal, () => brightspace.syncNow(id, signal));
+            : await reportSync(ctx.deps, id, "lms", signal, () => {
+                const sync = () => brightspace.syncNow(id, signal);
+                return brightspace.runExclusiveOperation?.(sync) ?? sync();
+              });
         if (!signal.aborted) ctx.schedulePrefetch(universityId);
         return result;
       });
     case "brightspace.status":
       return brightspace.status();
     case "brightspace.disconnect":
+      store.abortSyncs();
       await ctx.cancelPrefetch();
       return brightspace.disconnect();
 
@@ -1823,7 +1883,7 @@ async function dispatchUnary(
     case "notebooks.create": {
       const offline = input.offline as { binding: string; id: string } | undefined;
       if (offline && offline.binding !== (await offlineBinding()))
-        throw new HayzenRpcError("Conflict", "Workspace changed.");
+        throw new HayzenRpcError("Conflict", "Workspace changed.", "workspace-changed");
       return createNotebook(store, input as never);
     }
     case "notebooks.update":
@@ -1856,9 +1916,21 @@ async function dispatchUnary(
     case "annotations.list":
       return store.listAnnotations(input as never);
     case "annotations.upsert":
-      return store.upsertAnnotation(input as never);
-    case "annotations.delete":
-      return store.deleteAnnotation(input.id as never, input.deviceId as string | undefined);
+    case "annotations.delete": {
+      if (ctx.principal.kind === "device" && !input.binding)
+        throw new HayzenRpcError(
+          "Conflict",
+          "Verify this workspace before syncing ink.",
+          "workspace-changed",
+        );
+      return method === "annotations.upsert"
+        ? store.upsertAnnotation(input as never)
+        : store.deleteAnnotation(
+            input.id as never,
+            input.deviceId as string | undefined,
+            input.binding as string | undefined,
+          );
+    }
 
     case "flashcards.list":
       return store.listFlashcards(input as never);
@@ -1867,7 +1939,7 @@ async function dispatchUnary(
     case "flashcards.review": {
       const offline = input.offline as { binding: string; reviewedAt: string } | undefined;
       if (offline && offline.binding !== (await offlineBinding()))
-        throw new HayzenRpcError("Conflict", "Workspace changed.");
+        throw new HayzenRpcError("Conflict", "Workspace changed.", "workspace-changed");
       return store.reviewFlashcard(input.id as never, input.rating as never, offline?.reviewedAt);
     }
     case "flashcards.delete":
