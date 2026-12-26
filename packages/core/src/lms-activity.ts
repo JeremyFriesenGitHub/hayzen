@@ -480,7 +480,8 @@ export function isLmsReported(
 /**
  * Merge a freshly synced assessment over the stored one. The LMS wins on everything it reports;
  * what only the student knows survives: their notes, an excusal, a hand-entered score or weight,
- * and a manual "submitted" on items the LMS does not track, unless the instructor marks one missing.
+ * a grade they dropped or kept, and a manual "submitted" on items the LMS does not track, unless the
+ * instructor marks one missing.
  */
 export function mergeSyncedAssessment(
   prev: Assessment | undefined,
@@ -502,8 +503,17 @@ export function mergeSyncedAssessment(
     else if (!fresh.submissionTracked && fresh.state !== "missing" && prev.state === "submitted")
       state = "submitted";
   }
+  const { drop: lmsDrop, ...reported } = fresh;
+  const drop = lmsDrop
+    ? prev.drop === "kept"
+      ? "kept"
+      : lmsDrop
+    : prev.drop === "student"
+      ? "student"
+      : undefined;
   return {
-    ...fresh,
+    ...reported,
+    ...(drop ? { drop } : {}),
     score,
     state,
     weight: fresh.weight ?? prev.weight,

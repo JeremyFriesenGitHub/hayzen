@@ -301,6 +301,26 @@ describe("Undoing an approved score", () => {
   });
 });
 
+describe("dropping a grade by hand", () => {
+  it("is stored, undone, and leaves the score alone", async () => {
+    const store = createSqliteSemesterStore({ dataDir: makeTempDir() });
+    try {
+      const { assessments } = await store.getSemester();
+      const { id, score } = assessments.find((a) => a.score !== null)!;
+      const now = async () => (await store.getSemester()).assessments.find((a) => a.id === id)!;
+
+      await store.updateAssessment({ id, dropped: true });
+      expect(await now()).toMatchObject({ score, state: "graded", drop: "student" });
+      await store.updateAssessment({ id, notes: "Best 3 of 4" });
+      expect((await now()).drop).toBe("student");
+      await store.updateAssessment({ id, dropped: false });
+      expect((await now()).drop).toBeUndefined();
+    } finally {
+      await store.close();
+    }
+  });
+});
+
 describe("LMS due date proposals", () => {
   const due = (date: string) => ({ date, tz: "America/Toronto", dateOnly: true });
 

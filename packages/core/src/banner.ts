@@ -565,7 +565,7 @@ function isMeetingTimesTable(tbl: string): boolean {
  */
 export function parseBannerDetailSchedule(
   html: string,
-  courseIdLookup?: (courseCode: string) => CourseId,
+  courseIdLookup?: (courseCode: string, section: string) => CourseId,
 ): ParsedBannerCourseDetail[] {
   const tables = extractTables(html);
   const results: ParsedBannerCourseDetail[] = [];
@@ -609,7 +609,7 @@ export function parseBannerDetailSchedule(
     const credits = Number.parseFloat(meta.get("credits") ?? "0") || 0;
     const status = meta.get("status") ?? "";
     const courseId =
-      courseIdLookup?.(courseCode) ??
+      courseIdLookup?.(courseCode, section) ??
       (`course_banner_${courseCode.toLowerCase().replace(/[^a-z0-9]+/g, "")}` as CourseId);
 
     const meetings: ClassMeeting[] = [];
@@ -725,7 +725,7 @@ export function parseCarletonExamSchedule(
   html: string,
   opts?: {
     readonly sourceId?: SourceId;
-    readonly courseIdLookup?: (courseCode: string) => CourseId | undefined;
+    readonly courseIdLookup?: (courseCode: string, section?: string) => CourseId | undefined;
   },
 ): ExamEvent[] {
   const tables = extractTables(html);
@@ -785,7 +785,7 @@ export function parseCarletonExamSchedule(
       const delivery: ExamEvent["delivery"] =
         loc && /on\s*line/i.test(loc) ? "online" : !loc || /^tba$/i.test(loc) ? "tba" : "in_person";
       const alternate = /^yes$/i.test(get(iAlt));
-      const courseId = opts?.courseIdLookup?.(courseCode);
+      const courseId = opts?.courseIdLookup?.(courseCode, section);
 
       const baseExamId = `exam_${termCode ?? "cur"}_${crn ?? courseCode.replace(/\s+/g, "")}_${date}`;
       const examDup = exams.filter(

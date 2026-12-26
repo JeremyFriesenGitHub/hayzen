@@ -14,7 +14,7 @@ import {
   deferralGuides,
   checkExamConflicts,
   computeWorkloadHeatmap,
-  normalizeCourseCode,
+  examCourse,
   rankStudyRoi,
 } from "@hayzen/core";
 import type { HayzenToolDef } from "./registry.js";
@@ -550,9 +550,7 @@ export const STUDY_TOOLS = [
       if (!course)
         return { data: { error: "Course not found." }, sourceIds: [], summary: "Course not found" };
       const meetings = semester.meetings.filter((m) => m.courseId === courseId);
-      const exams = semester.exams.filter(
-        (e) => normalizeCourseCode(e.courseCode) === normalizeCourseCode(course.code),
-      );
+      const exams = semester.exams.filter((e) => examCourse(semester, e)?.id === course.id);
       const upcoming = semester.assessments
         .filter(
           (a) =>

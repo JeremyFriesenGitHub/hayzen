@@ -633,6 +633,7 @@ function combine(members: ReadonlyArray<ActivityCandidate>): Assessment {
     categoryWeight: _categoryWeight,
     feedback: _feedback,
     displayedGrade: _displayed,
+    drop: _drop,
     rawTitle: _rawTitle,
     ...base
   } = lead;
@@ -655,6 +656,7 @@ function combine(members: ReadonlyArray<ActivityCandidate>): Assessment {
       : {}),
     score: graded?.score ?? null,
     ...(displayedGrade ? { displayedGrade } : {}),
+    ...(graded?.drop ? { drop: graded.drop } : {}),
     ...(feedback ? { feedback } : {}),
     state,
     sourceIds: [...new Set(all.flatMap((a) => a.sourceIds))],

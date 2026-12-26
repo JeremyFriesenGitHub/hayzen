@@ -435,7 +435,15 @@ export function computeTrustedWeights(
 ): Map<string, number> {
   const shares = new Map<string, number>();
   if (book.system !== "weighted") return shares;
-  if (book.categories === null && rows.some((r) => r.GradeObjectType === 9)) return shares;
+  if (book.categories === null && rows.some((r) => r.GradeObjectType === 9)) {
+    // Without the categories, an item's weight could be a share of its category. It is a share of the course only
+    // if the items add up to what their category rows are worth: 23 / 23 + 0 / 0 in a category of 46.
+    const sum = (type: number) =>
+      rows
+        .filter((r) => r.GradeObjectType === type)
+        .reduce((n, r) => n + (finiteNum(r.WeightedDenominator) ?? 0), 0);
+    if (sum(9) <= 0 || Math.abs(sum(1) - sum(9)) > 0.5) return shares;
+  }
 
   const inCategory = new Map<string, number | null>();
   for (const c of book.categories ?? []) {
@@ -473,6 +481,61 @@ export function computeTrustedWeights(
     }
   }
   return total > 100.5 ? new Map() : shares;
+}
+
+/** "Test 4" → "test": the series a numbered item belongs to. Practice and bonus work is in none. */
+function gradeSeries(name: string): string | null {
+  if (/\b(?:practice|bonus|optional|ungraded|sample|extra)\b/i.test(name)) return null;
+  const base = /^(\D*?)[\s#:._-]*\d+\b/.exec(name)?.[1]?.trim().toLowerCase();
+  return base ? base : null;
+}
+
+const pointsPercent = (r: Record<string, unknown>): number | null => {
+  const n = finiteNum(r.PointsNumerator);
+  const d = finiteNum(r.PointsDenominator);
+  return n !== null && d !== null && d > 0 && n >= 0 && n <= d * 1.5
+    ? Math.round((n / d) * 10_000) / 100
+    : null;
+};
+
+/**
+ * Grade ids Brightspace dropped. It sends no "dropped" flag: the grade keeps its points and gets 0 / 0 weight, which
+ * is also what an item outside the final grade looks like. So a drop also needs a sibling that does count: one in
+ * the same category when that category drops grades, or, for students who can't read the categories, one in the same
+ * numbered series ("Test 1" beside "Test 4") with none of them scoring lower.
+ */
+export function findDroppedGradeIds(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  book: GradebookMeta,
+  modeledDropLowestIds?: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const dropped = new Set<string>();
+  if (book.system !== "weighted") return dropped;
+  const categoryOf = new Map((book.categories ?? []).flatMap((c) => c.items.map((i) => [i.id, c])));
+  const graded = rows.flatMap((r) => {
+    const score = r.GradeObjectType === 1 ? pointsPercent(r) : null;
+    if (score === null || r.GradeObjectIdentifier == null || typeof r.GradeObjectName !== "string")
+      return [];
+    const weightless =
+      (finiteNum(r.WeightedDenominator) ?? 0) === 0 && (finiteNum(r.WeightedNumerator) ?? 0) === 0;
+    const id = String(r.GradeObjectIdentifier);
+    return [{ id, score, weightless, series: gradeSeries(r.GradeObjectName) }];
+  });
+  for (const g of graded) {
+    if (!g.weightless) continue;
+    const category = categoryOf.get(g.id);
+    if (category) {
+      if (modeledDropLowestIds?.has(g.id)) continue;
+      const counts = category.items.find((i) => i.id === g.id)?.counts && !category.excluded;
+      const sibling = graded.some((o) => !o.weightless && categoryOf.get(o.id) === category);
+      if (counts && category.drops > 0 && sibling) dropped.add(g.id);
+      continue;
+    }
+    const counting = graded.filter((o) => !o.weightless && o.series === g.series);
+    if (g.series && counting.length > 0 && counting.every((o) => o.score >= g.score))
+      dropped.add(g.id);
+  }
+  return dropped;
 }
 
 function unwrapList(raw: unknown): Record<string, unknown>[] {
@@ -752,6 +815,20 @@ export function parseCourseBrightspacePayload(input: {
   const effectiveBook: GradebookMeta = input.gradebook ?? { system: "unknown", categories: null };
   const trustedWeights = computeTrustedWeights(gradeRows, effectiveBook);
   const builtGrading = buildBrightspaceGradingRules(effectiveBook, orgId);
+  // Categories already modeled with a drop-lowest rule recompute drops dynamically during simulation;
+  // tagging an item with `drop: "lms"` there would freeze it as dropped even if future work scores lower.
+  const modeledDropLowestIds = new Set<string>();
+  if (builtGrading.grading) {
+    for (const c of effectiveBook.categories ?? []) {
+      if (c.excluded || c.dropLowest <= 0 || c.drops !== c.dropLowest) continue;
+      for (const item of c.items) {
+        if (item.counts && builtGrading.categoryByGradeId.has(item.id)) {
+          modeledDropLowestIds.add(item.id);
+        }
+      }
+    }
+  }
+  const droppedIds = findDroppedGradeIds(gradeRows, effectiveBook, modeledDropLowestIds);
 
   // Link any existing dropbox/quiz assessments that match a Brightspace category item by title
   for (const a of assessments) {
@@ -773,10 +850,8 @@ export function parseCourseBrightspacePayload(input: {
     const idStr = String(r.GradeObjectIdentifier);
     const n = finiteNum(r.PointsNumerator);
     const d = finiteNum(r.PointsDenominator);
-    const score =
-      r.GradeObjectType === 1 && n !== null && d !== null && d > 0 && n >= 0 && n <= d * 1.5
-        ? Math.round((n / d) * 10_000) / 100
-        : null;
+    const score = r.GradeObjectType === 1 ? pointsPercent(r) : null;
+    const drop = droppedIds.has(idStr) ? { drop: "lms" as const } : {};
     const displayedGrade =
       typeof r.DisplayedGrade === "string" ? htmlToPlainText(r.DisplayedGrade).slice(0, 120) : "";
     const feedback = extractRichText(r.Comments).slice(0, 4000);
@@ -826,6 +901,7 @@ export function parseCourseBrightspacePayload(input: {
         (match as { state: Assessment["state"] }).state = "graded";
       }
       if (displayedGrade) (match as { displayedGrade?: string }).displayedGrade = displayedGrade;
+      Object.assign(match, drop);
       if (weight !== null) (match as { weight: number | null }).weight = weight;
       if (catLink) {
         (match as { categoryId?: CategoryId }).categoryId = catLink.categoryId;
@@ -848,6 +924,7 @@ export function parseCourseBrightspacePayload(input: {
           : {}),
         score,
         ...(displayedGrade ? { displayedGrade } : {}),
+        ...drop,
         ...(feedback ? { feedback } : {}),
         state: score !== null ? "graded" : "upcoming",
         sourceIds: [srcId],

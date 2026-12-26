@@ -19,12 +19,12 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
 import { onFlashcardsChanged } from "~/lib/flashcardEvents";
 import { EvidencePanel } from "~/components/EvidenceMargin";
+import { ResizeHandle } from "~/components/ResizeHandle";
 import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel } from "~/components/ui/collapsible";
 import { SurfaceLauncher } from "./SurfaceLauncher";
@@ -135,7 +135,7 @@ function SideViewTab({ tab, active }: { readonly tab: SideTab; readonly active: 
     setWindowMinimized,
     raiseWindow,
   } = useStudy();
-  const { sidebarOpen } = useUi();
+  const { sidebarOpen, sidebarWidth } = useUi();
   const win = sideView.windows[tab.id];
   const front =
     win &&
@@ -155,7 +155,7 @@ function SideViewTab({ tab, active }: { readonly tab: SideTab; readonly active: 
       if (!far) return;
       stop();
       const at = { x: ev.clientX, y: ev.clientY };
-      const effectiveWidth = clampSideViewWidth(sideView.width, { sidebarOpen });
+      const effectiveWidth = clampSideViewWidth(sideView.width, { sidebarOpen, sidebarWidth });
       const rect = newWindowRect(effectiveWidth, at);
       floatTab(tab.id, rect);
       beginWindowDrag({
@@ -606,88 +606,6 @@ function LiveDeviceControl({
   );
 }
 
-/** Pointer + keyboard resize on the panel's left edge (RightPanelResizeHandle, t3code MIT). */
-function ResizeHandle({
-  width,
-  clamp,
-  onLive,
-  onCommit,
-}: {
-  readonly width: number;
-  readonly clamp: (w: number) => number;
-  readonly onLive: (w: number | null) => void;
-  readonly onCommit: (w: number) => void;
-}) {
-  const drag = useRef<{ readonly x: number; readonly w: number; last: number } | null>(null);
-  const onLiveRef = useRef(onLive);
-  onLiveRef.current = onLive;
-  useEffect(
-    () => () => {
-      if (drag.current) {
-        drag.current = null;
-        document.documentElement.style.cursor = "";
-        onLiveRef.current(null);
-      }
-    },
-    [],
-  );
-  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, w: width, last: width };
-    document.documentElement.style.cursor = "col-resize";
-  };
-  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (!d) return;
-    d.last = clamp(d.w + (d.x - e.clientX));
-    onLive(d.last);
-  };
-  const end = (e: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (!d) return;
-    drag.current = null;
-    document.documentElement.style.cursor = "";
-    if (e.currentTarget.hasPointerCapture(e.pointerId))
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    onCommit(d.last);
-    onLive(null);
-  };
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const step = e.shiftKey ? 64 : 24;
-    if (e.key === "ArrowLeft") onCommit(clamp(width + step));
-    else if (e.key === "ArrowRight") onCommit(clamp(width - step));
-    else if (e.key === "Home") onCommit(clamp(SIDE_VIEW_DEFAULT_WIDTH));
-    else return;
-    e.preventDefault();
-  };
-  return (
-    <div
-      role="separator"
-      aria-label="Resize Side View"
-      aria-orientation="vertical"
-      aria-valuemin={SIDE_VIEW_MIN_WIDTH}
-      aria-valuemax={clamp(SIDE_VIEW_MAX_WIDTH)}
-      aria-valuenow={width}
-      tabIndex={0}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={end}
-      onPointerCancel={end}
-      onDoubleClick={() => onCommit(clamp(SIDE_VIEW_DEFAULT_WIDTH))}
-      onKeyDown={onKeyDown}
-      title="Drag to resize · double-click to reset"
-      className="group absolute inset-y-0 left-0 z-40 w-1 -translate-x-1/2 cursor-col-resize touch-none select-none outline-none max-lg:hidden any-pointer-coarse:w-2"
-    >
-      <span
-        aria-hidden
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-transparent transition-colors duration-150 group-hover:bg-border group-focus-visible:bg-primary/60 group-active:bg-primary/60"
-      />
-    </div>
-  );
-}
-
 export function TabContent({
   tab,
   active,
@@ -724,7 +642,7 @@ export function SideView({ desk = false }: { readonly desk?: boolean }) {
     activateTab,
   } = useStudy();
   const { mode } = useHayzen();
-  const { sidebarOpen } = useUi();
+  const { sidebarOpen, sidebarWidth } = useUi();
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === "undefined" ? 1440 : window.innerWidth,
@@ -760,7 +678,8 @@ export function SideView({ desk = false }: { readonly desk?: boolean }) {
   }, [sideView.open, sideView.maximized]);
 
   if (!open) return null;
-  const clampWidth = (w: number) => clampSideViewWidth(w, { viewportWidth, sidebarOpen });
+  const clampWidth = (w: number) =>
+    clampSideViewWidth(w, { viewportWidth, sidebarOpen, sidebarWidth });
   const dockedWidth = clampWidth(sideView.width);
   const width = liveWidth ?? dockedWidth;
   const maximized = desk || sideView.maximized;
@@ -815,10 +734,16 @@ export function SideView({ desk = false }: { readonly desk?: boolean }) {
     >
       {!maximized && !windowFilled && (
         <ResizeHandle
+          label="Resize Side View"
+          edge="left"
           width={width}
+          min={SIDE_VIEW_MIN_WIDTH}
+          max={clampWidth(SIDE_VIEW_MAX_WIDTH)}
+          defaultWidth={SIDE_VIEW_DEFAULT_WIDTH}
           clamp={clampWidth}
           onLive={setLiveWidth}
           onCommit={setSideViewWidth}
+          className="max-lg:hidden"
         />
       )}
       <div className="flex h-10 flex-none items-center gap-1 border-b border-border/70 pl-2 pr-1.5">

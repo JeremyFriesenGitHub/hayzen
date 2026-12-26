@@ -91,6 +91,7 @@ function withShellGrade(listed: Assessment, other: Assessment): Assessment {
           score: other.score,
           state: other.state,
           weight: listed.weight ?? other.weight,
+          ...(other.drop ? { drop: other.drop } : {}),
           ...(other.displayedGrade ? { displayedGrade: other.displayedGrade } : {}),
           ...(other.feedback ? { feedback: other.feedback } : {}),
         }
@@ -655,9 +656,12 @@ export function createBrightspaceService(deps: {
             fiveDigitCourseCodes,
             timetableOmitsOnlineCourses: uni.timetableOmitsOnlineCourses ?? false,
           });
-          const courses: Course[] = courseGroups.map((g, idx) =>
-            enrollmentToCourse(g.primary, idx, universityId),
-          );
+          const courses: Course[] = courseGroups.map((g, idx) => {
+            const course = enrollmentToCourse(g.primary, idx, universityId);
+            return g.section
+              ? { ...course, code: `${course.code}${g.section}`, name: g.primary.name }
+              : course;
+          });
           // Never carry a prior attempt's user-approved due date into a new term
           // just because a provider happens to reuse its assessment ID.
           const priorTerm =
@@ -862,6 +866,15 @@ export function createBrightspaceService(deps: {
             };
             allSources.push(...parsed.sources);
             retiredAssessments.push(...parsed.absorbed);
+            // An earlier sync may have stored this section's work under the other one, as if it were its lab.
+            if (group.section) {
+              for (const { id } of parsed.assessments) {
+                retiredAssessments.push({
+                  id: `${id}_c${group.primary.orgId}` as Assessment["id"],
+                  into: id,
+                });
+              }
+            }
             const courseAnnouncements: Announcement[] = [...parsed.announcements];
             const seenAnnSignatures = new Set(
               courseAnnouncements.map((a) => `${a.title.trim().toLowerCase()}|${a.postedAt}`),
