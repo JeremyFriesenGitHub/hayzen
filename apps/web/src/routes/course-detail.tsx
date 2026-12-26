@@ -82,7 +82,7 @@ import { openExternal } from "~/lib/external";
 import { findNextClass, minutesLabel } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import {
-  defaultGroupOpen,
+  foldersStartClosed,
   ImportButton,
   MaterialFolder,
   materialMatches,
@@ -991,7 +991,7 @@ function MaterialsSection({ course }: { readonly course: Course }) {
     );
     return organizeCourseMaterials(filtered, { mode, courseCode: course.code });
   }, [list, query, activeCategory, categoryOf, mode, course.code]);
-  const openState = useGroupOpenState(defaultGroupOpen(groups.length), filtering);
+  const openState = useGroupOpenState(foldersStartClosed, filtering);
   const allOpen = groups.every((g, i) => openState.isOpen(g.id, i));
   const organized = list.length >= 4;
 
