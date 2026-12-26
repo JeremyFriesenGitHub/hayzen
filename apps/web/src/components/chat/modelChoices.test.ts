@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { modelChoices } from "./providers";
+import { modelChoices, modelCostNote } from "./providers";
+
+describe("modelCostNote", () => {
+  it("warns that Fable in Claude Code can use paid credits, by alias or exact ID", () => {
+    expect(modelCostNote("claude_cli", "fable")).toMatch(/paid usage credits/);
+    expect(modelCostNote("claude_cli", "claude-fable-5-2")).toMatch(/paid usage credits/);
+  });
+  it("says nothing for other models or for a student's own API key", () => {
+    expect(modelCostNote("claude_cli", "opus")).toBeNull();
+    expect(modelCostNote("claude_cli", "default")).toBeNull();
+    expect(modelCostNote("anthropic", "claude-fable-5-2")).toBeNull();
+  });
+});
 
 describe("model picker catalog", () => {
   it("uses the IDs returned by an available provider, not stale saved choices", () => {

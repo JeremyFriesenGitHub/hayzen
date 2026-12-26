@@ -16,7 +16,7 @@ import type { SecretStore, SemesterStore } from "../interfaces.js";
 import { CHATGPT_SECRET_KEY } from "./chatgpt-oauth.js";
 import { createAiService, providerKeySecret } from "./service.js";
 import { createLanguageModel, type ModelFactory } from "./providers.js";
-import { parseCliToolCall, effortArgs, streamLocalCliChat } from "./local-cli.js";
+import { parseCliToolCall, effortArgs, probeLocalCli, streamLocalCliChat } from "./local-cli.js";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -803,6 +803,47 @@ it("accepts only standalone structured local tool requests", () => {
   expect(parseCliToolCall("Example: " + request)).toBeNull();
   expect(parseCliToolCall(request + " trailing text")).toBeNull();
 });
+
+it.skipIf(process.platform === "win32")(
+  "offers Fable for Claude Code and passes its alias to the CLI",
+  async () => {
+    const home = mkdtempSync(join(tmpdir(), "hayzen-cli-home-"));
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    const script = join(bin, "claude");
+    // Answers --version, and otherwise replies with the --model it was given.
+    writeFileSync(
+      script,
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes("--version")) console.log("2.1.358 (Claude Code)");
+else console.log(JSON.stringify({ type: "result", result: args[args.indexOf("--model") + 1] }));
+`,
+    );
+    chmodSync(script, 0o755);
+    vi.stubEnv("HOME", home);
+    try {
+      const probe = await probeLocalCli("claude_cli");
+      expect(probe).toMatchObject({ ok: true });
+      expect(probe.models).toEqual(["default", "sonnet", "opus", "haiku", "fable"]);
+      let reply = "";
+      for await (const delta of streamLocalCliChat({
+        id: "claude_cli",
+        model: "fable",
+        systemPrompt: "",
+        contextText: "",
+        history: [],
+        prompt: "hi",
+        signal: AbortSignal.timeout(10_000),
+      }))
+        reply += delta;
+      expect(reply).toBe("fable");
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
 
 describe("local CLI streaming", () => {
   const askAntigravity = async () => {

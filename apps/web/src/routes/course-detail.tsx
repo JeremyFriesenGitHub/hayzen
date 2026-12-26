@@ -12,6 +12,7 @@ import {
   brightspaceQuizzesListUrl,
   classifyMaterialCategory,
   classifyUrgency,
+  isOpenGradeItem,
   isPastWork,
   dueSortKeyMs,
   evaluateCourseGrades,
@@ -82,7 +83,7 @@ import { openExternal } from "~/lib/external";
 import { findNextClass, minutesLabel } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import {
-  defaultGroupOpen,
+  foldersStartClosed,
   ImportButton,
   MaterialFolder,
   materialMatches,
@@ -738,14 +739,13 @@ function AssessmentTable(props: {
 }
 
 // ── Live deterministic grade simulator (runs @hayzen/core on the client) ─────
-function Simulator({
+export function Simulator({
   course,
   items,
 }: {
   readonly course: Course;
   readonly items: ReadonlyArray<Assessment>;
 }) {
-  const now = useNow();
   const [target, setTarget] = useState(80);
   const { transport, settings } = useHayzen();
   const [used, setUsed] = useState(false);
@@ -770,15 +770,7 @@ function Simulator({
     [course, items, target, scenario],
   );
   const sim = result.simulation;
-  const open =
-    result.planInputs ??
-    items.filter(
-      (a) =>
-        a.score === null &&
-        a.state !== "excused" &&
-        a.state !== "missed" &&
-        !classifyUrgency(a, now).missed,
-    );
+  const open = result.planInputs ?? items.filter((a) => isOpenGradeItem(course, a));
   const letter = universityLetterGrade(target, course.universityId);
   const letters = getUniversity(course.universityId).letterGrades;
   const finalLetter = universityLetterGrade(sim.projectedFinal, course.universityId, true);
@@ -1013,7 +1005,7 @@ function MaterialsSection({ course }: { readonly course: Course }) {
     );
     return organizeCourseMaterials(filtered, { mode, courseCode: course.code });
   }, [list, query, activeCategory, categoryOf, mode, course.code]);
-  const openState = useGroupOpenState(defaultGroupOpen(groups.length), filtering);
+  const openState = useGroupOpenState(foldersStartClosed, filtering);
   const allOpen = groups.every((g, i) => openState.isOpen(g.id, i));
   const organized = list.length >= 4;
 
@@ -1581,7 +1573,6 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
             title="Graded"
             items={graded}
             collapsible
-            defaultOpen={graded.length <= 8}
             badge={
               gradedAverage !== null ? (
                 <span className="nums text-fg-subtle" title="Plain average of these scores">
