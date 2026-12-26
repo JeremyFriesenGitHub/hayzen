@@ -731,7 +731,8 @@ export function extractRegisteredCourseCodes(input: {
       if (ex.date >= termStart && delta >= -21 && delta <= 125) {
         const norm = normalizeCourseCode(ex.courseCode);
         // "COMP 4900D" is section D of COMP 4900, which is the code a course shell gives.
-        const named = /\d{4}[A-Z]$/.test(norm) && norm.endsWith(ex.section ?? "?");
+        const sec = (ex.section ?? "").trim().toUpperCase();
+        const named = Boolean(sec) && /\d{4}[A-Z]$/.test(norm) && norm.endsWith(sec);
         if (norm) codes.add(named ? norm.slice(0, -1) : norm);
       }
     }

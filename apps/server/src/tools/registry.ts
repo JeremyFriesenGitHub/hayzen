@@ -421,7 +421,10 @@ const BASE_TOOLS = [
         const base = normalizeCourseCode(courseCode);
         const sections = semester.courses
           .map((c) => c.code)
-          .filter((code) => /^[A-Z]$/.test(normalizeCourseCode(code).replace(base, "")))
+          .filter((code) => {
+            const norm = normalizeCourseCode(code);
+            return norm.startsWith(base) && /^[A-Z]$/.test(norm.slice(base.length));
+          })
           .sort();
         if (sections.length > 1) {
           const error = `The student takes more than one section: ${sections.join(", ")}. Look up one of these codes.`;
