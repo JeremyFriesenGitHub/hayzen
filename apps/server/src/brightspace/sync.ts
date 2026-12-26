@@ -91,6 +91,7 @@ function withShellGrade(listed: Assessment, other: Assessment): Assessment {
           score: other.score,
           state: other.state,
           weight: listed.weight ?? other.weight,
+          ...(other.drop ? { drop: other.drop } : {}),
           ...(other.displayedGrade ? { displayedGrade: other.displayedGrade } : {}),
           ...(other.feedback ? { feedback: other.feedback } : {}),
         }

@@ -419,6 +419,11 @@ export const AssessmentSchema = z.object({
   categoryWeight: z.number().min(0).max(100).optional(),
   score: z.number().min(0).max(150).nullable(),
   displayedGrade: z.string().max(120).optional(),
+  /**
+   * Leaves this one item out of the course grade: the LMS dropped it, or the student did. "kept" is the
+   * student saying the LMS's drop is wrong. Drop-lowest rules are worked out from the scores instead.
+   */
+  drop: z.enum(["lms", "student", "kept"]).optional(),
   state: AssessmentStateSchema,
   notes: z.string().max(4000).optional(),
   sourceIds: z.array(SourceIdSchema),

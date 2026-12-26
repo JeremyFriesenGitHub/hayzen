@@ -1,5 +1,5 @@
 import type { Assessment, Course, ExamEvent, IsoDate, SemesterView } from "@hayzen/contracts";
-import { evaluateCourseGrades } from "./grades.js";
+import { evaluateCourseGrades, isDropped } from "./grades.js";
 import {
   addCalendarDays,
   clockToMinutes,
@@ -56,6 +56,7 @@ export function rankStudyRoi(
     for (const a of items) {
       if (
         a.score !== null ||
+        isDropped(a) ||
         a.state === "excused" ||
         a.state === "submitted" ||
         a.state === "graded" ||

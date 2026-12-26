@@ -63,6 +63,7 @@ import {
   isUntitledCourseName,
   relinkGradePlan,
   replacedYorkMeetings,
+  withDropped,
   yorkCalendarCourseId,
   type GradePlanLink,
 } from "@hayzen/core";
@@ -670,6 +671,7 @@ export class SqliteEngine {
     weight?: number | null | undefined;
     score?: number | null | undefined;
     state?: AssessmentState | undefined;
+    dropped?: boolean | undefined;
     notes?: string | undefined;
     categoryId?: CategoryId | undefined;
   }): { assessment: Assessment; revision: number } {
@@ -686,7 +688,7 @@ export class SqliteEngine {
         if (courseRow) this.assertCategory(JSON.parse(courseRow.json) as Course, input.categoryId);
       }
       const next: Assessment = {
-        ...existing,
+        ...(input.dropped !== undefined ? withDropped(existing, input.dropped) : existing),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.kind !== undefined ? { kind: input.kind } : {}),
         ...(input.weight !== undefined ? { weight: input.weight } : {}),

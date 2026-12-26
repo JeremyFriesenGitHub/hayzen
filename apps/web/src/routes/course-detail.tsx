@@ -18,6 +18,7 @@ import {
   getLocalParts,
   getUniversity,
   lmsName,
+  isDropped,
   isSubmittedLate,
   MATERIAL_CATEGORY_ORDER,
   organizeCourseMaterials,
@@ -640,7 +641,16 @@ function AssessmentTable(props: {
                         <span className="line-clamp-3 break-words">{a.title}</span>
                       </button>
                       {dropped && (
-                        <Badge variant="secondary" title="Dropped under course drop-lowest rule">
+                        <Badge
+                          variant="secondary"
+                          title={
+                            a.drop === "lms"
+                              ? `Dropped on ${lms}`
+                              : a.drop === "student"
+                                ? "You dropped this one"
+                                : "Dropped under course drop-lowest rule"
+                          }
+                        >
                           Dropped
                         </Badge>
                       )}
@@ -668,9 +678,9 @@ function AssessmentTable(props: {
                   {a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}
                 </td>
                 <td className="px-2 py-2 text-right">
-                  {props.grades.categoryMode ? (
+                  {props.grades.categoryMode || dropped ? (
                     <span className="nums text-fg-muted" title={counts?.rule}>
-                      {counts ? pct(counts.percent) : "—"}
+                      {dropped ? pct(0) : counts ? pct(counts.percent) : "—"}
                     </span>
                   ) : (
                     <NumberCell
@@ -775,6 +785,7 @@ function Simulator({
     items.filter(
       (a) =>
         a.score === null &&
+        !isDropped(a) &&
         a.state !== "excused" &&
         a.state !== "missed" &&
         !classifyUrgency(a, now).missed,
