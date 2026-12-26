@@ -9,7 +9,7 @@ import type {
   GradeCategory,
   IsoDate,
 } from "@hayzen/contracts";
-import { getLocalParts } from "@hayzen/core";
+import { getLocalParts, isLmsReported } from "@hayzen/core";
 import { AlertCircle, Check, ExternalLink, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, AlertDescription } from "~/components/ui/alert";
@@ -270,6 +270,7 @@ function ItemEditor({
   const selectedCategory =
     categoryId && categoryId !== "none" ? categories.find((c) => c.id === categoryId) : undefined;
   const categoryManaged = Boolean(selectedCategory);
+  const weightLocked = assessment !== undefined && isLmsReported(assessment, "weight");
   const otherInCategory = selectedCategory
     ? (semester?.assessments ?? []).filter(
         (a) =>
@@ -331,7 +332,7 @@ function ItemEditor({
       return;
     }
     let w: number | null;
-    if (categoryManaged) {
+    if (categoryManaged || weightLocked) {
       w = assessment?.weight ?? null;
     } else {
       const parsed = parseScoreInput(weight);
@@ -451,6 +452,8 @@ function ItemEditor({
                       font="mono"
                       inputMode="decimal"
                       value={weight}
+                      disabled={weightLocked}
+                      title={weightLocked ? "From your university" : undefined}
                       onChange={(e) => {
                         setWeight(e.target.value);
                         if (error) setError(null);

@@ -67,7 +67,7 @@ import {
   type GradePlanLink,
 } from "@hayzen/core";
 import { createDemoSemester } from "@hayzen/core/demo";
-import { mergeSyncedAssessment } from "@hayzen/core/lms-activity";
+import { isLmsReported, mergeSyncedAssessment } from "@hayzen/core/lms-activity";
 import { isCanvasCategory } from "@hayzen/core/canvas";
 import { recordStudyAnswer } from "@hayzen/core/study";
 import {
@@ -679,6 +679,18 @@ export class SqliteEngine {
       ) as { json: string } | undefined;
       if (!row) throw new HayzenRpcError("NotFound", `Assessment ${input.id} not found.`);
       const existing = JSON.parse(row.json) as Assessment;
+      for (const field of ["score", "weight"] as const) {
+        if (
+          input[field] !== undefined &&
+          input[field] !== existing[field] &&
+          isLmsReported(existing, field)
+        ) {
+          throw new HayzenRpcError(
+            "Invalid",
+            `The ${field} of ${existing.title} comes from your university, so it can't be edited here.`,
+          );
+        }
+      }
       if (input.categoryId !== undefined) {
         const courseRow = this.stmt(this.activeDb, "SELECT json FROM courses WHERE id = ?").get(
           existing.courseId,

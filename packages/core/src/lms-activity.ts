@@ -469,12 +469,25 @@ export function isSubmittedLate(a: Pick<Assessment, "submittedAt" | "due">): boo
   return at > due + LATE_SUBMISSION_GRACE_MS;
 }
 
+/** True when the LMS reported this value, so an edit would be wrong and the next sync would undo it. */
+export function isLmsReported(
+  a: Pick<Assessment, "lmsReported">,
+  field: "score" | "weight",
+): boolean {
+  return a.lmsReported?.includes(field) ?? false;
+}
+
 /**
  * Merge a freshly synced assessment over the stored one. The LMS wins on everything it reports;
  * what only the student knows survives: their notes, an excusal, a hand-entered score or weight,
  * and a manual "submitted" on items the LMS does not track, unless the instructor marks one missing.
  */
-export function mergeSyncedAssessment(prev: Assessment | undefined, fresh: Assessment): Assessment {
+export function mergeSyncedAssessment(
+  prev: Assessment | undefined,
+  synced: Assessment,
+): Assessment {
+  const lmsReported = (["score", "weight"] as const).filter((field) => synced[field] !== null);
+  const fresh: Assessment = lmsReported.length > 0 ? { ...synced, lmsReported } : synced;
   if (!prev) return fresh;
   const lmsGraded = fresh.score !== null || fresh.state === "graded";
   const lmsExcused = fresh.state === "excused";
