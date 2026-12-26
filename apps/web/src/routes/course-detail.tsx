@@ -10,6 +10,7 @@ import type {
 import {
   examCourse,
   brightspaceQuizzesListUrl,
+  isBrightspaceLms,
   classifyMaterialCategory,
   classifyUrgency,
   isPastWork,
@@ -25,7 +26,6 @@ import {
   type CourseGradesResult,
   type MaterialCategory,
   currentLetterGrade,
-  isBrightspaceLms,
 } from "@hayzen/core";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
