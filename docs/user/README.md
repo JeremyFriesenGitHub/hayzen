@@ -163,7 +163,7 @@ On ordinary Wi-Fi, leave the tab open. To reopen offline or connect off campus, 
 
 Open **Settings → AI providers** and pick whichever option you prefer—you can also switch models right inside the chat composer:
 
-- **Local subscriptions (no API key):** Use your existing **Claude Code (`claude`)**, **Antigravity / Gemini (`agy`)**, or **Codex (`codex`)** CLI login on your laptop.
+- **Local subscriptions (no API key):** Use your existing **Claude Code (`claude`)**, **Antigravity / Gemini (`agy`)**, or **Codex (`codex`)** CLI login on your laptop. With Claude Code you can pick Sonnet, Opus, Haiku or Fable. On some plans, Fable uses [paid usage credits](https://code.claude.com/docs/en/model-config) instead of your plan’s limits, and Claude Code won’t ask first when Hayzen runs it. If Fable is refused, run `claude update`.
 - **Sign in with ChatGPT:** Connect your plan without an API key. Requests use the plan’s eligible allowance, which can be shared with Codex, and may use credits if you allow them. Set an app limit in [ChatGPT → Settings → Usage](https://chatgpt.com/settings/usage).
 - **Ollama (100% offline & free):** Run local models on your own machine (`http://127.0.0.1:11434`).
 - **API keys:** Bring your own Anthropic, Google Gemini, OpenAI, OpenRouter, or Groq key (stored encrypted in your OS keychain/DPAPI).
