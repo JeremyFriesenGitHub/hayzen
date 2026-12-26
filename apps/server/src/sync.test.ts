@@ -760,6 +760,158 @@ describe("truthful multi-platform sync & single-SSO connect", () => {
     }
   });
 
+  it("keeps separate-login SIS and exam connections connected when only LMS cookies are missing", async () => {
+    const now = new Date().toISOString();
+    for (const [universityId, providers] of [
+      ["concordia", ["brightspace", "banner_sis"] as const],
+      ["western", ["brightspace", "banner_sis", "western_exams"] as const],
+    ] as const) {
+      const store = createSqliteSemesterStore({ dataDir: makeTempDir() });
+      const bridge: BrightspaceBridge = {
+        openSignInWindow: async () => undefined,
+        checkSession: async () => false,
+        hasSessionCookies: async () => false,
+        clearSession: async () => undefined,
+        fetchJson: async () => ({ status: 401, data: null, isJson: false, redirectedToSso: true }),
+      };
+      try {
+        await store.updateSettings({ universityId });
+        for (const provider of providers) {
+          await store.saveConnection({
+            provider,
+            universityId,
+            state: "connected",
+            lastSuccessAt: now,
+            lastAttemptAt: now,
+            courseCount: 1,
+          });
+        }
+        const brightspace = createBrightspaceService({ store, bridge });
+        await brightspace.reconcileSessionState(universityId);
+        const byProvider = new Map(
+          (await store.getSemester()).connections.map((c) => [c.provider, c.state]),
+        );
+        expect(byProvider.get("brightspace")).toBe("needs_reauth");
+        expect(byProvider.get("banner_sis")).toBe("connected");
+        if (universityId === "western") {
+          expect(byProvider.get("western_exams")).toBe("connected");
+        }
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("serializes brightspace.syncNow RPC with university.syncAll and prevents disconnect races", async () => {
+    const dir = makeTempDir();
+    const store = createSqliteSemesterStore({ dataDir: dir });
+    const secrets = createDevFileSecretStore(dir);
+    let portalStarted!: () => void;
+    const portalStartedPromise = new Promise<void>((r) => {
+      portalStarted = r;
+    });
+    let releasePortal!: () => void;
+    const portalGate = new Promise<void>((r) => {
+      releasePortal = r;
+    });
+    let portalInFlight = false;
+    let endSyncDuringPortal = false;
+
+    let lmsStarted!: () => void;
+    const lmsStartedPromise = new Promise<void>((r) => {
+      lmsStarted = r;
+    });
+    let releaseLms!: () => void;
+    const lmsGate = new Promise<void>((r) => {
+      releaseLms = r;
+    });
+    let blockLms = false;
+
+    const baseJson = makeWorkingBrightspaceJsonHandler();
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      beginSync: async () => undefined,
+      endSync: async () => {
+        if (portalInFlight) endSyncDuringPortal = true;
+      },
+      clearSession: async () => undefined,
+      fetchJson: async (uni, path) => {
+        if (blockLms && path.includes("/enrollments/myenrollments/")) {
+          lmsStarted();
+          await lmsGate;
+        }
+        return baseJson(uni, path);
+      },
+      fetchPortalPage: async (_uni, opts) => {
+        if (opts.expectedOrigin === "https://central.carleton.ca" && !portalInFlight) {
+          portalInFlight = true;
+          portalStarted();
+          await portalGate;
+          portalInFlight = false;
+        }
+        return {
+          status: 200,
+          html: `<html><select name="term_in"><option value="202630">Fall 2026</option></select></html>`,
+          finalUrl: `${opts.expectedOrigin}${opts.path}`,
+          redirectedToSso: false,
+        };
+      },
+    };
+    const brightspace = createBrightspaceService({ store, bridge });
+    const rpc = await startRpcServer({
+      version: "2.0-test",
+      dataDir: dir,
+      store,
+      secrets,
+      brightspace,
+      bridge,
+      ai: stubAi,
+    });
+    const ws = new WebSocket(`${rpc.wsUrl}?token=${encodeURIComponent(rpc.token)}`);
+    await new Promise<void>((r) => ws.once("open", () => r()));
+    let seq = 0;
+    const call = (method: string, params: unknown = {}) =>
+      new Promise<RpcServerFrame>((resolve) => {
+        const id = `req_${++seq}`;
+        const onMsg = (raw: WebSocket.RawData) => {
+          const frame = JSON.parse(raw.toString()) as RpcServerFrame;
+          if (frame.type === "response" && frame.id === id) {
+            ws.off("message", onMsg);
+            resolve(frame);
+          }
+        };
+        ws.on("message", onMsg);
+        ws.send(JSON.stringify({ type: "request", id, method, params }));
+      });
+    try {
+      // 1. Start university.syncAll and pause inside Phase 2 (Banner SIS)
+      const syncAllP = call("university.syncAll", { universityId: "carleton" });
+      await portalStartedPromise;
+      const syncNowP = call("brightspace.syncNow", { universityId: "carleton" });
+      await sleep(30);
+      expect(endSyncDuringPortal).toBe(false);
+      releasePortal();
+      expect(await syncAllP).toMatchObject({ ok: true });
+      expect(await syncNowP).toMatchObject({ ok: true });
+      expect(endSyncDuringPortal).toBe(false);
+
+      // 2. Start brightspace.syncNow, then disconnect while it is in flight
+      blockLms = true;
+      const slowSyncP = call("brightspace.syncNow", { universityId: "carleton" });
+      await lmsStartedPromise;
+      const disconnectP = call("brightspace.disconnect", {});
+      await sleep(30);
+      releaseLms();
+      await Promise.all([slowSyncP, disconnectP]);
+      expect((await store.getConnection()).state).toBe("disconnected");
+    } finally {
+      ws.close();
+      await rpc.close();
+      await store.close();
+    }
+  });
+
   it("keeps Banner data read before the session expired but reports needs_reauth, not connected", async () => {
     const dir = makeTempDir();
     const store = createSqliteSemesterStore({ dataDir: dir });
@@ -1390,6 +1542,11 @@ describe("Banner sync with failed or partial pages", () => {
       <tr><th>Type</th><th>Time</th><th>Days</th><th>Where</th><th>Date Range</th><th>Schedule Type</th><th>Instructors</th></tr>
       <tr><td>Class</td><td>2:35 pm - 3:55 pm</td><td>TR</td><td>ME 3275</td><td>Jan 05, ${year} - Dec 08, ${year}</td><td>Lecture</td><td>TBA</td></tr>
     </table>`;
+  const examTable = `
+    <table>
+      <tr><th>Reg Term</th><th>CRN</th><th>Course</th><th>Section</th><th>Exam Type</th><th>Exam Start Date</th><th>Exam Start Time</th><th>Exam End Time</th></tr>
+      <tr><td>${current.code}</td><td>34476</td><td>SYSC2310</td><td>A</td><td>Final Exam</td><td>Dec 15, ${year}</td><td>9:00 am</td><td>12:00 pm</td></tr>
+    </table>`;
   /** One 0.5-credit course per term: A+ (12) in the oldest term, C (5) in every later one. */
   const gradesPage = (termCode: string) => {
     const oldest = termCode === gradeTerms.at(-1)!.code;
@@ -1411,6 +1568,7 @@ describe("Banner sync with failed or partial pages", () => {
     const html = (opts: PortalFetchOptions): string => {
       if (opts.path.includes("P_CrseSchdDetl")) return termSelect([current]);
       if (opts.path.includes("P_StoreTerm")) return timetable;
+      if (opts.path.includes("p_exam_list")) return examTable;
       if (opts.path.includes("P_ViewTermGrde")) return termSelect(gradeTerms);
       if (opts.path.includes("P_ViewGrde"))
         return gradesPage(new URLSearchParams(opts.body).get("term_in") ?? "");
@@ -1489,17 +1647,46 @@ describe("Banner sync with failed or partial pages", () => {
     expect(banner).toMatchObject({ state: "error", error: expect.stringMatching(/HTTP 500/) });
   }, 30_000);
 
-  it("explains a dropped exam schedule connection instead of reporting HTTP 0 while saving the rest of SIS", async () => {
+  it("stays connected with a notice when only the exam page drops the connection", async () => {
     const { semester, banner } = await syncBanner([
       (opts) => (opts.path.includes("p_exam_list") ? 0 : false),
     ]);
     expect(banner).toMatchObject({
-      state: "error",
-      error: expect.stringMatching(/Could not reach Carleton Central for your exam schedule/),
+      state: "connected",
+      notice: "Exam schedule not updated. The exam page on Carleton Central did not respond.",
     });
-    expect(banner?.error).not.toMatch(/HTTP 0/);
+    expect(banner?.error).toBeUndefined();
+    expect(banner?.lastSuccessAt).toBeDefined();
     expect(semester.meetings.length).toBeGreaterThan(0);
     expect(semester.transcript).toHaveLength(8);
+  }, 30_000);
+
+  it("keeps saved exams when the exam page goes offline later", async () => {
+    const { semester, banner } = await syncBanner([
+      () => false,
+      (opts) => (opts.path.includes("p_exam_list") ? 0 : false),
+    ]);
+    expect(banner?.notice).toMatch(/Exam schedule not updated/);
+    expect(semester.exams).toMatchObject([{ courseCode: "SYSC 2310", examType: "Final" }]);
+  }, 30_000);
+
+  it("clears the exam notice once the exam page answers again", async () => {
+    const { banner } = await syncBanner([
+      (opts) => (opts.path.includes("p_exam_list") ? 0 : false),
+      () => false,
+    ]);
+    expect(banner?.state).toBe("connected");
+    expect(banner?.notice).toBeUndefined();
+  }, 30_000);
+
+  it("is still an error when another page drops the connection too", async () => {
+    const { banner } = await syncBanner([
+      (opts) => (/p_exam_list|P_ViewTermGrde/.test(opts.path) ? 0 : false),
+    ]);
+    expect(banner).toMatchObject({
+      state: "error",
+      error: expect.stringMatching(/for your grades .*Exam schedule not updated/),
+    });
   }, 30_000);
 });
 

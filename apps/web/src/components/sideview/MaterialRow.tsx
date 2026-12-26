@@ -275,10 +275,8 @@ export function useGroupOpenState(
   return { isOpen, toggle, setAll, reset };
 }
 
-/** Smart default: everything open when there are few groups, otherwise just the first two. */
-export function defaultGroupOpen(total: number): (id: string, index: number) => boolean {
-  return (_id, index) => total <= 3 || index < 2;
-}
+/** Material folders start closed, so a long library opens as a short list of names. */
+export const foldersStartClosed = (): boolean => false;
 
 const CATEGORY_ICON: Readonly<Record<MaterialCategory, LucideIcon>> = {
   syllabus: BookOpen,

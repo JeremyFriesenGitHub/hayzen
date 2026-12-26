@@ -45,7 +45,7 @@ import { beginWindowDrag, deskRects } from "./windowDrag";
 import { FlashcardsTab } from "./FlashcardsTab";
 import { MaterialViewer } from "./MaterialViewer";
 import {
-  defaultGroupOpen,
+  foldersStartClosed,
   ImportButton,
   MaterialFolder,
   MaterialIcon,
@@ -281,13 +281,8 @@ export function StudyLibrary() {
         .filter((g) => g.items.length > 0),
     [groups, filtering, query, groupMode],
   );
-  const folderCounts = new Map(courses.map((c) => [c.key, c.folders.length]));
-  const courseOpen = useGroupOpenState((_id, index) => groups.length <= 2 || index < 2, filtering);
-  const folderOpen = useGroupOpenState(
-    (id, index) =>
-      defaultGroupOpen(folderCounts.get(id.slice(0, id.indexOf("::"))) ?? 0)(id, index),
-    filtering,
-  );
+  const courseOpen = useGroupOpenState(foldersStartClosed, filtering);
+  const folderOpen = useGroupOpenState(foldersStartClosed, filtering);
   const folderId = (courseKey: string, groupId: string) => `${courseKey}::${groupId}`;
   const allOpen = courses.every(
     (c, ci) =>

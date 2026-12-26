@@ -163,7 +163,7 @@ On ordinary Wi-Fi, leave the tab open. To reopen offline or connect off campus, 
 
 Open **Settings → AI providers** and pick whichever option you prefer—you can also switch models right inside the chat composer:
 
-- **Local subscriptions (no API key):** Use your existing **Claude Code (`claude`)**, **Antigravity / Gemini (`agy`)**, or **Codex (`codex`)** CLI login on your laptop.
+- **Local subscriptions (no API key):** Use your existing **Claude Code (`claude`)**, **Antigravity / Gemini (`agy`)**, or **Codex (`codex`)** CLI login on your laptop. With Claude Code you can pick Sonnet, Opus, Haiku or Fable. On some plans, Fable uses [paid usage credits](https://code.claude.com/docs/en/model-config) instead of your plan’s limits, and Claude Code won’t ask first when Hayzen runs it. If Fable is refused, run `claude update`.
 - **Sign in with ChatGPT:** Connect your plan without an API key. Requests use the plan’s eligible allowance, which can be shared with Codex, and may use credits if you allow them. Set an app limit in [ChatGPT → Settings → Usage](https://chatgpt.com/settings/usage).
 - **Ollama (100% offline & free):** Run local models on your own machine (`http://127.0.0.1:11434`).
 - **API keys:** Bring your own Anthropic, Google Gemini, OpenAI, OpenRouter, or Groq key (stored encrypted in your OS keychain/DPAPI).
@@ -198,7 +198,7 @@ Every grade and CGPA number is calculated deterministically by code, every citat
 ## 7. Privacy, Export & Wipe
 
 - Your academic data is stored locally on your computer (`hayzen-data/`).
-- **Usage statistics are your choice.** Installed builds show a notice with sharing switched on, and send nothing until you click **Continue**. It covers your synced university, app version, OS family, AI provider and model, token counts, timings and errors, never messages, files or grades. Turn it off in the notice or in **Settings → Privacy** ([privacy policy](https://analytics.hayzen.ca/privacy)).
+- **Usage statistics are your choice.** The updated desktop app sends nothing to the usage collector until you click **Share usage**. It asks again if you accepted an older notice. If you declined, sharing stays off. Reports cover university codes, sign-in and sync outcomes, whether results were empty, feature use, app version, OS, AI usage, timing, memory and crash or error categories. They exclude messages, files, grades and crash dumps. Random IDs count activity and affected installations each month. A separate ID measures setup and return visits through day 30 after opt-in. **Settings → Privacy** lets you see the queue or turn sharing off. Turning it off clears pending reports and IDs on this computer. Reports already received expire as described in the [privacy policy](https://analytics.hayzen.ca/privacy).
 - Demo mode runs in a separate `demo.db` file and never touches your real semester.
 - Open **Settings → Your data** at any time to **Export JSON** or **Wipe all data**.
 

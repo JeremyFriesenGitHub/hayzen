@@ -12,6 +12,7 @@ import {
   brightspaceQuizzesListUrl,
   classifyMaterialCategory,
   classifyUrgency,
+  isOpenGradeItem,
   isPastWork,
   dueSortKeyMs,
   evaluateCourseGrades,
@@ -82,7 +83,7 @@ import { openExternal } from "~/lib/external";
 import { findNextClass, minutesLabel } from "~/lib/schedule";
 import { errorMessage } from "~/rpc/client";
 import {
-  defaultGroupOpen,
+  foldersStartClosed,
   ImportButton,
   MaterialFolder,
   materialMatches,
@@ -738,15 +739,21 @@ function AssessmentTable(props: {
 }
 
 // ── Live deterministic grade simulator (runs @hayzen/core on the client) ─────
-function Simulator({
+export function Simulator({
   course,
   items,
 }: {
   readonly course: Course;
   readonly items: ReadonlyArray<Assessment>;
 }) {
-  const now = useNow();
   const [target, setTarget] = useState(80);
+  const { transport, settings } = useHayzen();
+  const [used, setUsed] = useState(false);
+  const recordSimulation = () => {
+    if (used || !settings?.shareUsage) return;
+    setUsed(true);
+    void transport.call("analytics.feature", { feature: "simulator" }).catch(() => undefined);
+  };
   const [whatIf, setWhatIf] = useState<Record<string, string>>({});
 
   const scenario = useMemo(() => {
@@ -763,15 +770,7 @@ function Simulator({
     [course, items, target, scenario],
   );
   const sim = result.simulation;
-  const open =
-    result.planInputs ??
-    items.filter(
-      (a) =>
-        a.score === null &&
-        a.state !== "excused" &&
-        a.state !== "missed" &&
-        !classifyUrgency(a, now).missed,
-    );
+  const open = result.planInputs ?? items.filter((a) => isOpenGradeItem(course, a));
   const letter = universityLetterGrade(target, course.universityId);
   const letters = getUniversity(course.universityId).letterGrades;
   const finalLetter = universityLetterGrade(sim.projectedFinal, course.universityId, true);
@@ -835,13 +834,25 @@ function Simulator({
             {pct(target, 0)} {letter && <span className="text-fg-subtle">· {letter}</span>}
           </span>
         </div>
-        <Slider value={target} onChange={setTarget} min={50} max={100} label="Target final grade" />
+        <Slider
+          value={target}
+          onChange={(v) => {
+            recordSimulation();
+            setTarget(v);
+          }}
+          min={50}
+          max={100}
+          label="Target final grade"
+        />
         <div className="mt-1.5 flex flex-wrap gap-1">
           {letters.slice(0, 6).map(([l, min]) => (
             <button
               key={l}
               type="button"
-              onClick={() => setTarget(min)}
+              onClick={() => {
+                recordSimulation();
+                setTarget(min);
+              }}
               className={cx(
                 "nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors",
                 target === min ? "bg-brand-soft text-brand-ink" : "text-fg-subtle hover:bg-hover",
@@ -910,7 +921,10 @@ function Simulator({
                     aria-label={`What-if score on ${a.title}`}
                     placeholder="?"
                     value={whatIf[a.id] ?? ""}
-                    onChange={(e) => setWhatIf((w) => ({ ...w, [a.id]: e.target.value }))}
+                    onChange={(e) => {
+                      recordSimulation();
+                      setWhatIf((w) => ({ ...w, [a.id]: e.target.value }));
+                    }}
                   />
                   <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">
                     %
@@ -991,7 +1005,7 @@ function MaterialsSection({ course }: { readonly course: Course }) {
     );
     return organizeCourseMaterials(filtered, { mode, courseCode: course.code });
   }, [list, query, activeCategory, categoryOf, mode, course.code]);
-  const openState = useGroupOpenState(defaultGroupOpen(groups.length), filtering);
+  const openState = useGroupOpenState(foldersStartClosed, filtering);
   const allOpen = groups.every((g, i) => openState.isOpen(g.id, i));
   const organized = list.length >= 4;
 
@@ -1559,7 +1573,6 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
             title="Graded"
             items={graded}
             collapsible
-            defaultOpen={graded.length <= 8}
             badge={
               gradedAverage !== null ? (
                 <span className="nums text-fg-subtle" title="Plain average of these scores">

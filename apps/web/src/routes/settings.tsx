@@ -89,7 +89,7 @@ import { ThemeGallery } from "~/components/ThemeGallery";
 import { QrCode } from "~/components/QrCode";
 import { ProviderLogo } from "~/components/ProviderLogo";
 import { catalogModelName, modelFullName } from "~/components/chat/modelName";
-import { isReady, useProviderList } from "~/components/chat/providers";
+import { isReady, modelCostNote, useProviderList } from "~/components/chat/providers";
 import { providerList } from "~/components/chat/providerList";
 import { useThemeGallery } from "~/lib/useThemeGallery";
 import {
@@ -924,6 +924,9 @@ function University({ onError }: { readonly onError: (m: string | null) => void 
                 {c?.error && !isThisSyncing && !isThisSigningIn && (
                   <p className="mt-0.5 text-xs text-destructive-foreground">{c.error}</p>
                 )}
+                {c?.notice && effectiveState === "connected" && (
+                  <p className="mt-0.5 text-xs text-warning-foreground">{c.notice}</p>
+                )}
               </div>
               {needsAction && mode === "live" && (
                 <Button
@@ -1267,7 +1270,8 @@ function ProviderCard({
       : p.id === "codex_cli"
         ? "Use the Codex default or enter an exact ID supported by your CLI and account."
         : p.id === "claude_cli"
-          ? "Use an exact ID or a Claude Code alias such as opus or sonnet."
+          ? (modelCostNote(p.id, model) ??
+            "Use an exact ID or a Claude Code alias such as opus, sonnet or fable.")
           : "Test the saved connection to load models from this provider.";
 
   return (
@@ -1772,14 +1776,14 @@ function DevicesGroup() {
     void showQrCode();
   };
 
-  const toggleLan = async (enabled: boolean) => {
+  const toggleLan = async (enabled: boolean, requireHttps = false) => {
     if (!transport.httpJson) return;
     setLanBusy(true);
     setError(null);
     try {
       const next = await transport.httpJson<LanStatusView>("/pair/lan", {
         method: "POST",
-        body: { enabled },
+        body: { enabled, requireHttps },
       });
       if (!aliveRef.current) return;
       setLanStatus(next);
@@ -2105,14 +2109,24 @@ function DevicesGroup() {
             title="Secure pairing unavailable"
             description={lanStatus.lanTransportError}
             control={
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={lanBusy}
-                onClick={() => void (tailscale?.saved ? changeHttps(false) : toggleLan(false))}
-              >
-                Forget saved HTTPS preference
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={lanBusy}
+                  onClick={() => void toggleLan(true, true)}
+                >
+                  Retry HTTPS
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={lanBusy}
+                  onClick={() => void (tailscale?.saved ? changeHttps(false) : toggleLan(false))}
+                >
+                  Forget saved HTTPS preference
+                </Button>
+              </div>
             }
           />
         )}

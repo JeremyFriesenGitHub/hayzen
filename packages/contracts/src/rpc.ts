@@ -1,6 +1,6 @@
 import { OfflineInkReplaySchema, OfflineNotebookSnapshotSchema } from "./offline-notebook.js";
 import { StudyRecordSchema } from "./study.js";
-import { AnalyticsPreview } from "./telemetry.js";
+import { AnalyticsPreview, UsageFeature } from "./telemetry.js";
 import { z } from "zod";
 import {
   AiProviderIdSchema,
@@ -527,6 +527,17 @@ export const RPC_METHODS = {
   }),
 
   // Settings & Data Management
+  "analytics.feature": defineMethod({
+    name: "analytics.feature",
+    kind: "unary",
+    input: z.strictObject({
+      feature: z.union([
+        UsageFeature.extract(["today", "calendar", "simulator"]),
+        z.literal("selected"),
+      ]),
+    }),
+    output: z.null(),
+  }),
   "analytics.preview": defineMethod({
     name: "analytics.preview",
     kind: "unary",
@@ -853,6 +864,10 @@ export const RPC_METHODS = {
       strokes: z.array(InkStrokeSchema).max(500).optional(),
       audioOffsetMs: z.number().int().min(0).optional(),
       linkedAssessmentId: AssessmentIdSchema.optional(),
+      binding: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
       deviceId: z.string().max(80).optional(),
     }),
     output: z.object({ annotation: MaterialAnnotationSchema, op: AnnotationOpSchema }),
@@ -862,6 +877,10 @@ export const RPC_METHODS = {
     kind: "unary",
     input: z.object({
       id: AnnotationIdSchema,
+      binding: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
       deviceId: z.string().max(80).optional(),
     }),
     output: z.object({ deleted: z.boolean(), op: AnnotationOpSchema.optional() }),
