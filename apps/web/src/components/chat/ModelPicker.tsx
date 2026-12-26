@@ -302,10 +302,17 @@ export function ModelPicker({
                         type="button"
                         title={costNote ?? m}
                         onClick={() => choose(browsed, m)}
-                        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent"
+                        className="flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent"
                       >
                         <ProviderLogo id={browsed.id} className="size-4" />
-                        <span className="min-w-0 truncate font-medium">{label(m)}</span>
+                        <span className="min-w-0 truncate font-medium">
+                          {label(m)}
+                          {costNote && (
+                            <span className="block truncate text-xs font-normal text-muted-foreground">
+                              May use paid credits
+                            </span>
+                          )}
+                        </span>
                         {active && (
                           <CheckIcon
                             className="size-3.5 flex-none text-muted-foreground"
@@ -313,11 +320,6 @@ export function ModelPicker({
                           />
                         )}
                         <span className="flex-1" />
-                        {costNote && (
-                          <span className="flex-none text-xs text-muted-foreground">
-                            May use paid credits
-                          </span>
-                        )}
                         {i < 9 && (
                           <kbd className="flex-none rounded border border-border/70 bg-muted/60 px-1.5 font-sans text-[0.7rem] text-muted-foreground">
                             {shortcut(i + 1)}
