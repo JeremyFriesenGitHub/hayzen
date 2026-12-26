@@ -26,6 +26,7 @@ export const AnalyticsArea = z.enum([
   "data",
   "demo",
   "desk",
+  "discussions",
   "flashcards",
   "folders",
   "lectureAudio",
