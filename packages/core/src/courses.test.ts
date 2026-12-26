@@ -10,8 +10,10 @@ import {
   extractFiveDigitCourseCode,
   extractLevelLetterCourseCode,
   extractRegisteredCourseCodes,
+  extractSectionLetter,
   extractWaterlooCourseCode,
   extractWesternCourseCode,
+  findCourseByCode,
   isLikelyAcademicCourse,
   parseAcademicTerm,
   pickCurrentSemesterOrgUnit,
@@ -796,6 +798,84 @@ describe("current-term course selection", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]!.primary.orgId).toBe("9002");
     expect(groups[0]!.companions.map((c) => c.orgId)).toEqual(["9001"]);
+  });
+});
+
+describe("two sections of one course code", () => {
+  const shell = (orgId: string, rawName: string, name: string) =>
+    makeEnrollment({
+      orgId,
+      code: "COMP 4900",
+      name,
+      rawName: `${rawName} Fall 2026`,
+      rawCode: `${orgId}.202630`,
+      term: "Fall 2026",
+      startDate: "2026-09-01T04:00:00Z",
+      endDate: "2026-12-22T04:59:00Z",
+    });
+  const algorithms = shell(
+    "1",
+    "Crosslist COMP4900E:COMP5900D [11111:22222] Synthetic Algorithms (OTH)",
+    "Synthetic Algorithms",
+  );
+  // Carleton marks some sections of a topics course "(LAB)".
+  const geometry = shell(
+    "2",
+    "Crosslist COMP4900D:COMP5115F [33333:44444] Synthetic Geometry (LAB)",
+    "Synthetic Geometry",
+  );
+  const groupsOf = (...shells: EnrollmentCandidate[]) =>
+    selectCurrentTermCourseGroups(shells, { now: DEC_5_2026 }).map((g) => [
+      g.primary.orgId,
+      g.section,
+      g.companions.map((c) => c.orgId),
+    ]);
+
+  it("keeps two topics courses apart, even when one is marked as a lab", () => {
+    expect(groupsOf(algorithms, geometry)).toEqual([
+      ["1", "E", []],
+      ["2", "D", []],
+    ]);
+  });
+
+  it("gives a lab shell to the section it belongs to", () => {
+    const lab = shell("3", "COMP4900L2D Synthetic Geometry (LAB)", "Synthetic Geometry");
+    expect(groupsOf(algorithms, geometry, lab)).toEqual([
+      ["1", "E", []],
+      ["2", "D", ["3"]],
+    ]);
+  });
+
+  it("still merges a lab with the lecture's own title, and leaves one section unnamed", () => {
+    const lecture = shell("1", "COMP4900A Synthetic Topic (LEC)", "Synthetic Topic");
+    const lab = shell("2", "COMP4900B Synthetic Topic (LAB)", "Synthetic Topic");
+    expect(groupsOf(lecture, lab)).toEqual([["1", undefined, ["2"]]]);
+  });
+
+  it("still keeps only the current offering of a retake", () => {
+    const earlier = { ...geometry, rawName: "COMP4900D Synthetic Geometry (LEC) Fall 2025" };
+    const old = { ...earlier, term: "Fall 2025", startDate: "2025-09-01", endDate: "2025-12-22" };
+    expect(groupsOf(algorithms, old)).toEqual([["1", undefined, []]]);
+  });
+
+  it("reads a section letter, but not a word, a lab section or a level letter in the code", () => {
+    expect(extractSectionLetter("COMP4900D Topic")).toBe("D");
+    expect(extractSectionLetter("COMP 4900 D - Topic")).toBe("D");
+    expect(extractSectionLetter("COMP 4900 A Topic")).toBeNull();
+    expect(extractSectionLetter("SYSC2310L4E Topic")).toBeNull();
+    expect(extractSectionLetter("PHYS 201A Topic")).toBeNull();
+  });
+
+  it("finds a course by code and section", () => {
+    const courses = [{ code: "COMP 4900D" }, { code: "COMP 4900E" }, { code: "MATH 2007" }];
+    const find = (code: string, section?: string) => findCourseByCode(courses, code, section)?.code;
+    expect(find("COMP 4900", "D")).toBe("COMP 4900D");
+    expect(find("COMP 4900", "E1")).toBe("COMP 4900E");
+    expect(find("comp4900e")).toBe("COMP 4900E");
+    expect(find("COMP 4900")).toBeUndefined();
+    expect(find("COMP 4900", "F")).toBeUndefined();
+    expect(find("MATH 2007", "A")).toBe("MATH 2007");
+    expect(findCourseByCode([{ code: "PHYS 201A" }], "PHYS 201", "A")).toBeUndefined();
   });
 });
 

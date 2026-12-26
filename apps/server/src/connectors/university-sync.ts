@@ -15,6 +15,7 @@ import {
 import {
   auditEntryUrl,
   computeCgpaSummary,
+  findCourseByCode,
   finalizeInterruptedConnection,
   getUniversity,
   inspectBannerPageStructure,
@@ -208,12 +209,8 @@ export async function syncUniversityAll(deps: {
         throw brightspaceError;
       }
 
-      const courseIdByCode = new Map<string, CourseId>();
-      for (const c of semester.courses) {
-        courseIdByCode.set(normCode(c.code), c.id);
-      }
-      const lookupCourseId = (code: string): CourseId | undefined =>
-        courseIdByCode.get(normCode(code));
+      const lookupCourseId = (code: string, section?: string): CourseId | undefined =>
+        findCourseByCode(semester.courses, code, section)?.id;
 
       const peopleSoft: PeopleSoftSyncContext = {
         store: deps.store,
@@ -341,8 +338,9 @@ export async function syncUniversityAll(deps: {
             const rankedTerms = rankBannerTermOptions(termOptions, new Date());
             let activeTerm = rankedTerms[0];
 
-            const resolveCourseId = (code: string): CourseId =>
-              lookupCourseId(code) ?? (`course_banner_${normCode(code).toLowerCase()}` as CourseId);
+            const resolveCourseId = (code: string, section: string): CourseId =>
+              lookupCourseId(code, section) ??
+              (`course_banner_${normCode(code).toLowerCase()}` as CourseId);
 
             let meetings: ClassMeeting[] = [];
             let termLabel: string | undefined = activeTerm?.label;
@@ -502,6 +500,11 @@ export async function syncUniversityAll(deps: {
                 if (exams.length === 0 && examRes.status !== 200) {
                   notePageError("your exam schedule", examRes.status);
                 }
+                // Two sections of one code would read the same everywhere an exam is shown.
+                exams = exams.map((e) => {
+                  const course = findCourseByCode(semester.courses, e.courseCode, e.section);
+                  return course ? { ...e, courseCode: course.code } : e;
+                });
                 if (exams.length > 0) {
                   sources.push({
                     id: examSourceId,
