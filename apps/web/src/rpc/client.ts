@@ -100,6 +100,8 @@ const LONG_METHODS: ReadonlySet<string> = new Set([
   "data.export",
   "materials.import",
   "materials.download",
+  "discussions.topics",
+  "discussions.threads",
 ]);
 const MAX_BACKOFF_MS = 15_000;
 

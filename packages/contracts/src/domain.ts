@@ -428,6 +428,29 @@ export const AssessmentSchema = z.object({
 });
 export type Assessment = z.infer<typeof AssessmentSchema>;
 
+/** Course discussions are read live and never stored. Nothing here says who wrote a post. */
+const DiscussionIdSchema = z.string().regex(/^\d{1,20}$/);
+export const DiscussionTopicSchema = z.object({
+  id: DiscussionIdSchema,
+  forumId: DiscussionIdSchema,
+  forum: z.string().max(240),
+  name: z.string().min(1).max(240),
+  description: z.string().max(8_000).optional(),
+});
+export type DiscussionTopic = z.infer<typeof DiscussionTopicSchema>;
+
+const DiscussionPostSchema = z.object({
+  id: DiscussionIdSchema,
+  body: z.string().max(8_000),
+  postedAt: z.string().datetime({ offset: true }),
+  unread: z.boolean(),
+});
+export const DiscussionThreadSchema = DiscussionPostSchema.extend({
+  subject: z.string().min(1).max(240),
+  replies: z.array(DiscussionPostSchema),
+});
+export type DiscussionThread = z.infer<typeof DiscussionThreadSchema>;
+
 export const WeekdaySchema = z.enum(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
 export type Weekday = z.infer<typeof WeekdaySchema>;
 

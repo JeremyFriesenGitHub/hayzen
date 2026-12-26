@@ -14,6 +14,8 @@ import {
   SaveProviderInputSchema,
 } from "./ai.js";
 import {
+  DiscussionThreadSchema,
+  DiscussionTopicSchema,
   ArchivedTermSchema,
   AssessmentIdSchema,
   AssessmentKindSchema,
@@ -386,6 +388,26 @@ export const RPC_METHODS = {
       connection: ConnectionSchema,
       coursesSynced: z.number().int().min(0),
       changesProposed: z.number().int().min(0),
+    }),
+  }),
+  "discussions.topics": defineMethod({
+    name: "discussions.topics",
+    kind: "unary",
+    input: z.object({ courseId: CourseIdSchema }),
+    output: z.array(DiscussionTopicSchema),
+  }),
+  "discussions.threads": defineMethod({
+    name: "discussions.threads",
+    kind: "unary",
+    input: z.object({
+      courseId: CourseIdSchema,
+      forumId: DiscussionTopicSchema.shape.forumId,
+      topicId: DiscussionTopicSchema.shape.id,
+    }),
+    output: z.object({
+      threads: z.array(DiscussionThreadSchema),
+      /** True when the topic has more posts than one page; the oldest are left out. */
+      truncated: z.boolean(),
     }),
   }),
   "brightspace.disconnect": defineMethod({

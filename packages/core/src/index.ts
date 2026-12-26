@@ -20,6 +20,7 @@ export * from "./study-roi.js";
 export * from "./materials.js";
 export * from "./ink.js";
 export * from "./ics.js";
+export * from "./discussions.js";
 export * from "./lms-activity.js";
 export * from "./activity-dedup.js";
 export * from "./notifications.js";

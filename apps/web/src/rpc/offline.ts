@@ -426,6 +426,8 @@ export class OfflinePreviewTransport implements RpcTransport {
       case "ai.chatgpt.status":
         return { signedIn: false, inProgress: false };
       case "brightspace.connect":
+      case "discussions.topics":
+      case "discussions.threads":
       case "brightspace.syncNow":
       case "brightspace.disconnect":
         return this.unavailable("Connecting your LMS");
