@@ -1559,7 +1559,6 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
             title="Graded"
             items={graded}
             collapsible
-            defaultOpen={graded.length <= 8}
             badge={
               gradedAverage !== null ? (
                 <span className="nums text-fg-subtle" title="Plain average of these scores">
