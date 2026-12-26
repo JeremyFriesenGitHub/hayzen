@@ -85,7 +85,8 @@ export function isOpenGradeItem(
   a: Assessment,
   scenario?: Readonly<Record<string, number | null | undefined>>,
 ): boolean {
-  if (isResolvedScore(a) || a.state === "excused" || scenario?.[a.id] != null) return false;
+  if (isResolvedScore(a) || a.state === "excused" || isDropped(a) || scenario?.[a.id] != null)
+    return false;
   if (course.grading?.minimumExam?.assessmentId === a.id) return true;
   const category = course.grading?.categories.find((c) => c.id === a.categoryId);
   if (!category) return (a.weight ?? 0) > 0;

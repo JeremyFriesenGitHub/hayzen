@@ -126,4 +126,40 @@ describe("grades Brightspace dropped", () => {
     const shares = [categoryRow(1, "Tests", 30), grade(11, "Test 1", 80, 50)];
     expect(sync(shares, null).assessments[0]?.weight).toBeNull();
   });
+
+  it("keeps readable drop-lowest categories dynamic when future work is still open", () => {
+    const openQuiz4 = {
+      GradeObjectType: 1,
+      GradeObjectIdentifier: "14",
+      GradeObjectName: "In class quiz 4",
+      PointsNumerator: null,
+      PointsDenominator: 50,
+      WeightedNumerator: null,
+      WeightedDenominator: 0,
+      DisplayedGrade: "",
+    };
+    const withOpen = parseCourseBrightspacePayload({
+      course,
+      universityId: "carleton",
+      timezone: "America/Toronto",
+      observedAt: "2026-12-01T18:00:00.000Z",
+      gradesRaw: [...rows, openQuiz4],
+      gradebook: parseBrightspaceGradebook({ GradingSystem: "Weighted" }, [
+        { ...categories[0]!, Grades: items(11, 12, 13, 14) },
+        categories[1]!,
+        categories[2]!,
+      ]),
+    });
+    const quiz3 = withOpen.assessments.find((a) => a.title === "In class quiz 3")!;
+    const quiz4 = withOpen.assessments.find((a) => a.title === "In class quiz 4")!;
+    expect(quiz3.drop).toBeUndefined();
+    const graded = { ...course, ...(withOpen.grading ? { grading: withOpen.grading } : {}) };
+    // If Quiz 4 scores 20%, Quiz 4 (not Quiz 3 at 60%) should be dropped, so all 3 earlier quizzes count.
+    const sim = evaluateCourseGrades(graded, withOpen.assessments, 80, { [quiz4.id]: 20 });
+    expect(sim.droppedAssessmentIds).toContain(quiz4.id);
+    expect(sim.droppedAssessmentIds).not.toContain(quiz3.id);
+    expect(sim.simulation.projectedFinal).toBeCloseTo(
+      (46 * (90 + 80 + 60)) / 300 + (30 * (50 + 70)) / 200 + 24,
+    );
+  });
 });

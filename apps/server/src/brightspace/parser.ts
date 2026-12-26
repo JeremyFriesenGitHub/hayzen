@@ -507,6 +507,7 @@ const pointsPercent = (r: Record<string, unknown>): number | null => {
 export function findDroppedGradeIds(
   rows: ReadonlyArray<Record<string, unknown>>,
   book: GradebookMeta,
+  modeledDropLowestIds?: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const dropped = new Set<string>();
   if (book.system !== "weighted") return dropped;
@@ -524,6 +525,7 @@ export function findDroppedGradeIds(
     if (!g.weightless) continue;
     const category = categoryOf.get(g.id);
     if (category) {
+      if (modeledDropLowestIds?.has(g.id)) continue;
       const counts = category.items.find((i) => i.id === g.id)?.counts && !category.excluded;
       const sibling = graded.some((o) => !o.weightless && categoryOf.get(o.id) === category);
       if (counts && category.drops > 0 && sibling) dropped.add(g.id);
@@ -813,7 +815,20 @@ export function parseCourseBrightspacePayload(input: {
   const effectiveBook: GradebookMeta = input.gradebook ?? { system: "unknown", categories: null };
   const trustedWeights = computeTrustedWeights(gradeRows, effectiveBook);
   const builtGrading = buildBrightspaceGradingRules(effectiveBook, orgId);
-  const droppedIds = findDroppedGradeIds(gradeRows, effectiveBook);
+  // Categories already modeled with a drop-lowest rule recompute drops dynamically during simulation;
+  // tagging an item with `drop: "lms"` there would freeze it as dropped even if future work scores lower.
+  const modeledDropLowestIds = new Set<string>();
+  if (builtGrading.grading) {
+    for (const c of effectiveBook.categories ?? []) {
+      if (c.excluded || c.dropLowest <= 0 || c.drops !== c.dropLowest) continue;
+      for (const item of c.items) {
+        if (item.counts && builtGrading.categoryByGradeId.has(item.id)) {
+          modeledDropLowestIds.add(item.id);
+        }
+      }
+    }
+  }
+  const droppedIds = findDroppedGradeIds(gradeRows, effectiveBook, modeledDropLowestIds);
 
   // Link any existing dropbox/quiz assessments that match a Brightspace category item by title
   for (const a of assessments) {

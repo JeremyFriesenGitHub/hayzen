@@ -1,5 +1,5 @@
 import type { Assessment, AssessmentId, GradePlan, LateWorkScenario } from "@hayzen/contracts";
-import type { CourseGradesResult } from "./grades.js";
+import { isDropped, type CourseGradesResult } from "./grades.js";
 
 const EPSILON = 1e-12;
 
@@ -62,6 +62,7 @@ export function evaluateGradePlan(
   const reserved = new Set(plan.components.flatMap((c) => c.items.map((i) => i.assessmentId)));
   const linked = new Set<string>();
   const effectiveWeights: Record<string, number> = Object.create(null);
+  const droppedExplicit: AssessmentId[] = [];
   const notes: string[] = [];
   const { latePolicy, alternatives = [] } = plan;
   const penalties = new Map<string, number>();
@@ -107,6 +108,7 @@ export function evaluateGradePlan(
           if (
             graded !== null ||
             a?.state === "excused" ||
+            (a && isDropped(a)) ||
             a?.state === "graded" ||
             !latePolicy?.components.includes(c.name)
           )
@@ -128,7 +130,15 @@ export function evaluateGradePlan(
           value: graded ?? assumed ?? actual,
         };
       })
-      .filter((i) => i.a?.state !== "excused");
+      .filter((i) => {
+        if (i.a?.state === "excused") return false;
+        if (i.a && isDropped(i.a)) {
+          effectiveWeights[i.a.id] = 0;
+          droppedExplicit.push(i.a.id);
+          return false;
+        }
+        return true;
+      });
     const keep = Math.min(c.keepBest ?? items.length, items.length);
     const rows = items.map((i) => {
       const weight = i.points ?? c.weight / keep;
@@ -260,8 +270,9 @@ export function evaluateGradePlan(
       remainingWeight: Math.max(0, 100 - actual.counted),
       requiredForTarget: required,
       maximumPossible: high.total,
-      unweightedGradedCount: assessments.filter((a) => a.score !== null && !linked.has(a.id))
-        .length,
+      unweightedGradedCount: assessments.filter(
+        (a) => a.score !== null && a.state !== "excused" && !isDropped(a) && !linked.has(a.id),
+      ).length,
     },
     simulation: {
       complete: true,
@@ -278,7 +289,7 @@ export function evaluateGradePlan(
     examBlocked: blocked(high),
     marginalPoints,
     effectiveWeights,
-    droppedAssessmentIds: actual.dropped,
+    droppedAssessmentIds: [...droppedExplicit, ...actual.dropped],
     notes,
   };
   return {
