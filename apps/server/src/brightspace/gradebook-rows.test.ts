@@ -231,6 +231,22 @@ describe("stored rows a sync replaces", () => {
     expect((await stored()).find((a) => a.id === id("grade_104"))?.score).toBe(88);
   });
 
+  it("refuses an edit to a score or weight Brightspace reported, and still takes notes", async () => {
+    await save();
+    const graded = (await stored()).find((a) => a.lmsReported?.includes("score"))!;
+    await expect(
+      store.updateAssessment({ id: graded.id, score: graded.score! + 1 }),
+    ).rejects.toMatchObject({ code: "Invalid" });
+    const weighted = (await stored()).find((a) => a.lmsReported?.includes("weight"))!;
+    await expect(
+      store.updateAssessment({ id: weighted.id, weight: weighted.weight! + 1 }),
+    ).rejects.toMatchObject({ code: "Invalid" });
+    // The edit dialog sends the weight back unchanged with a new note.
+    await store.updateAssessment({ id: weighted.id, weight: weighted.weight, notes: "Redo Q3" });
+    const after = (await stored()).find((a) => a.id === weighted.id);
+    expect(after).toMatchObject({ weight: weighted.weight, notes: "Redo Q3" });
+  });
+
   it.each([
     ["Brightspace marks it inactive", [quiz(false)]],
     ["Brightspace stops listing it", []],

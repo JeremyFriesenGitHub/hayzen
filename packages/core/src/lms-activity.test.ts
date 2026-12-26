@@ -15,6 +15,7 @@ import {
   isSubmittedLate,
   MAX_ANNOUNCEMENT_BODY_CHARS,
   MAX_ANNOUNCEMENTS_PER_COURSE,
+  isLmsReported,
   mergeSyncedAssessment,
   parseBrightspaceAnnouncements,
   parseBrightspaceInstructors,
@@ -408,6 +409,41 @@ describe("describeAvailabilityWindow", () => {
       tz,
     );
     expect(graded).toBeNull();
+  });
+});
+
+describe("isLmsReported", () => {
+  const synced = {
+    id: "asmt_bs_1_grade_1",
+    courseId: "course_1",
+    title: "Test 1",
+    kind: "Midterm",
+    weight: 20,
+    score: 90,
+    state: "graded",
+    sourceIds: [],
+  } as unknown as Assessment;
+
+  it("marks what the LMS reported, and overwrites what the student typed over it", () => {
+    const merged = mergeSyncedAssessment({ ...synced, score: 100, weight: 1 }, synced);
+    expect(merged).toMatchObject({ score: 90, weight: 20 });
+    expect(isLmsReported(merged, "score")).toBe(true);
+    expect(isLmsReported(merged, "weight")).toBe(true);
+  });
+
+  it("leaves a value the LMS does not report open to the student, also after the LMS stops", () => {
+    const typed = mergeSyncedAssessment({ ...synced, weight: 25 }, { ...synced, weight: null });
+    expect(typed.weight).toBe(25);
+    expect(isLmsReported(typed, "weight")).toBe(false);
+    const stopped = mergeSyncedAssessment(mergeSyncedAssessment(undefined, synced), {
+      ...synced,
+      weight: null,
+    });
+    expect(isLmsReported(stopped, "weight")).toBe(false);
+  });
+
+  it("does not lock work the student added", () => {
+    expect(isLmsReported(synced, "score")).toBe(false);
   });
 });
 

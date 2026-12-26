@@ -418,6 +418,8 @@ export const AssessmentSchema = z.object({
   categoryId: CategoryIdSchema.optional(),
   categoryWeight: z.number().min(0).max(100).optional(),
   score: z.number().min(0).max(150).nullable(),
+  /** Values the LMS itself reported at the last sync. The student cannot edit those. */
+  lmsReported: z.array(z.enum(["score", "weight"])).optional(),
   displayedGrade: z.string().max(120).optional(),
   state: AssessmentStateSchema,
   notes: z.string().max(4000).optional(),
