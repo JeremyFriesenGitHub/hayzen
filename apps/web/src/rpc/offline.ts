@@ -17,6 +17,7 @@ import {
   listUniversitySummaries,
   semesterCalendarFile,
   validateThemePack,
+  withDropped,
 } from "@hayzen/core";
 import { DEFAULT_NOTIFICATION_PREFS } from "~/lib/notifications";
 import type {
@@ -309,10 +310,13 @@ export class OfflinePreviewTransport implements RpcTransport {
         this.bump();
         return { deleted: true };
       case "assessment.update": {
-        const { id, ...rest } = p;
+        const { id, dropped, ...rest } = p;
         const patch: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(rest))
           if (v !== undefined) patch[k] = v === null && k === "due" ? undefined : v;
+        const current = this.semester.assessments.find((a) => a.id === id);
+        if (current && typeof dropped === "boolean")
+          patch.drop = withDropped(current, dropped).drop;
         const next = this.patchAssessment(String(id), patch as Partial<Assessment>);
         this.bump();
         return next;

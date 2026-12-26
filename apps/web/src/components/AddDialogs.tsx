@@ -9,9 +9,17 @@ import type {
   GradeCategory,
   IsoDate,
 } from "@hayzen/contracts";
-import { getLocalParts, isLmsReported } from "@hayzen/core";
+import {
+  categoryAfterDrops,
+  evaluateCourseGrades,
+  getLocalParts,
+  getUniversity,
+  isDropped,
+  isLmsReported,
+  lmsName,
+} from "@hayzen/core";
 import { AlertCircle, Check, ExternalLink, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import {
@@ -31,6 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
+import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { COURSE_COLOR, cx, makeDueAt, parseScoreInput, pct, submittedLabel } from "~/lib/format";
 import { openExternal } from "~/lib/external";
@@ -271,16 +280,31 @@ function ItemEditor({
     categoryId && categoryId !== "none" ? categories.find((c) => c.id === categoryId) : undefined;
   const categoryManaged = Boolean(selectedCategory);
   const weightLocked = assessment !== undefined && isLmsReported(assessment, "weight");
-  const otherInCategory = selectedCategory
+  const assessmentLms = lmsName(
+    getUniversity(courses.find((c) => c.id === assessment?.courseId)?.universityId ?? "carleton"),
+  );
+  const othersInCategory = selectedCategory
     ? (semester?.assessments ?? []).filter(
         (a) =>
           a.courseId === courseId &&
           a.categoryId === selectedCategory.id &&
           a.state !== "excused" &&
           a.id !== assessment?.id,
-      ).length
-    : 0;
+      )
+    : [];
+  const otherInCategory = othersInCategory.filter((a) => !isDropped(a)).length;
   const categoryTotalActive = otherInCategory + (state === "excused" ? 0 : 1);
+  const [dropped, setDropped] = useState(assessment !== undefined && isDropped(assessment));
+  // A drop-lowest rule picks from the scores, so what it drops can't be switched here.
+  const droppedByRule = useMemo(() => {
+    const course = semester?.courses.find((c) => c.id === assessment?.courseId);
+    if (!semester || !course || !assessment || assessment.drop === "student") return false;
+    const items = semester.assessments
+      .filter((a) => a.courseId === course.id)
+      .map((a) => (a.id === assessment.id ? { ...a, drop: undefined } : a));
+    return evaluateCourseGrades(course, items).droppedAssessmentIds.includes(assessment.id);
+  }, [semester, assessment]);
+  const leftOut = dropped || droppedByRule;
   const [notes, setNotes] = useState(assessment?.notes ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -356,6 +380,7 @@ function ItemEditor({
             ...(resolvedDue.changed ? { due: due ?? null } : {}),
             notes: notes.trim(),
             ...(state !== assessment.state ? { state } : {}),
+            ...(dropped !== isDropped(assessment) ? { dropped } : {}),
             ...(categoryId && categoryId !== "none" && categoryId !== assessment.categoryId
               ? { categoryId: categoryId as CategoryId }
               : {}),
@@ -479,7 +504,12 @@ function ItemEditor({
               />
               {selectedCategory && (
                 <p className="nums text-xs text-muted-foreground">
-                  {describeCategoryShare(selectedCategory, categoryTotalActive)}
+                  {leftOut
+                    ? "Dropped, so it counts for 0%."
+                    : describeCategoryShare(
+                        categoryAfterDrops(selectedCategory, othersInCategory),
+                        categoryTotalActive,
+                      )}
                 </p>
               )}
             </Field>
@@ -540,6 +570,30 @@ function ItemEditor({
                 onChange={setState}
               />
             </Field>
+          )}
+
+          {assessment && (
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <p id="assessment-dropped" className="text-xs font-medium text-foreground">
+                  Dropped
+                </p>
+                <p id="assessment-dropped-hint" className="text-xs text-muted-foreground">
+                  {droppedByRule
+                    ? "The course’s drop-lowest rule leaves this one out."
+                    : assessment.drop === "lms"
+                      ? `${assessmentLms} dropped this grade. Turn this off if it should count.`
+                      : "Leave this one out of your course grade."}
+                </p>
+              </div>
+              <Switch
+                aria-labelledby="assessment-dropped"
+                aria-describedby="assessment-dropped-hint"
+                checked={leftOut}
+                disabled={droppedByRule}
+                onCheckedChange={setDropped}
+              />
+            </div>
           )}
 
           {!isTask && (

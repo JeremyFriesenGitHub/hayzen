@@ -26,6 +26,7 @@ import {
   evaluateCourseGrades,
   evaluateGradePlan,
   InvalidGradeScenario,
+  isDropped,
   findFreeStudySlots,
   formatDueLabel,
   getLocalParts,
@@ -744,7 +745,9 @@ const BASE_TOOLS = [
           summary: "Invalid grade scenario",
         };
       }
-      const items = gradeItems(selected, assessments).filter((i) => i.record?.state !== "excused");
+      const items = gradeItems(selected, assessments).filter(
+        (i) => i.record?.state !== "excused" && !(i.record && isDropped(i.record)),
+      );
       const key = (item: (typeof items)[number]) => item.record?.id ?? item.title;
       const resolve = (name: string) => {
         const matches = items.filter(
