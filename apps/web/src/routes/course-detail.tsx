@@ -10,15 +10,16 @@ import type {
 import {
   examCourse,
   brightspaceQuizzesListUrl,
+  isBrightspaceLms,
   classifyMaterialCategory,
   classifyUrgency,
+  isOpenGradeItem,
   isPastWork,
   dueSortKeyMs,
   evaluateCourseGrades,
   getLocalParts,
   getUniversity,
   lmsName,
-  isDropped,
   isSubmittedLate,
   MATERIAL_CATEGORY_ORDER,
   organizeCourseMaterials,
@@ -26,7 +27,6 @@ import {
   type CourseGradesResult,
   type MaterialCategory,
   currentLetterGrade,
-  isBrightspaceLms,
   isLmsReported,
 } from "@hayzen/core";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
@@ -761,14 +761,13 @@ function AssessmentTable(props: {
 }
 
 // ── Live deterministic grade simulator (runs @hayzen/core on the client) ─────
-function Simulator({
+export function Simulator({
   course,
   items,
 }: {
   readonly course: Course;
   readonly items: ReadonlyArray<Assessment>;
 }) {
-  const now = useNow();
   const [target, setTarget] = useState(80);
   const { transport, settings } = useHayzen();
   const [used, setUsed] = useState(false);
@@ -793,16 +792,7 @@ function Simulator({
     [course, items, target, scenario],
   );
   const sim = result.simulation;
-  const open =
-    result.planInputs ??
-    items.filter(
-      (a) =>
-        a.score === null &&
-        !isDropped(a) &&
-        a.state !== "excused" &&
-        a.state !== "missed" &&
-        !classifyUrgency(a, now).missed,
-    );
+  const open = result.planInputs ?? items.filter((a) => isOpenGradeItem(course, a));
   const letter = universityLetterGrade(target, course.universityId);
   const letters = getUniversity(course.universityId).letterGrades;
   const finalLetter = universityLetterGrade(sim.projectedFinal, course.universityId, true);

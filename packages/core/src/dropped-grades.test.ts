@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Assessment, AssessmentId, CategoryId, Course, CourseId } from "@hayzen/contracts";
-import { evaluateCourseGrades, isDropped, withDropped } from "./grades.js";
+import { evaluateCourseGrades, isDropped, isOpenGradeItem, withDropped } from "./grades.js";
+import { evaluateGradePlan } from "./grade-plan.js";
 import { mergeSyncedAssessment } from "./lms-activity.js";
 
 const course = (grading?: Course["grading"]): Course => ({
@@ -88,5 +89,55 @@ describe("dropped grades", () => {
     expect(mergeSyncedAssessment(kept, lmsDrops).drop).toBe("kept");
     expect(withDropped(kept, true).drop).toBe("lms");
     expect(mergeSyncedAssessment(kept, lmsCounts).drop).toBeUndefined();
+  });
+
+  it("treats ungraded dropped items as closed in isOpenGradeItem and excludes dropped items in direct evaluateGradePlan", () => {
+    const c = course();
+    const ungradedDropped = test(1, null, { weight: 20, drop: "student" });
+    expect(isOpenGradeItem(c, ungradedDropped)).toBe(false);
+
+    const plan = {
+      components: [
+        {
+          name: "Tests",
+          weight: 50,
+          items: [
+            { title: "Test 1", assessmentId: "test_1" as AssessmentId },
+            { title: "Test 2", assessmentId: "test_2" as AssessmentId },
+          ],
+        },
+        {
+          name: "Final",
+          weight: 50,
+          items: [{ title: "Final", assessmentId: "test_3" as AssessmentId }],
+        },
+      ],
+      minimums: [],
+    };
+    const items = [
+      test(1, 90),
+      test(2, 10, { drop: "student" }),
+      test(3, null, { title: "Final", weight: 50 }),
+    ];
+    const direct = evaluateGradePlan(plan, items, 80);
+    const viaCourse = evaluateCourseGrades(
+      {
+        ...c,
+        syllabus: {
+          schemaVersion: 1,
+          materialId: "mat_1",
+          contentHash: "a".repeat(64),
+          consolidatedAt: "2026-09-01T00:00:00.000Z",
+          facts: [],
+          plan,
+        },
+      },
+      items,
+      80,
+    );
+    expect(direct.summary.currentPercent).toBeCloseTo(90);
+    expect(direct.summary.currentPercent).toBeCloseTo(viaCourse.summary.currentPercent!);
+    expect(direct.droppedAssessmentIds).toContain("test_2");
+    expect(direct.effectiveWeights.test_2).toBe(0);
   });
 });

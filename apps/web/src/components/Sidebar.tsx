@@ -761,6 +761,9 @@ export function Sidebar() {
   const { sidebarOpen, setSidebarOpen, sidebarWidth, setSidebarWidth } = useUi();
   const mode = useRouterState({ select: (s) => modeOf(s.location.pathname) });
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
+  useEffect(() => {
+    if (!sidebarOpen) setLiveWidth(null);
+  }, [sidebarOpen]);
 
   return (
     <>
@@ -812,7 +815,7 @@ export function Sidebar() {
         <ResizeHandle
           label="Resize sidebar"
           edge="right"
-          width={sidebarWidth}
+          width={liveWidth ?? sidebarWidth}
           min={SIDEBAR_MIN_WIDTH}
           max={SIDEBAR_MAX_WIDTH}
           defaultWidth={SIDEBAR_DEFAULT_WIDTH}
@@ -823,7 +826,9 @@ export function Sidebar() {
         />
       </nav>
       {/* Iframes in the Side View swallow pointer events; a shield keeps the drag smooth over them. */}
-      {liveWidth !== null && <div aria-hidden className="fixed inset-0 z-50 cursor-col-resize" />}
+      {sidebarOpen && liveWidth !== null && (
+        <div aria-hidden className="fixed inset-0 z-50 cursor-col-resize" />
+      )}
     </>
   );
 }

@@ -85,6 +85,7 @@ export function ResizeHandle({
       onPointerMove={onPointerMove}
       onPointerUp={end}
       onPointerCancel={end}
+      onLostPointerCapture={end}
       onDoubleClick={() => onCommit(clamp(defaultWidth))}
       onKeyDown={onKeyDown}
       title="Drag to resize · double-click to reset"
