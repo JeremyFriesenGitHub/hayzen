@@ -29,6 +29,7 @@ import {
   findFreeStudySlots,
   formatDueLabel,
   getLocalParts,
+  findCourseByCode,
   normalizeCourseCode,
   selectRecentAnnouncements,
   selectToday,
@@ -412,10 +413,20 @@ const BASE_TOOLS = [
       const course = courseId
         ? semester.courses.find((c) => c.id === courseId)
         : courseCode
-          ? semester.courses.find(
-              (c) => normalizeCourseCode(c.code) === normalizeCourseCode(courseCode),
-            )
+          ? findCourseByCode(semester.courses, courseCode)
           : undefined;
+      if (!course && courseCode) {
+        // "COMP 4900" when the student takes sections D and E of it.
+        const base = normalizeCourseCode(courseCode);
+        const sections = semester.courses
+          .map((c) => c.code)
+          .filter((code) => /^[A-Z]$/.test(normalizeCourseCode(code).replace(base, "")))
+          .sort();
+        if (sections.length > 1) {
+          const error = `The student takes more than one section: ${sections.join(", ")}. Look up one of these codes.`;
+          return { data: { error }, sourceIds: [], summary: "More than one section" };
+        }
+      }
       if (!course) {
         return { data: { error: "Course not found" }, sourceIds: [], summary: "Course not found" };
       }
@@ -1052,8 +1063,10 @@ const BASE_TOOLS = [
           .filter((m) => (!day ? true : m.day === day))
           .filter((m) => {
             if (!courseCode) return true;
-            const code = m.courseCode ?? courseMap.get(m.courseId)?.code ?? "";
-            return normalizeCourseCode(code) === normalizeCourseCode(courseCode);
+            const wanted = normalizeCourseCode(courseCode);
+            return [m.courseCode, courseMap.get(m.courseId)?.code].some(
+              (code) => code !== undefined && normalizeCourseCode(code) === wanted,
+            );
           })
           .sort((a, b) => a.startTime.localeCompare(b.startTime));
       const filtered = select(semester.meetings);

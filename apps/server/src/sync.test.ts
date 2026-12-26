@@ -1538,6 +1538,113 @@ describe("Banner sync with failed or partial pages", () => {
   }, 30_000);
 });
 
+describe("two sections of one course code", () => {
+  const year = new Date().getFullYear();
+  const month = new Date().getMonth() + 1;
+  const season = month <= 4 ? "Winter" : month <= 8 ? "Summer" : "Fall";
+  const termCode = `${year}${month <= 4 ? "10" : month <= 8 ? "20" : "30"}`;
+  const label = `${season} ${year}`;
+  const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString();
+
+  it("keeps their grades, classes and exams apart, and splits work an older sync had merged", async () => {
+    const schedule = (section: string, crn: string, days: string) => `
+      <table class="datadisplaytable">
+        <caption class="captiontext">Synthetic Topic - COMP 4900 - ${section}</caption>
+        <tr><th class="ddlabel">CRN:</th><td class="dddefault">${crn}</td></tr>
+      </table>
+      <table class="datadisplaytable">
+        <caption class="captiontext">Scheduled Meeting Times</caption>
+        <tr><th>Type</th><th>Time</th><th>Days</th><th>Where</th><th>Date Range</th><th>Schedule Type</th><th>Instructors</th></tr>
+        <tr><td>Class</td><td>2:35 pm - 3:55 pm</td><td>${days}</td><td>XX 100</td><td>Jan 05, ${year} - Dec 30, ${year}</td><td>Lecture</td><td>TBA</td></tr>
+      </table>`;
+    const examRow = (section: string, crn: string, date: string) =>
+      `<tr><td>${termCode}</td><td>${crn}</td><td>COMP4900</td><td>${section}</td><td>Final</td><td>${date}</td><td>09:00</td><td>12:00</td></tr>`;
+    // Without section letters in the names, the shell marked "(LAB)" is taken for the other one's lab.
+    let names: ReadonlyArray<readonly [number, string]> = [
+      [4902, "COMP 4900 Synthetic Algorithms (OTH)"],
+      [4901, "COMP 4900 Synthetic Geometry (LAB)"],
+    ];
+    const store = createSqliteSemesterStore({ dataDir: makeTempDir() });
+    const json = (data: unknown) => ({ status: 200, isJson: true, redirectedToSso: false, data });
+    const versions = makeWorkingBrightspaceJsonHandler();
+    const bridge: BrightspaceBridge = {
+      openSignInWindow: async () => undefined,
+      checkSession: async () => true,
+      clearSession: async () => undefined,
+      fetchJson: async (uni, path) => {
+        if (path.includes("/enrollments/myenrollments/")) {
+          return json({
+            PagingInfo: { HasMoreItems: false, Bookmark: "" },
+            Items: names.map(([Id, name]) => ({
+              OrgUnit: { Id, Name: `${name} ${label}`, Code: `${Id}.${termCode}` },
+              Access: { IsActive: true, CanAccess: true, StartDate: day(-60), EndDate: day(30) },
+            })),
+          });
+        }
+        const org = Number(/\/(490\d)\//.exec(path)?.[1]);
+        if (path.endsWith("/myGradeValues/")) {
+          return json([
+            {
+              GradeObjectType: 1,
+              GradeObjectIdentifier: String(org),
+              GradeObjectName: org === 4901 ? "Geometry Assignment" : "Algorithms Assignment",
+              PointsNumerator: org === 4901 ? 9 : 5,
+              PointsDenominator: 10,
+            },
+          ]);
+        }
+        return versions(uni, path);
+      },
+      fetchPortalPage: async (_uni, opts) => ({
+        status: 200,
+        finalUrl: `${opts.expectedOrigin}${opts.path}`,
+        redirectedToSso: false,
+        html: opts.path.includes("P_CrseSchdDetl")
+          ? `<form action="/prod/bwcklibs.P_StoreTerm"><select name="term_in"><option value="${termCode}">${label}</option></select></form>`
+          : opts.path.includes("P_StoreTerm")
+            ? schedule("D", "33333", "MW") + schedule("E", "11111", "TR")
+            : opts.path.includes("p_exam_list")
+              ? `<table><tr><th>Reg Term</th><th>CRN</th><th>Course</th><th>Section</th><th>Exam Type</th><th>Exam Start Date</th><th>Exam Start Time</th><th>Exam End Time</th></tr>${examRow("D", "33333", `DEC-12-${year}`)}${examRow("E", "11111", `DEC-14-${year}`)}</table>`
+              : "<html></html>",
+      }),
+    };
+    try {
+      const brightspace = createBrightspaceService({ store, bridge });
+      const sync = async () => {
+        await syncUniversityAll({ store, bridge, brightspace, universityId: "carleton" });
+        const s = await store.getSemester();
+        const code = (id: string | undefined) => s.courses.find((c) => c.id === id)?.code;
+        return {
+          courses: s.courses.map((c) => c.code).sort(),
+          grades: s.assessments.map((a) => `${code(a.courseId)}: ${a.title} ${a.score}`).sort(),
+          classes: [...new Set(s.meetings.map((m) => `${m.section}: ${code(m.courseId)}`))].sort(),
+          exams: s.exams.map((e) => `${e.section}: ${code(e.courseId)} ${e.courseCode}`).sort(),
+        };
+      };
+      expect((await sync()).courses).toEqual(["COMP 4900"]);
+
+      names = [
+        [4902, "Crosslist COMP4900E:COMP5900D [11111:22222] Synthetic Algorithms (OTH)"],
+        [4901, "Crosslist COMP4900D:COMP5115F [33333:44444] Synthetic Geometry (LAB)"],
+      ];
+      expect(await sync()).toEqual({
+        courses: ["COMP 4900D", "COMP 4900E"],
+        grades: ["COMP 4900D: Geometry Assignment 90", "COMP 4900E: Algorithms Assignment 50"],
+        classes: ["D: COMP 4900D", "E: COMP 4900E"],
+        exams: ["D: COMP 4900D COMP 4900D", "E: COMP 4900E COMP 4900E"],
+      });
+
+      const getCourse = HAYZEN_TOOLS.find((t) => t.name === "get_course")!;
+      const ask = async (courseCode: string) =>
+        JSON.stringify((await getCourse.execute({ courseCode, view: "overview" }, store)).data);
+      expect(await ask("COMP 4900")).toContain("COMP 4900D, COMP 4900E");
+      expect(await ask("COMP 4900E")).toContain("course_bs_4902");
+    } finally {
+      await store.close();
+    }
+  }, 30_000);
+});
+
 describe("UIUC (Canvas + uAchieve under its own path) sync", () => {
   const AUDIT = "https://uachieve.apps.uillinois.edu";
 

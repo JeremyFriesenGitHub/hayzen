@@ -61,6 +61,12 @@ describe("Brightspace title cleaning", () => {
         "COMP 3005",
       ),
     ).toBe("Database Management Systems");
+    expect(
+      cleanCourseTitle(
+        "Crosslist COMP4900E:COMP5900D [11111:22222] Synthetic Algorithms (OTH) Fall 2026",
+        "COMP 4900",
+      ),
+    ).toBe("Synthetic Algorithms");
   });
 
   it("cleans boilerplate submission titles and infers kinds", () => {
