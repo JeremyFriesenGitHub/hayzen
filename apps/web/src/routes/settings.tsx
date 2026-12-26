@@ -89,7 +89,7 @@ import { ThemeGallery } from "~/components/ThemeGallery";
 import { QrCode } from "~/components/QrCode";
 import { ProviderLogo } from "~/components/ProviderLogo";
 import { catalogModelName, modelFullName } from "~/components/chat/modelName";
-import { isReady, useProviderList } from "~/components/chat/providers";
+import { isReady, modelCostNote, useProviderList } from "~/components/chat/providers";
 import { providerList } from "~/components/chat/providerList";
 import { useThemeGallery } from "~/lib/useThemeGallery";
 import {
@@ -1267,7 +1267,8 @@ function ProviderCard({
       : p.id === "codex_cli"
         ? "Use the Codex default or enter an exact ID supported by your CLI and account."
         : p.id === "claude_cli"
-          ? "Use an exact ID or a Claude Code alias such as opus or sonnet."
+          ? (modelCostNote(p.id, model) ??
+            "Use an exact ID or a Claude Code alias such as opus, sonnet or fable.")
           : "Test the saved connection to load models from this provider.";
 
   return (
