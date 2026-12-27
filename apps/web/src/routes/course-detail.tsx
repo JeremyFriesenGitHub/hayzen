@@ -804,6 +804,7 @@ export function Simulator({
   readonly items: ReadonlyArray<Assessment>;
 }) {
   const [target, setTarget] = useState(80);
+  const [expanded, setExpanded] = useState(false);
   const { transport, settings } = useHayzen();
   const [used, setUsed] = useState(false);
   const recordSimulation = () => {
@@ -832,8 +833,15 @@ export function Simulator({
   const letters = getUniversity(course.universityId).letterGrades;
   const finalLetter = universityLetterGrade(sim.projectedFinal, course.universityId, true);
   const hasWhatIf = Object.keys(scenario).length > 0;
+  const goal = letters.find(([, min]) => min === target)?.[0] ?? pct(target, 0);
 
-  let headline: { text: string; tone: "ink" | "brick" | "ok" | "quiet"; sub: string };
+  /** `folded` is the same answer as one line, for the closed card. It defaults to `text`. */
+  let headline: {
+    text: string;
+    tone: "ink" | "brick" | "ok" | "quiet";
+    sub: string;
+    folded?: string;
+  };
   if (!sim.complete) {
     headline = {
       text: "Can't project yet",
@@ -853,6 +861,9 @@ export function Simulator({
             text: pct(sim.projectedFinal),
             tone: "ink",
             sub: finalLetter ? `Projected final · ${finalLetter}` : "Projected final",
+            folded: hasWhatIf
+              ? `Projected final ${pct(sim.projectedFinal)}`
+              : "Nothing left to grade",
           }
         : { text: "—", tone: "quiet", sub: "Nothing left to project." };
   } else if (sim.requiredOnOpen > 100) {
@@ -860,12 +871,14 @@ export function Simulator({
       text: "Out of reach",
       tone: "brick",
       sub: `Even 100% on everything left won't reach ${pct(target, 0)}.`,
+      folded: `${goal} is out of reach`,
     };
   } else if (sim.requiredOnOpen <= 0) {
     headline = {
       text: "Secured",
       tone: "ok",
       sub: `You reach ${pct(target, 0)} even with 0% on what's left.`,
+      folded: `${goal} is secured`,
     };
   } else {
     headline = {
@@ -874,147 +887,190 @@ export function Simulator({
       sub: result.planInputs
         ? "needed on each remaining item"
         : `average needed on ${hasWhatIf ? "the rest" : "everything left"}`,
+      folded: `${pct(sim.requiredOnOpen, 2)} needed for ${goal}`,
     };
   }
 
   return (
-    <div className="card px-4 py-4">
-      <div className="flex items-baseline justify-between">
-        <h2 className="text-[0.875rem] font-semibold">Grade simulator</h2>
-        <span className="text-[0.7rem] text-fg-subtle">what if…</span>
-      </div>
-
-      <div className="mt-4">
-        <div className="mb-1 flex items-baseline justify-between">
-          <span className="text-[0.82rem] font-semibold text-fg-muted">Target final</span>
-          <span className="nums text-[0.95rem] font-semibold">
-            {pct(target, 0)} {letter && <span className="text-fg-subtle">· {letter}</span>}
-          </span>
-        </div>
-        <Slider
-          value={target}
-          onChange={(v) => {
-            recordSimulation();
-            setTarget(v);
-          }}
-          min={50}
-          max={100}
-          label="Target final grade"
-        />
-        <div className="mt-1.5 flex flex-wrap gap-1">
-          {letters.slice(0, 6).map(([l, min]) => (
-            <button
-              key={l}
-              type="button"
-              onClick={() => {
-                recordSimulation();
-                setTarget(min);
-              }}
+    <section className="card overflow-hidden">
+      <Collapsible open={expanded}>
+        <h2>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+            className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-[0.8rem] outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <ChevronRight
+              aria-hidden
               className={cx(
-                "nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors",
-                target === min ? "bg-brand-soft text-brand-ink" : "text-fg-subtle hover:bg-hover",
+                "size-3.5 flex-none text-fg-subtle transition-transform duration-150 motion-reduce:transition-none",
+                expanded && "rotate-90",
               )}
-            >
-              {l}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="mt-4 rounded-xl border border-line bg-surface-2 px-4 py-3" aria-live="polite">
-        <div
-          className={cx(
-            "nums text-[1.6rem] font-semibold leading-none",
-            headline.tone === "brick" && "text-bad",
-            headline.tone === "ok" && "text-ok",
-            headline.tone === "quiet" && "text-[1.1rem] text-fg-subtle",
-          )}
-        >
-          {headline.text}
-        </div>
-        <p className="mt-1 text-[0.8rem] text-fg-subtle">{headline.sub}</p>
-        {sim.complete && sim.minimumPossible !== null && sim.maximumPossible !== null && (
-          <p className="nums mt-2 border-t border-line pt-2 text-[0.8rem] text-fg-muted">
-            Possible final: {pct(sim.minimumPossible)} – {pct(sim.maximumPossible)}
-          </p>
-        )}
-        {sim.heaviestOpen &&
-          sim.requiredOnOpen !== null &&
-          sim.requiredOnOpen > 0 &&
-          sim.requiredOnOpen <= 100 && (
-            <p className="mt-1 text-[0.8rem] text-fg-subtle">
-              Biggest lever: {sim.heaviestOpen.title}
-            </p>
-          )}
-      </div>
-
-      {result.examBlocked && (
-        <p className="mt-3 rounded-lg bg-bad-soft px-3 py-2 text-[0.8rem] text-bad">
-          A required minimum is unmet in this scenario.
-        </p>
-      )}
-
-      {open.length > 0 && (
-        <div className="mt-4">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="eyebrow">Try scores</span>
-            {hasWhatIf && (
-              <Button size="xs" variant="ghost" className="-mr-2" onClick={() => setWhatIf({})}>
-                <RotateCcw /> Reset
-              </Button>
+            />
+            <span className="flex-none font-semibold">Grade simulator</span>
+            {!expanded && (
+              <span
+                className={cx(
+                  "nums min-w-0 flex-1 text-right text-xs font-normal",
+                  result.examBlocked ? "text-bad" : "text-fg-muted",
+                )}
+              >
+                {headline.folded ?? headline.text}
+                {hasWhatIf && sim.complete && (
+                  <span className="block text-fg-subtle">with the scores you tried</span>
+                )}
+              </span>
             )}
-          </div>
-          <ul className="divided">
-            {open.map((a) => (
-              <li key={a.id} className="flex items-center gap-2 py-1.5">
-                <span className="min-w-0 flex-1 truncate text-[0.84rem]">{a.title}</span>
-                <span className="nums text-xs text-fg-subtle">
-                  {pct(result.effectiveWeights[a.id] ?? 0)}
+          </button>
+        </h2>
+        <CollapsiblePanel keepMounted>
+          <div className="border-t border-line px-4 pb-4 pt-3">
+            <div>
+              <div className="mb-1 flex items-baseline justify-between">
+                <span className="text-[0.82rem] font-semibold text-fg-muted">Target final</span>
+                <span className="nums text-[0.95rem] font-semibold">
+                  {pct(target, 0)} {letter && <span className="text-fg-subtle">· {letter}</span>}
                 </span>
-                <span className="relative inline-flex items-center">
-                  <input
-                    className="cell-input border-line-strong pr-4"
-                    inputMode="decimal"
-                    aria-label={`What-if score on ${a.title}`}
-                    placeholder="?"
-                    value={whatIf[a.id] ?? ""}
-                    onChange={(e) => {
+              </div>
+              <Slider
+                value={target}
+                onChange={(v) => {
+                  recordSimulation();
+                  setTarget(v);
+                }}
+                min={50}
+                max={100}
+                label="Target final grade"
+              />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {letters.slice(0, 6).map(([l, min]) => (
+                  <button
+                    key={l}
+                    type="button"
+                    onClick={() => {
                       recordSimulation();
-                      setWhatIf((w) => ({ ...w, [a.id]: e.target.value }));
+                      setTarget(min);
                     }}
-                  />
-                  <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">
-                    %
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+                    className={cx(
+                      "nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors",
+                      target === min
+                        ? "bg-brand-soft text-brand-ink"
+                        : "text-fg-subtle hover:bg-hover",
+                    )}
+                  >
+                    {l}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-      {(result.notes.length > 0 ||
-        (course.syllabus?.plan ? [] : (course.grading?.categories ?? [])).some(
-          (c) => c.dropLowest > 0,
-        )) && (
-        <ul className="mt-4 space-y-1.5 border-t border-line pt-3 text-[0.78rem] text-fg-subtle">
-          {(course.syllabus?.plan ? [] : (course.grading?.categories ?? []))
-            .filter((c) => c.dropLowest > 0)
-            .map((c) => (
-              <li key={c.id}>
-                {c.name}: lowest {c.dropLowest === 1 ? "score is" : `${c.dropLowest} scores are`}{" "}
-                dropped.
-              </li>
-            ))}
-          {result.notes.map((n) => (
-            <li key={n}>{n}</li>
-          ))}
-        </ul>
-      )}
-      <p className="mt-3 text-[0.72rem] text-fg-subtle">
-        Calculated on this computer from your course's confirmed weights. Nothing here is saved.
-      </p>
-    </div>
+            <div
+              className="mt-4 rounded-xl border border-line bg-surface-2 px-4 py-3"
+              aria-live="polite"
+            >
+              <div
+                className={cx(
+                  "nums text-[1.6rem] font-semibold leading-none",
+                  headline.tone === "brick" && "text-bad",
+                  headline.tone === "ok" && "text-ok",
+                  headline.tone === "quiet" && "text-[1.1rem] text-fg-subtle",
+                )}
+              >
+                {headline.text}
+              </div>
+              <p className="mt-1 text-[0.8rem] text-fg-subtle">{headline.sub}</p>
+              {sim.complete && sim.minimumPossible !== null && sim.maximumPossible !== null && (
+                <p className="nums mt-2 border-t border-line pt-2 text-[0.8rem] text-fg-muted">
+                  Possible final: {pct(sim.minimumPossible)} – {pct(sim.maximumPossible)}
+                </p>
+              )}
+              {sim.heaviestOpen &&
+                sim.requiredOnOpen !== null &&
+                sim.requiredOnOpen > 0 &&
+                sim.requiredOnOpen <= 100 && (
+                  <p className="mt-1 text-[0.8rem] text-fg-subtle">
+                    Biggest lever: {sim.heaviestOpen.title}
+                  </p>
+                )}
+            </div>
+
+            {result.examBlocked && (
+              <p className="mt-3 rounded-lg bg-bad-soft px-3 py-2 text-[0.8rem] text-bad">
+                A required minimum is unmet in this scenario.
+              </p>
+            )}
+
+            {open.length > 0 && (
+              <div className="mt-4">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="eyebrow">Try scores</span>
+                  {hasWhatIf && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="-mr-2"
+                      onClick={() => setWhatIf({})}
+                    >
+                      <RotateCcw /> Reset
+                    </Button>
+                  )}
+                </div>
+                <ul className="divided">
+                  {open.map((a) => (
+                    <li key={a.id} className="flex items-center gap-2 py-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[0.84rem]">{a.title}</span>
+                      <span className="nums text-xs text-fg-subtle">
+                        {pct(result.effectiveWeights[a.id] ?? 0)}
+                      </span>
+                      <span className="relative inline-flex items-center">
+                        <input
+                          className="cell-input border-line-strong pr-4"
+                          inputMode="decimal"
+                          aria-label={`What-if score on ${a.title}`}
+                          placeholder="?"
+                          value={whatIf[a.id] ?? ""}
+                          onChange={(e) => {
+                            recordSimulation();
+                            setWhatIf((w) => ({ ...w, [a.id]: e.target.value }));
+                          }}
+                        />
+                        <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">
+                          %
+                        </span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {(result.notes.length > 0 ||
+              (course.syllabus?.plan ? [] : (course.grading?.categories ?? [])).some(
+                (c) => c.dropLowest > 0,
+              )) && (
+              <ul className="mt-4 space-y-1.5 border-t border-line pt-3 text-[0.78rem] text-fg-subtle">
+                {(course.syllabus?.plan ? [] : (course.grading?.categories ?? []))
+                  .filter((c) => c.dropLowest > 0)
+                  .map((c) => (
+                    <li key={c.id}>
+                      {c.name}: lowest{" "}
+                      {c.dropLowest === 1 ? "score is" : `${c.dropLowest} scores are`} dropped.
+                    </li>
+                  ))}
+                {result.notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-3 text-[0.72rem] text-fg-subtle">
+              Calculated on this computer from your course's confirmed weights. Nothing here is
+              saved.
+            </p>
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
+    </section>
   );
 }
 

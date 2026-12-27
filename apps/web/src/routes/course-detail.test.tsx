@@ -60,6 +60,36 @@ it("offers a score for past-due open work but not explicit misses or practice", 
   }
 });
 
+it("starts the simulator folded, with its answer in the header", () => {
+  const demo = createDemoSemester(now);
+  const course = { ...demo.courses[0]!, grading: undefined, syllabus: undefined };
+  const render = (scores: ReadonlyArray<number | null>, weight = 50) =>
+    renderToStaticMarkup(
+      <Simulator
+        course={course}
+        items={scores.map((score, i) => ({
+          id: demo.assessments[i]!.id,
+          courseId: course.id,
+          kind: "Assignment" as const,
+          title: `Assignment ${i + 1}`,
+          weight,
+          score,
+          state: score === null ? ("upcoming" as const) : ("graded" as const),
+          sourceIds: [],
+        }))}
+      />,
+    );
+  expect(render([95, null])).toMatch(/aria-expanded="false".*<\/h2><div[^>]* hidden=""/);
+  for (const [answer, scores, weight] of [
+    ["65.00% needed for A-", [95, null], 50],
+    ["A- is out of reach", [40, null], 50],
+    ["A- is secured", [100, 100, 100, 100, null], 20],
+    ["Nothing left to grade", [95, 70], 50],
+    ["Can&#x27;t project yet", [95, null], 30],
+  ] as const)
+    expect(render(scores, weight).split("</h2>")[0]).toContain(answer);
+});
+
 describe("course-detail assessment undo restore", () => {
   it("preserves grading category and keeps course weights at 100% after delete + undo", async () => {
     const transport = new OfflinePreviewTransport();
