@@ -573,8 +573,20 @@ function AssessmentDetails({
 }
 
 /** Only open work can still get a date. Graded, handed in, excused and missed work no longer waits for one. */
-const awaitsDate = (a: Assessment): boolean =>
-  !a.due && a.score === null && (a.state === "upcoming" || a.state === "missing");
+export const awaitsDate = (a: Assessment, now: Date, tz?: string): boolean =>
+  !a.due &&
+  a.score === null &&
+  (a.state === "upcoming" || a.state === "missing") &&
+  !isPastWork(classifyUrgency(a, now, tz).status);
+
+/** The first non-empty table that starts open gets visible column names; falls back to the first non-empty one. */
+export function firstOpenTable<T>(
+  tables: ReadonlyArray<{ readonly items: ReadonlyArray<T>; readonly open: boolean }>,
+): ReadonlyArray<T> | undefined {
+  return (
+    tables.find((t) => t.items.length > 0 && t.open) ?? tables.find((t) => t.items.length > 0)
+  )?.items;
+}
 
 // ── Assessments table ────────────────────────────────────────────────────────
 export function AssessmentTable(props: {
@@ -596,9 +608,10 @@ export function AssessmentTable(props: {
   /** False when nothing in the course has a date or can still get one, as in a gradebook of past tests. */
   readonly showDue: boolean;
 }) {
-  const { mutate } = useHayzen();
+  const { mutate, settings } = useHayzen();
   const { setAddDialog } = useUi();
   const now = useNow();
+  const tz = settings?.timezone;
   const [openOverride, setOpenOverride] = useState<boolean | null>(null);
   const categories = new Map((props.course.grading?.categories ?? []).map((c) => [c.id, c]));
   if (props.items.length === 0) return null;
@@ -652,7 +665,7 @@ export function AssessmentTable(props: {
             const cat = a.categoryId ? categories.get(a.categoryId) : undefined;
             const counts = assessmentCounts(props.course, props.grades, a);
             const dropped = props.droppedIds.has(a.id);
-            const urgency = classifyUrgency(a, now);
+            const urgency = classifyUrgency(a, now, tz);
             const isMissed = a.state === "missed" || (a.score === null && urgency.missed);
             const overdue =
               !isMissed &&
@@ -715,7 +728,7 @@ export function AssessmentTable(props: {
                     {overdue && "Overdue · "}
                     {a.due
                       ? dueLabel(a.due, now, a.due.tz)
-                      : awaitsDate(a)
+                      : awaitsDate(a, now, tz)
                         ? "No date yet"
                         : undefined}
                   </td>
@@ -1515,7 +1528,13 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
     .filter((e) => examCourse(semester, e)?.id === course.id)
     .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
 
-  const firstTable = [upcoming, submitted, graded, missed, excused].find((l) => l.length > 0);
+  const firstTable = firstOpenTable([
+    { items: upcoming, open: true },
+    { items: submitted, open: true },
+    { items: graded, open: true },
+    { items: missed, open: missed.length <= 3 },
+    { items: excused, open: excused.length <= 3 },
+  ]);
   const outlineOnly = activeKind === "all" ? outlineOnlyItems(grades, items) : [];
   const isDemo = semester.origin === "demo";
   const tableProps = {
@@ -1524,7 +1543,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
     droppedIds,
     demo: isDemo,
     onError: setError,
-    showDue: items.some((a) => a.due !== undefined || awaitsDate(a)),
+    showDue: items.some((a) => a.due !== undefined || awaitsDate(a, now, tz)),
   };
 
   return (

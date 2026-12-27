@@ -10,6 +10,8 @@ import { OfflinePreviewTransport } from "~/rpc/offline";
 import {
   AssessmentTable,
   assessmentRestoreInput,
+  awaitsDate,
+  firstOpenTable,
   LmsUpdates,
   Simulator,
   titleSaysCategory,
@@ -157,6 +159,68 @@ describe("course-detail assessment table", () => {
     expect(render(true)).not.toContain(">Source<");
     expect(render(true, false)).not.toContain(">Due<");
     expect(render(true, false)).not.toContain("No date yet");
+  });
+
+  it("does not say No date yet for undated items that already closed or cannot be submitted", () => {
+    const demo = createDemoSemester(now);
+    const course = demo.courses[0]!;
+    const base = {
+      ...demo.assessments[0]!,
+      due: undefined,
+      score: null,
+      state: "upcoming" as const,
+      sourceIds: [],
+    };
+    const items = [
+      {
+        ...base,
+        id: demo.assessments[1]!.id,
+        title: "Closed quiz",
+        closesAt: parseDueAt("2026-10-01T12:00:00Z"),
+      },
+      {
+        ...base,
+        id: demo.assessments[2]!.id,
+        title: "Locked dropbox",
+        submittable: false,
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <AssessmentTable
+        title="Past / Missed"
+        items={items}
+        course={course}
+        grades={evaluateCourseGrades(course, items)}
+        droppedIds={new Set()}
+        demo
+        onError={() => undefined}
+        showColumnNames
+        showDue
+      />,
+    );
+    expect(html).not.toContain("No date yet");
+    expect(items.some((a) => awaitsDate(a, now))).toBe(false);
+    expect(awaitsDate({ ...base, id: demo.assessments[3]!.id, title: "Still open" }, now)).toBe(
+      true,
+    );
+  });
+
+  it("gives visible column names to the first table that starts open", () => {
+    const missed = [1, 2, 3, 4];
+    const excused = [5];
+    expect(
+      firstOpenTable([
+        { items: [], open: true },
+        { items: missed, open: false },
+        { items: excused, open: true },
+      ]),
+    ).toBe(excused);
+    expect(
+      firstOpenTable([
+        { items: missed, open: false },
+        { items: [], open: true },
+      ]),
+    ).toBe(missed);
   });
 });
 
