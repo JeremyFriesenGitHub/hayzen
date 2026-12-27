@@ -998,6 +998,9 @@ export function createBrightspaceService(deps: {
             proposedChanges,
             retiredAssessments,
             ...(complete ? { completeEnrollmentOrgIds: enrolledOrgIds } : {}),
+            lmsCourseTitles: Object.fromEntries(
+              courseGroups.map((g, idx) => [courses[idx]!.id, g.primary.rawName ?? g.primary.name]),
+            ),
             syncedAt: observedAt,
           });
 
