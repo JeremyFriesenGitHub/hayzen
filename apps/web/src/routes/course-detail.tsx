@@ -37,6 +37,7 @@ import {
   CircleCheck,
   Copy,
   ExternalLink,
+  FileText,
   FolderOpen,
   Layers,
   Mail,
@@ -121,6 +122,7 @@ function NumberCell(props: {
   readonly onCommit: (value: number | null) => Promise<void>;
   /** Why the value is read-only. */
   readonly locked?: string | undefined;
+  /** What an empty cell invites, shown once the student is on the row. */
   readonly placeholder?: string;
 }) {
   const errorId = useId();
@@ -165,7 +167,12 @@ function NumberCell(props: {
     <span className="inline-flex flex-col items-end">
       <span className="relative inline-flex items-center">
         <input
-          className={cx("cell-input pr-4", saving && "opacity-60")}
+          className={cx(
+            "peer cell-input pr-4",
+            props.placeholder &&
+              "placeholder:opacity-0 focus:placeholder:opacity-100 group-hover:placeholder:opacity-100 pointer-coarse:placeholder:opacity-100",
+            saving && "opacity-60",
+          )}
           inputMode="decimal"
           aria-label={props.label}
           aria-invalid={error !== null}
@@ -185,7 +192,9 @@ function NumberCell(props: {
             }
           }}
         />
-        <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">%</span>
+        <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle peer-placeholder-shown:hidden peer-focus:inline">
+          %
+        </span>
       </span>
       {error && (
         <span id={errorId} role="alert" className="mt-0.5 text-[0.68rem] leading-tight text-bad">
@@ -263,7 +272,8 @@ function AssessmentActions({
   readonly demo?: boolean;
 }) {
   const { mutate } = useHayzen();
-  const { setAddDialog } = useUi();
+  const { setAddDialog, openEvidence } = useUi();
+  const sourceId = a.sourceIds[0];
   const setState = async (state: AssessmentState, message: string) => {
     const previous = a.state;
     try {
@@ -322,6 +332,11 @@ function AssessmentActions({
         <MenuItem onClick={() => setAddDialog({ kind: "assessment", assessmentId: a.id })}>
           <Pencil /> Edit…
         </MenuItem>
+        {sourceId && (
+          <MenuItem onClick={() => openEvidence(sourceId)}>
+            <FileText /> Show source
+          </MenuItem>
+        )}
         {!demo && a.url && (
           <MenuItem onClick={() => openExternal(a.url)}>
             <ExternalLink /> Open on {lms}
@@ -489,6 +504,17 @@ function InstructorEmail({ email }: { readonly email: string }) {
   );
 }
 
+/** "Assignments" under "Assignment 1" says nothing new; "Participation" under "Lab 3" does. */
+export function titleSaysCategory(title: string, category: string): boolean {
+  const words = (text: string) =>
+    (text.toLowerCase().match(/\p{L}+/gu) ?? []).map((w) =>
+      w.replace(/zzes$/, "z").replace(/([^s])s$/, "$1"),
+    );
+  const inTitle = new Set(words(title));
+  const named = words(category);
+  return named.length > 0 && named.every((w) => inTitle.has(w));
+}
+
 /** Second line under an assessment: availability window, LMS hand-in time, category, notes, then instructor feedback. */
 function AssessmentDetails({
   a,
@@ -503,10 +529,11 @@ function AssessmentDetails({
   const submitted = submittedLabel(a, settings?.timezone);
   const avail = availabilityLabel(a, now, tz);
   const late = isSubmittedLate(a) === true;
-  const parts = [category, a.notes].filter((p): p is string => Boolean(p));
+  const shownCategory = category && !titleSaysCategory(a.title, category) ? category : undefined;
+  const parts = [shownCategory, a.notes].filter((p): p is string => Boolean(p));
   if (!submitted && !avail && parts.length === 0 && !a.feedback) return null;
   return (
-    <div className="pl-8 text-xs text-fg-subtle">
+    <div className="text-xs text-fg-subtle">
       {(submitted || avail || parts.length > 0) && (
         <div className="truncate" title={a.notes ?? avail?.label}>
           {submitted && (
@@ -545,8 +572,12 @@ function AssessmentDetails({
   );
 }
 
+/** Only open work can still get a date. Graded, handed in, excused and missed work no longer waits for one. */
+const awaitsDate = (a: Assessment): boolean =>
+  !a.due && a.score === null && (a.state === "upcoming" || a.state === "missing");
+
 // ── Assessments table ────────────────────────────────────────────────────────
-function AssessmentTable(props: {
+export function AssessmentTable(props: {
   readonly title: string;
   readonly items: ReadonlyArray<Assessment>;
   readonly course: Course;
@@ -560,6 +591,10 @@ function AssessmentTable(props: {
   readonly defaultOpen?: boolean;
   /** Extra summary next to the count (e.g. the average on graded work). */
   readonly badge?: ReactNode;
+  /** The page's first table shows the column names; the ones below keep them for screen readers only. */
+  readonly showColumnNames?: boolean;
+  /** False when nothing in the course has a date or can still get one, as in a gradebook of past tests. */
+  readonly showDue: boolean;
 }) {
   const { mutate } = useHayzen();
   const { setAddDialog } = useUi();
@@ -594,18 +629,18 @@ function AssessmentTable(props: {
   );
 
   const table = (
-    <div className="card overflow-x-auto">
+    <div className="card @container overflow-x-auto">
       <table className="w-full min-w-[480px] table-fixed border-collapse text-[0.8125rem]">
         <colgroup>
           <col />
-          <col className="w-[9.25rem]" />
+          {props.showDue && <col className="w-[9.25rem] @min-[38rem]:w-[10.75rem]" />}
           <col className={props.grades.categoryMode ? "w-[4.5rem]" : "w-[5.5rem]"} />
           <col className="w-[6rem]" />
         </colgroup>
-        <thead>
+        <thead className={props.showColumnNames ? undefined : "sr-only"}>
           <tr className="border-b border-line text-left">
             <th className="eyebrow px-4 py-2.5 font-semibold">Assessment</th>
-            <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>
+            {props.showDue && <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>}
             <th className="eyebrow px-2 py-2.5 text-right font-semibold">
               {props.grades.categoryMode ? "Counts" : "Weight"}
             </th>
@@ -634,9 +669,9 @@ function AssessmentTable(props: {
               >
                 <td className="min-w-0 py-2 pl-4 pr-2">
                   <div className="flex min-w-0 items-start gap-2">
-                    <AssessmentActions a={a} lms={lms} demo={props.demo} />
-                    {/* The title keeps at least 10rem; badges and the source wrap below it first. */}
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                    {/* The title keeps at least 10rem; badges wrap below it first. The menu button's height
+                        keeps a one-line title level with its date. */}
+                    <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 sm:min-h-6">
                       <button
                         type="button"
                         onClick={() => setAddDialog({ kind: "assessment", assessmentId: a.id })}
@@ -665,26 +700,26 @@ function AssessmentTable(props: {
                       {isMissed && !dropped && <Badge variant="secondary">Missed</Badge>}
                       {a.state === "missing" && !isMissed && <Badge variant="error">Missing</Badge>}
                       {a.state === "excused" && <Badge variant="secondary">Excused</Badge>}
-                      {a.sourceIds[0] && (
-                        <SourceChip
-                          sourceId={a.sourceIds[0]}
-                          label="Source"
-                          className="flex-none"
-                        />
-                      )}
                     </div>
+                    <AssessmentActions a={a} lms={lms} demo={props.demo} />
                   </div>
                   <AssessmentDetails a={a} category={cat?.name} />
                 </td>
-                <td
-                  className={cx(
-                    "nums px-2 py-2 leading-snug",
-                    overdue ? "font-medium text-bad" : "text-fg-subtle",
-                  )}
-                >
-                  {overdue && "Overdue · "}
-                  {a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}
-                </td>
+                {props.showDue && (
+                  <td
+                    className={cx(
+                      "nums px-2 py-2 leading-snug",
+                      overdue ? "font-medium text-bad" : "text-fg-subtle",
+                    )}
+                  >
+                    {overdue && "Overdue · "}
+                    {a.due
+                      ? dueLabel(a.due, now, a.due.tz)
+                      : awaitsDate(a)
+                        ? "No date yet"
+                        : undefined}
+                  </td>
+                )}
                 <td className="px-2 py-2 text-right">
                   {props.grades.categoryMode || dropped ? (
                     <span
@@ -1480,6 +1515,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
     .filter((e) => examCourse(semester, e)?.id === course.id)
     .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
 
+  const firstTable = [upcoming, submitted, graded, missed, excused].find((l) => l.length > 0);
   const outlineOnly = activeKind === "all" ? outlineOnlyItems(grades, items) : [];
   const isDemo = semester.origin === "demo";
   const tableProps = {
@@ -1488,6 +1524,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
     droppedIds,
     demo: isDemo,
     onError: setError,
+    showDue: items.some((a) => a.due !== undefined || awaitsDate(a)),
   };
 
   return (
@@ -1574,7 +1611,12 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
               options={[{ value: "all", label: "All", count: items.length }, ...kindOptions]}
             />
           )}
-          <AssessmentTable title="Coming up" items={upcoming} {...tableProps} />
+          <AssessmentTable
+            title="Coming up"
+            items={upcoming}
+            showColumnNames={upcoming === firstTable}
+            {...tableProps}
+          />
           {outlineOnly.length > 0 && (
             <Section
               title={`In the outline, not on ${lmsName(getUniversity(course.universityId))}`}
@@ -1590,10 +1632,16 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
               </ul>
             </Section>
           )}
-          <AssessmentTable title="Submitted, awaiting grade" items={submitted} {...tableProps} />
+          <AssessmentTable
+            title="Submitted, awaiting grade"
+            items={submitted}
+            showColumnNames={submitted === firstTable}
+            {...tableProps}
+          />
           <AssessmentTable
             title="Graded"
             items={graded}
+            showColumnNames={graded === firstTable}
             collapsible
             badge={
               gradedAverage !== null ? (
@@ -1607,6 +1655,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
           <AssessmentTable
             title="Past / Missed"
             items={missed}
+            showColumnNames={missed === firstTable}
             collapsible
             defaultOpen={missed.length <= 3}
             {...tableProps}
@@ -1614,6 +1663,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
           <AssessmentTable
             title="Excused"
             items={excused}
+            showColumnNames={excused === firstTable}
             collapsible
             defaultOpen={excused.length <= 3}
             {...tableProps}
