@@ -17,6 +17,7 @@ import {
   isBrightspaceHomeUrl,
   isBrightspaceLoginUrl,
   isFailingGrade,
+  isOldLmsTitle,
   isSessionLmsHomeUrl,
   isUntitledCourseName,
   KeyedLock,
@@ -67,6 +68,21 @@ describe("Brightspace title cleaning", () => {
         "COMP 4900",
       ),
     ).toBe("Synthetic Algorithms");
+  });
+
+  it("tells a title an older version saved from one the student typed", () => {
+    const lms = "Crosslist COMP4900E:COMP5900D [11111:22222] Synthetic Algorithms (OTH) Fall 2026";
+    const isOld = (saved: string) =>
+      isOldLmsTitle(saved, lms, cleanCourseTitle(lms, "COMP 4900"), "COMP 4900E");
+    // What Hayzen 2.2.0 saved for this course.
+    expect(isOld("Crosslist COMP4900E:COMP5900D [11111:22222] Synthetic Algorithms (OTH)")).toBe(
+      true,
+    );
+    expect(isOld("Synthetic Algorithms")).toBe(false);
+    expect(isOld("Algorithms")).toBe(false);
+    expect(isOld("Synthetic Algorithms (Tuesdays)")).toBe(false);
+    expect(isOld("Synthetic Algorithms [hard]")).toBe(false);
+    expect(isOld("COMP 4900 Synthetic Algorithms")).toBe(false);
   });
 
   it("cleans boilerplate submission titles and infers kinds", () => {

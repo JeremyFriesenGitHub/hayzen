@@ -60,6 +60,7 @@ import {
   findUnlistedDuplicate,
   getLocalParts,
   getUniversity,
+  isOldLmsTitle,
   isUntitledCourseName,
   relinkGradePlan,
   replacedYorkMeetings,
@@ -1396,6 +1397,8 @@ export class SqliteEngine {
     universityId: UniversityId;
     lmsDriver?: "canvas_lms" | "moodle_lms";
     completeEnrollmentOrgIds?: readonly string[];
+    /** Each course's title as the LMS lists it, by course ID, to tell an old uncleaned name from the student's own. */
+    lmsCourseTitles?: Readonly<Record<string, string>>;
     courses: ReadonlyArray<Course>;
     assessments: ReadonlyArray<Assessment>;
     announcements?: ReadonlyArray<Announcement> | undefined;
@@ -1446,10 +1449,12 @@ export class SqliteEngine {
       );
       for (const c of payload.courses) {
         const prev = existingCourses.get(c.id);
+        const lmsTitle = payload.lmsCourseTitles?.[c.id] ?? "";
+        const oldTitle = prev !== undefined && isOldLmsTitle(prev.name, lmsTitle, c.name, c.code);
         // The student's own edits (name, colour, instructor) outlive a resync; the LMS fills blanks.
         const merged: Course = {
           ...c,
-          ...(prev ? { name: prev.name, color: prev.color } : {}),
+          ...(prev ? { name: oldTitle ? c.name : prev.name, color: prev.color } : {}),
           ...(prev?.syllabus ? { syllabus: prev.syllabus } : {}),
           ...(!c.grading && prev?.grading ? { grading: prev.grading } : {}),
           ...(prev?.instructor ? { instructor: prev.instructor } : {}),

@@ -251,6 +251,8 @@ export interface SemesterStore {
     universityId: UniversityId;
     lmsDriver?: "canvas_lms" | "moodle_lms";
     completeEnrollmentOrgIds?: readonly string[];
+    /** Each course's title as the LMS lists it, by course ID, to tell an old uncleaned name from the student's own. */
+    lmsCourseTitles?: Readonly<Record<string, string>>;
     courses: ReadonlyArray<Course>;
     assessments: ReadonlyArray<Assessment>;
     announcements?: ReadonlyArray<Announcement> | undefined;

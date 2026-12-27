@@ -37,6 +37,7 @@ import {
   CircleCheck,
   Copy,
   ExternalLink,
+  FileText,
   FolderOpen,
   Layers,
   Mail,
@@ -121,6 +122,7 @@ function NumberCell(props: {
   readonly onCommit: (value: number | null) => Promise<void>;
   /** Why the value is read-only. */
   readonly locked?: string | undefined;
+  /** What an empty cell invites, shown once the student is on the row. */
   readonly placeholder?: string;
 }) {
   const errorId = useId();
@@ -165,7 +167,12 @@ function NumberCell(props: {
     <span className="inline-flex flex-col items-end">
       <span className="relative inline-flex items-center">
         <input
-          className={cx("cell-input pr-4", saving && "opacity-60")}
+          className={cx(
+            "peer cell-input pr-4",
+            props.placeholder &&
+              "placeholder:opacity-0 focus:placeholder:opacity-100 group-hover:placeholder:opacity-100 pointer-coarse:placeholder:opacity-100",
+            saving && "opacity-60",
+          )}
           inputMode="decimal"
           aria-label={props.label}
           aria-invalid={error !== null}
@@ -185,7 +192,9 @@ function NumberCell(props: {
             }
           }}
         />
-        <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">%</span>
+        <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle peer-placeholder-shown:hidden peer-focus:inline">
+          %
+        </span>
       </span>
       {error && (
         <span id={errorId} role="alert" className="mt-0.5 text-[0.68rem] leading-tight text-bad">
@@ -263,7 +272,8 @@ function AssessmentActions({
   readonly demo?: boolean;
 }) {
   const { mutate } = useHayzen();
-  const { setAddDialog } = useUi();
+  const { setAddDialog, openEvidence } = useUi();
+  const sourceId = a.sourceIds[0];
   const setState = async (state: AssessmentState, message: string) => {
     const previous = a.state;
     try {
@@ -322,6 +332,11 @@ function AssessmentActions({
         <MenuItem onClick={() => setAddDialog({ kind: "assessment", assessmentId: a.id })}>
           <Pencil /> Edit…
         </MenuItem>
+        {sourceId && (
+          <MenuItem onClick={() => openEvidence(sourceId)}>
+            <FileText /> Show source
+          </MenuItem>
+        )}
         {!demo && a.url && (
           <MenuItem onClick={() => openExternal(a.url)}>
             <ExternalLink /> Open on {lms}
@@ -489,6 +504,17 @@ function InstructorEmail({ email }: { readonly email: string }) {
   );
 }
 
+/** "Assignments" under "Assignment 1" says nothing new; "Participation" under "Lab 3" does. */
+export function titleSaysCategory(title: string, category: string): boolean {
+  const words = (text: string) =>
+    (text.toLowerCase().match(/\p{L}+/gu) ?? []).map((w) =>
+      w.replace(/zzes$/, "z").replace(/([^s])s$/, "$1"),
+    );
+  const inTitle = new Set(words(title));
+  const named = words(category);
+  return named.length > 0 && named.every((w) => inTitle.has(w));
+}
+
 /** Second line under an assessment: availability window, LMS hand-in time, category, notes, then instructor feedback. */
 function AssessmentDetails({
   a,
@@ -503,10 +529,11 @@ function AssessmentDetails({
   const submitted = submittedLabel(a, settings?.timezone);
   const avail = availabilityLabel(a, now, tz);
   const late = isSubmittedLate(a) === true;
-  const parts = [category, a.notes].filter((p): p is string => Boolean(p));
+  const shownCategory = category && !titleSaysCategory(a.title, category) ? category : undefined;
+  const parts = [shownCategory, a.notes].filter((p): p is string => Boolean(p));
   if (!submitted && !avail && parts.length === 0 && !a.feedback) return null;
   return (
-    <div className="pl-8 text-xs text-fg-subtle">
+    <div className="text-xs text-fg-subtle">
       {(submitted || avail || parts.length > 0) && (
         <div className="truncate" title={a.notes ?? avail?.label}>
           {submitted && (
@@ -545,8 +572,12 @@ function AssessmentDetails({
   );
 }
 
+/** Only open work can still get a date. Graded, handed in, excused and missed work no longer waits for one. */
+const awaitsDate = (a: Assessment): boolean =>
+  !a.due && a.score === null && (a.state === "upcoming" || a.state === "missing");
+
 // ── Assessments table ────────────────────────────────────────────────────────
-function AssessmentTable(props: {
+export function AssessmentTable(props: {
   readonly title: string;
   readonly items: ReadonlyArray<Assessment>;
   readonly course: Course;
@@ -560,6 +591,10 @@ function AssessmentTable(props: {
   readonly defaultOpen?: boolean;
   /** Extra summary next to the count (e.g. the average on graded work). */
   readonly badge?: ReactNode;
+  /** The page's first table shows the column names; the ones below keep them for screen readers only. */
+  readonly showColumnNames?: boolean;
+  /** False when nothing in the course has a date or can still get one, as in a gradebook of past tests. */
+  readonly showDue: boolean;
 }) {
   const { mutate } = useHayzen();
   const { setAddDialog } = useUi();
@@ -594,18 +629,18 @@ function AssessmentTable(props: {
   );
 
   const table = (
-    <div className="card overflow-x-auto">
+    <div className="card @container overflow-x-auto">
       <table className="w-full min-w-[480px] table-fixed border-collapse text-[0.8125rem]">
         <colgroup>
           <col />
-          <col className="w-[9.25rem]" />
+          {props.showDue && <col className="w-[9.25rem] @min-[38rem]:w-[10.75rem]" />}
           <col className={props.grades.categoryMode ? "w-[4.5rem]" : "w-[5.5rem]"} />
           <col className="w-[6rem]" />
         </colgroup>
-        <thead>
+        <thead className={props.showColumnNames ? undefined : "sr-only"}>
           <tr className="border-b border-line text-left">
             <th className="eyebrow px-4 py-2.5 font-semibold">Assessment</th>
-            <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>
+            {props.showDue && <th className="eyebrow px-2 py-2.5 font-semibold">Due</th>}
             <th className="eyebrow px-2 py-2.5 text-right font-semibold">
               {props.grades.categoryMode ? "Counts" : "Weight"}
             </th>
@@ -634,9 +669,9 @@ function AssessmentTable(props: {
               >
                 <td className="min-w-0 py-2 pl-4 pr-2">
                   <div className="flex min-w-0 items-start gap-2">
-                    <AssessmentActions a={a} lms={lms} demo={props.demo} />
-                    {/* The title keeps at least 10rem; badges and the source wrap below it first. */}
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                    {/* The title keeps at least 10rem; badges wrap below it first. The menu button's height
+                        keeps a one-line title level with its date. */}
+                    <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 sm:min-h-6">
                       <button
                         type="button"
                         onClick={() => setAddDialog({ kind: "assessment", assessmentId: a.id })}
@@ -665,26 +700,26 @@ function AssessmentTable(props: {
                       {isMissed && !dropped && <Badge variant="secondary">Missed</Badge>}
                       {a.state === "missing" && !isMissed && <Badge variant="error">Missing</Badge>}
                       {a.state === "excused" && <Badge variant="secondary">Excused</Badge>}
-                      {a.sourceIds[0] && (
-                        <SourceChip
-                          sourceId={a.sourceIds[0]}
-                          label="Source"
-                          className="flex-none"
-                        />
-                      )}
                     </div>
+                    <AssessmentActions a={a} lms={lms} demo={props.demo} />
                   </div>
                   <AssessmentDetails a={a} category={cat?.name} />
                 </td>
-                <td
-                  className={cx(
-                    "nums px-2 py-2 leading-snug",
-                    overdue ? "font-medium text-bad" : "text-fg-subtle",
-                  )}
-                >
-                  {overdue && "Overdue · "}
-                  {a.due ? dueLabel(a.due, now, a.due.tz) : "No date yet"}
-                </td>
+                {props.showDue && (
+                  <td
+                    className={cx(
+                      "nums px-2 py-2 leading-snug",
+                      overdue ? "font-medium text-bad" : "text-fg-subtle",
+                    )}
+                  >
+                    {overdue && "Overdue · "}
+                    {a.due
+                      ? dueLabel(a.due, now, a.due.tz)
+                      : awaitsDate(a)
+                        ? "No date yet"
+                        : undefined}
+                  </td>
+                )}
                 <td className="px-2 py-2 text-right">
                   {props.grades.categoryMode || dropped ? (
                     <span
@@ -769,6 +804,7 @@ export function Simulator({
   readonly items: ReadonlyArray<Assessment>;
 }) {
   const [target, setTarget] = useState(80);
+  const [expanded, setExpanded] = useState(false);
   const { transport, settings } = useHayzen();
   const [used, setUsed] = useState(false);
   const recordSimulation = () => {
@@ -797,8 +833,15 @@ export function Simulator({
   const letters = getUniversity(course.universityId).letterGrades;
   const finalLetter = universityLetterGrade(sim.projectedFinal, course.universityId, true);
   const hasWhatIf = Object.keys(scenario).length > 0;
+  const goal = letters.find(([, min]) => min === target)?.[0] ?? pct(target, 0);
 
-  let headline: { text: string; tone: "ink" | "brick" | "ok" | "quiet"; sub: string };
+  /** `folded` is the same answer as one line, for the closed card. It defaults to `text`. */
+  let headline: {
+    text: string;
+    tone: "ink" | "brick" | "ok" | "quiet";
+    sub: string;
+    folded?: string;
+  };
   if (!sim.complete) {
     headline = {
       text: "Can't project yet",
@@ -818,6 +861,9 @@ export function Simulator({
             text: pct(sim.projectedFinal),
             tone: "ink",
             sub: finalLetter ? `Projected final · ${finalLetter}` : "Projected final",
+            folded: hasWhatIf
+              ? `Projected final ${pct(sim.projectedFinal)}`
+              : "Nothing left to grade",
           }
         : { text: "—", tone: "quiet", sub: "Nothing left to project." };
   } else if (sim.requiredOnOpen > 100) {
@@ -825,12 +871,14 @@ export function Simulator({
       text: "Out of reach",
       tone: "brick",
       sub: `Even 100% on everything left won't reach ${pct(target, 0)}.`,
+      folded: `${goal} is out of reach`,
     };
   } else if (sim.requiredOnOpen <= 0) {
     headline = {
       text: "Secured",
       tone: "ok",
       sub: `You reach ${pct(target, 0)} even with 0% on what's left.`,
+      folded: `${goal} is secured`,
     };
   } else {
     headline = {
@@ -839,147 +887,190 @@ export function Simulator({
       sub: result.planInputs
         ? "needed on each remaining item"
         : `average needed on ${hasWhatIf ? "the rest" : "everything left"}`,
+      folded: `${pct(sim.requiredOnOpen, 2)} needed for ${goal}`,
     };
   }
 
   return (
-    <div className="card px-4 py-4">
-      <div className="flex items-baseline justify-between">
-        <h2 className="text-[0.875rem] font-semibold">Grade simulator</h2>
-        <span className="text-[0.7rem] text-fg-subtle">what if…</span>
-      </div>
-
-      <div className="mt-4">
-        <div className="mb-1 flex items-baseline justify-between">
-          <span className="text-[0.82rem] font-semibold text-fg-muted">Target final</span>
-          <span className="nums text-[0.95rem] font-semibold">
-            {pct(target, 0)} {letter && <span className="text-fg-subtle">· {letter}</span>}
-          </span>
-        </div>
-        <Slider
-          value={target}
-          onChange={(v) => {
-            recordSimulation();
-            setTarget(v);
-          }}
-          min={50}
-          max={100}
-          label="Target final grade"
-        />
-        <div className="mt-1.5 flex flex-wrap gap-1">
-          {letters.slice(0, 6).map(([l, min]) => (
-            <button
-              key={l}
-              type="button"
-              onClick={() => {
-                recordSimulation();
-                setTarget(min);
-              }}
+    <section className="card overflow-hidden">
+      <Collapsible open={expanded}>
+        <h2>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+            className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-[0.8rem] outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <ChevronRight
+              aria-hidden
               className={cx(
-                "nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors",
-                target === min ? "bg-brand-soft text-brand-ink" : "text-fg-subtle hover:bg-hover",
+                "size-3.5 flex-none text-fg-subtle transition-transform duration-150 motion-reduce:transition-none",
+                expanded && "rotate-90",
               )}
-            >
-              {l}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="mt-4 rounded-xl border border-line bg-surface-2 px-4 py-3" aria-live="polite">
-        <div
-          className={cx(
-            "nums text-[1.6rem] font-semibold leading-none",
-            headline.tone === "brick" && "text-bad",
-            headline.tone === "ok" && "text-ok",
-            headline.tone === "quiet" && "text-[1.1rem] text-fg-subtle",
-          )}
-        >
-          {headline.text}
-        </div>
-        <p className="mt-1 text-[0.8rem] text-fg-subtle">{headline.sub}</p>
-        {sim.complete && sim.minimumPossible !== null && sim.maximumPossible !== null && (
-          <p className="nums mt-2 border-t border-line pt-2 text-[0.8rem] text-fg-muted">
-            Possible final: {pct(sim.minimumPossible)} – {pct(sim.maximumPossible)}
-          </p>
-        )}
-        {sim.heaviestOpen &&
-          sim.requiredOnOpen !== null &&
-          sim.requiredOnOpen > 0 &&
-          sim.requiredOnOpen <= 100 && (
-            <p className="mt-1 text-[0.8rem] text-fg-subtle">
-              Biggest lever: {sim.heaviestOpen.title}
-            </p>
-          )}
-      </div>
-
-      {result.examBlocked && (
-        <p className="mt-3 rounded-lg bg-bad-soft px-3 py-2 text-[0.8rem] text-bad">
-          A required minimum is unmet in this scenario.
-        </p>
-      )}
-
-      {open.length > 0 && (
-        <div className="mt-4">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="eyebrow">Try scores</span>
-            {hasWhatIf && (
-              <Button size="xs" variant="ghost" className="-mr-2" onClick={() => setWhatIf({})}>
-                <RotateCcw /> Reset
-              </Button>
+            />
+            <span className="flex-none font-semibold">Grade simulator</span>
+            {!expanded && (
+              <span
+                className={cx(
+                  "nums min-w-0 flex-1 text-right text-xs font-normal",
+                  result.examBlocked ? "text-bad" : "text-fg-muted",
+                )}
+              >
+                {headline.folded ?? headline.text}
+                {hasWhatIf && sim.complete && (
+                  <span className="block text-fg-subtle">with the scores you tried</span>
+                )}
+              </span>
             )}
-          </div>
-          <ul className="divided">
-            {open.map((a) => (
-              <li key={a.id} className="flex items-center gap-2 py-1.5">
-                <span className="min-w-0 flex-1 truncate text-[0.84rem]">{a.title}</span>
-                <span className="nums text-xs text-fg-subtle">
-                  {pct(result.effectiveWeights[a.id] ?? 0)}
+          </button>
+        </h2>
+        <CollapsiblePanel keepMounted>
+          <div className="border-t border-line px-4 pb-4 pt-3">
+            <div>
+              <div className="mb-1 flex items-baseline justify-between">
+                <span className="text-[0.82rem] font-semibold text-fg-muted">Target final</span>
+                <span className="nums text-[0.95rem] font-semibold">
+                  {pct(target, 0)} {letter && <span className="text-fg-subtle">· {letter}</span>}
                 </span>
-                <span className="relative inline-flex items-center">
-                  <input
-                    className="cell-input border-line-strong pr-4"
-                    inputMode="decimal"
-                    aria-label={`What-if score on ${a.title}`}
-                    placeholder="?"
-                    value={whatIf[a.id] ?? ""}
-                    onChange={(e) => {
+              </div>
+              <Slider
+                value={target}
+                onChange={(v) => {
+                  recordSimulation();
+                  setTarget(v);
+                }}
+                min={50}
+                max={100}
+                label="Target final grade"
+              />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {letters.slice(0, 6).map(([l, min]) => (
+                  <button
+                    key={l}
+                    type="button"
+                    onClick={() => {
                       recordSimulation();
-                      setWhatIf((w) => ({ ...w, [a.id]: e.target.value }));
+                      setTarget(min);
                     }}
-                  />
-                  <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">
-                    %
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+                    className={cx(
+                      "nums rounded-md px-1.5 py-0.5 text-[0.72rem] font-semibold transition-colors",
+                      target === min
+                        ? "bg-brand-soft text-brand-ink"
+                        : "text-fg-subtle hover:bg-hover",
+                    )}
+                  >
+                    {l}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-      {(result.notes.length > 0 ||
-        (course.syllabus?.plan ? [] : (course.grading?.categories ?? [])).some(
-          (c) => c.dropLowest > 0,
-        )) && (
-        <ul className="mt-4 space-y-1.5 border-t border-line pt-3 text-[0.78rem] text-fg-subtle">
-          {(course.syllabus?.plan ? [] : (course.grading?.categories ?? []))
-            .filter((c) => c.dropLowest > 0)
-            .map((c) => (
-              <li key={c.id}>
-                {c.name}: lowest {c.dropLowest === 1 ? "score is" : `${c.dropLowest} scores are`}{" "}
-                dropped.
-              </li>
-            ))}
-          {result.notes.map((n) => (
-            <li key={n}>{n}</li>
-          ))}
-        </ul>
-      )}
-      <p className="mt-3 text-[0.72rem] text-fg-subtle">
-        Calculated on this computer from your course's confirmed weights. Nothing here is saved.
-      </p>
-    </div>
+            <div
+              className="mt-4 rounded-xl border border-line bg-surface-2 px-4 py-3"
+              aria-live="polite"
+            >
+              <div
+                className={cx(
+                  "nums text-[1.6rem] font-semibold leading-none",
+                  headline.tone === "brick" && "text-bad",
+                  headline.tone === "ok" && "text-ok",
+                  headline.tone === "quiet" && "text-[1.1rem] text-fg-subtle",
+                )}
+              >
+                {headline.text}
+              </div>
+              <p className="mt-1 text-[0.8rem] text-fg-subtle">{headline.sub}</p>
+              {sim.complete && sim.minimumPossible !== null && sim.maximumPossible !== null && (
+                <p className="nums mt-2 border-t border-line pt-2 text-[0.8rem] text-fg-muted">
+                  Possible final: {pct(sim.minimumPossible)} – {pct(sim.maximumPossible)}
+                </p>
+              )}
+              {sim.heaviestOpen &&
+                sim.requiredOnOpen !== null &&
+                sim.requiredOnOpen > 0 &&
+                sim.requiredOnOpen <= 100 && (
+                  <p className="mt-1 text-[0.8rem] text-fg-subtle">
+                    Biggest lever: {sim.heaviestOpen.title}
+                  </p>
+                )}
+            </div>
+
+            {result.examBlocked && (
+              <p className="mt-3 rounded-lg bg-bad-soft px-3 py-2 text-[0.8rem] text-bad">
+                A required minimum is unmet in this scenario.
+              </p>
+            )}
+
+            {open.length > 0 && (
+              <div className="mt-4">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="eyebrow">Try scores</span>
+                  {hasWhatIf && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="-mr-2"
+                      onClick={() => setWhatIf({})}
+                    >
+                      <RotateCcw /> Reset
+                    </Button>
+                  )}
+                </div>
+                <ul className="divided">
+                  {open.map((a) => (
+                    <li key={a.id} className="flex items-center gap-2 py-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[0.84rem]">{a.title}</span>
+                      <span className="nums text-xs text-fg-subtle">
+                        {pct(result.effectiveWeights[a.id] ?? 0)}
+                      </span>
+                      <span className="relative inline-flex items-center">
+                        <input
+                          className="cell-input border-line-strong pr-4"
+                          inputMode="decimal"
+                          aria-label={`What-if score on ${a.title}`}
+                          placeholder="?"
+                          value={whatIf[a.id] ?? ""}
+                          onChange={(e) => {
+                            recordSimulation();
+                            setWhatIf((w) => ({ ...w, [a.id]: e.target.value }));
+                          }}
+                        />
+                        <span className="pointer-events-none absolute right-1.5 text-xs text-fg-subtle">
+                          %
+                        </span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {(result.notes.length > 0 ||
+              (course.syllabus?.plan ? [] : (course.grading?.categories ?? [])).some(
+                (c) => c.dropLowest > 0,
+              )) && (
+              <ul className="mt-4 space-y-1.5 border-t border-line pt-3 text-[0.78rem] text-fg-subtle">
+                {(course.syllabus?.plan ? [] : (course.grading?.categories ?? []))
+                  .filter((c) => c.dropLowest > 0)
+                  .map((c) => (
+                    <li key={c.id}>
+                      {c.name}: lowest{" "}
+                      {c.dropLowest === 1 ? "score is" : `${c.dropLowest} scores are`} dropped.
+                    </li>
+                  ))}
+                {result.notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-3 text-[0.72rem] text-fg-subtle">
+              Calculated on this computer from your course's confirmed weights. Nothing here is
+              saved.
+            </p>
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
+    </section>
   );
 }
 
@@ -1480,6 +1571,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
     .filter((e) => examCourse(semester, e)?.id === course.id)
     .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
 
+  const firstTable = [upcoming, submitted, graded, missed, excused].find((l) => l.length > 0);
   const outlineOnly = activeKind === "all" ? outlineOnlyItems(grades, items) : [];
   const isDemo = semester.origin === "demo";
   const tableProps = {
@@ -1488,6 +1580,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
     droppedIds,
     demo: isDemo,
     onError: setError,
+    showDue: items.some((a) => a.due !== undefined || awaitsDate(a)),
   };
 
   return (
@@ -1574,7 +1667,12 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
               options={[{ value: "all", label: "All", count: items.length }, ...kindOptions]}
             />
           )}
-          <AssessmentTable title="Coming up" items={upcoming} {...tableProps} />
+          <AssessmentTable
+            title="Coming up"
+            items={upcoming}
+            showColumnNames={upcoming === firstTable}
+            {...tableProps}
+          />
           {outlineOnly.length > 0 && (
             <Section
               title={`In the outline, not on ${lmsName(getUniversity(course.universityId))}`}
@@ -1590,10 +1688,16 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
               </ul>
             </Section>
           )}
-          <AssessmentTable title="Submitted, awaiting grade" items={submitted} {...tableProps} />
+          <AssessmentTable
+            title="Submitted, awaiting grade"
+            items={submitted}
+            showColumnNames={submitted === firstTable}
+            {...tableProps}
+          />
           <AssessmentTable
             title="Graded"
             items={graded}
+            showColumnNames={graded === firstTable}
             collapsible
             badge={
               gradedAverage !== null ? (
@@ -1607,6 +1711,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
           <AssessmentTable
             title="Past / Missed"
             items={missed}
+            showColumnNames={missed === firstTable}
             collapsible
             defaultOpen={missed.length <= 3}
             {...tableProps}
@@ -1614,6 +1719,7 @@ function CourseDetail({ courseId }: { readonly courseId: string }) {
           <AssessmentTable
             title="Excused"
             items={excused}
+            showColumnNames={excused === firstTable}
             collapsible
             defaultOpen={excused.length <= 3}
             {...tableProps}

@@ -33,7 +33,7 @@ export function cleanCourseTitle(raw: string, code = ""): string {
     if (open !== -1) t = end.slice(0, open).trimEnd();
   }
   t = t.replace(/^(merged?|combined)\s+/i, "");
-  // "Crosslist COMP4900E:COMP5900D [31165:31185] Approximation Algorithms"
+  // "Crosslist COMP4900E:COMP5900D [11111:22222] Course Title"
   t = t.replace(
     /^cross-?list(?:ed)?\s+[A-Z]{2,5}\s?\d{4}[A-Z]?(?::[A-Z]{2,5}\s?\d{4}[A-Z]?)*\s+(?:\[[\d:]+\]\s+)?/i,
     "",
@@ -78,6 +78,25 @@ export function cleanCourseTitle(raw: string, code = ""): string {
   return t
     .replace(TITLE_CASE_ROMAN, (n) => n.toUpperCase())
     .replace(MINOR_TITLE_WORDS, (w) => w.toLowerCase());
+}
+
+/**
+ * True when a saved course name is still the LMS's own wording, left there by an older version of
+ * `cleanCourseTitle`. The student never typed it, so today's title can replace it. Anything they changed, even
+ * by adding a word to the LMS's title, is theirs.
+ */
+export function isOldLmsTitle(
+  saved: string,
+  lmsTitle: string,
+  cleaned: string,
+  code = "",
+): boolean {
+  const text = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  return (
+    text(saved) !== text(cleaned) &&
+    text(lmsTitle).includes(text(saved)) &&
+    cleanCourseTitle(saved, code) === cleaned
+  );
 }
 
 /** A course name that is only a code, section and term, as Waterloo's LEARN writes them: "CS 135 (001) - Fall 2026". */

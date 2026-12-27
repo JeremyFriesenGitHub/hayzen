@@ -1791,6 +1791,16 @@ describe("two sections of one course code", () => {
         JSON.stringify((await getCourse.execute({ courseCode, view: "overview" }, store)).data);
       expect(await ask("COMP 4900")).toContain("COMP 4900D, COMP 4900E");
       expect(await ask("COMP 4900E")).toContain("course_bs_4902");
+
+      // Section E is named as Hayzen 2.2.0 saved it, and the student has renamed section D.
+      for (const { id, code } of (await store.getSemester()).courses) {
+        const name = code === "COMP 4900E" ? names[0]![1] : "Geometry [Tuesdays]";
+        await store.updateCourse({ id, name });
+      }
+      await sync();
+      expect((await store.getSemester()).courses.map((c) => `${c.code}: ${c.name}`).sort()).toEqual(
+        ["COMP 4900D: Geometry [Tuesdays]", "COMP 4900E: Synthetic Algorithms"],
+      );
     } finally {
       await store.close();
     }
