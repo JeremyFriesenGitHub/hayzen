@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const handlers = new Map<string, (event: object, value?: unknown) => unknown>();
 const createServer = vi.fn();
+const requestSingleInstanceLock = vi.fn(() => true);
 let install: { beforeInstall: () => Promise<void>; afterInstallFailed: () => Promise<void> };
 
 class FakeWindow extends EventEmitter {
@@ -26,7 +27,7 @@ vi.mock("electron", () => ({
     getVersion: () => "1.0.0",
     setAppUserModelId: vi.fn(),
     commandLine: { appendSwitch: vi.fn() },
-    requestSingleInstanceLock: () => true,
+    requestSingleInstanceLock,
     whenReady: async () => undefined,
     quit: vi.fn(),
   }),
@@ -103,5 +104,20 @@ it("keeps the server closed while an update installs, even after a failed launch
   await expect(bootstrap()).rejects.toThrow("temporarily unavailable");
   expect(createServer).toHaveBeenCalledTimes(1);
   await install.afterInstallFailed();
+  await expect(bootstrap()).resolves.toMatchObject({ token: "t" });
+});
+
+it("doesn't wait when Hayzen is already open", async () => {
+  requestSingleInstanceLock.mockClear().mockReturnValueOnce(false);
+  await import("./main.js");
+  expect(requestSingleInstanceLock).toHaveBeenCalledOnce();
+});
+
+it("waits for the old copy to close when an AppImage update opens the new one", async () => {
+  vi.stubEnv("APPIMAGE_SILENT_INSTALL", "true");
+  requestSingleInstanceLock.mockReturnValueOnce(false).mockReturnValueOnce(false);
+  createServer.mockResolvedValue(server());
+  await import("./main.js");
+  await vi.waitFor(() => expect(handlers.has("hayzen:bootstrap")).toBe(true));
   await expect(bootstrap()).resolves.toMatchObject({ token: "t" });
 });
