@@ -462,6 +462,71 @@ describe("loopback RPC frame handling", () => {
     }
   });
 
+  it("keeps what a phone sent right before it disconnected", async () => {
+    const quiz = {
+      type: "quiz",
+      title: "Sums",
+      questions: [{ skill: "+", prompt: "1+1", answer: "2" }],
+    };
+    const { store, rpc, close } = await startChatServer(() => [
+      { text: ["```study\n" + JSON.stringify(quiz) + "\n```"] },
+      { text: Array.from({ length: 20 }, () => "For nobody. ") },
+    ]);
+    try {
+      const { code } = (await (
+        await fetch(`${rpc.httpUrl}/pair/grant`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${rpc.token}` },
+        })
+      ).json()) as { code: string };
+      const { deviceToken } = (await (
+        await fetch(`${rpc.httpUrl}/pair/redeem`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code, deviceName: "iPhone", platform: "ios" }),
+        })
+      ).json()) as { deviceToken: string };
+      const phone = await connectRpc(rpc.wsUrl, deviceToken);
+      await phone.call("chat.send", { prompt: "Quiz me" });
+      await vi.waitFor(() => expect(phone.events.at(-1)?.event).toMatchObject({ type: "done" }));
+      const { threadId, message } = phone.events.at(-1)!.event as Extract<
+        ChatEvent,
+        { type: "done" }
+      >;
+      // Slow enough that the phone is gone before the server knows whether chats are shared.
+      const { getSettings } = store;
+      vi.spyOn(store, "getSettings").mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        return getSettings();
+      });
+      const answer = { threadId, messageId: message.id, block: 0, item: 0, value: "2" };
+      const send = (id: string, method: string, params: object) =>
+        phone.ws.send(JSON.stringify({ type: "request", id, method, params }));
+      send("answer", "study.record", answer);
+      send("ask", "chat.send", { threadId, prompt: "And then?" });
+      phone.close();
+      await vi.waitFor(async () =>
+        expect((await store.getThread(threadId))!.messages).toHaveLength(3),
+      );
+      await new Promise((r) => setTimeout(r, 100));
+      // As if it had left a moment later: both are saved, and the AI writes no answer.
+      const app = await connectRpc(rpc.wsUrl, rpc.token);
+      expect(await app.call("chat.thread.get", { threadId })).toMatchObject({
+        result: {
+          answering: false,
+          messages: [
+            { content: "Quiz me" },
+            { study: { records: [{ correct: true }] } },
+            { content: "And then?" },
+          ],
+        },
+      });
+      app.close();
+    } finally {
+      await close();
+    }
+  });
+
   it("keeps a half answer above the question that cut it off", async () => {
     const { store, rpc, close } = await startChatServer(() => [
       { text: Array.from({ length: 20 }, () => "Half ") },

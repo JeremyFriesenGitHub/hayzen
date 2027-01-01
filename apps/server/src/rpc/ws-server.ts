@@ -1188,7 +1188,10 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         delete input.model;
       }
       // Reading the setting took a moment; the device may have been cut off meanwhile.
-      if (droppedSockets.has(ws) || ws.readyState !== ws.OPEN) return;
+      if (droppedSockets.has(ws)) return;
+      // Or it left by itself. What it sent still counts, but nothing would end a stream it started.
+      const left = ws.readyState !== ws.OPEN;
+      if (left && methodName === "chat.threads.subscribe") return;
       // Reuse `brightspace.connect` for per-platform sign-in without changing RPC_METHODS contracts:
       // Validate and forward an optional platform from the caller.
       if (
@@ -1338,6 +1341,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           const cancel = () => ac.abort();
           let answered: ThreadId | undefined;
           activeStreams.set(frame.id, cancel);
+          if (left) cancel();
           sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { started: true } });
           try {
             const stream = deps.ai.streamChat(input as never, ac.signal, {
