@@ -108,6 +108,8 @@ export const AppSettingsSchema = z.object({
   notifications: NotificationPrefsSchema.prefault({}),
   /** Desktop-only opt-in: re-sync the LMS in the background with the existing session while Hayzen is open. */
   backgroundSync: z.boolean().default(false),
+  /** Opt-in: paired devices may list, open and continue every chat, not only the ones they started. */
+  shareChats: z.boolean().default(false),
   timezone: IanaTimezoneSchema.default("America/Toronto"),
   universityId: UniversityIdSchema.default("carleton"),
   mcpEnabled: z.boolean().default(false),

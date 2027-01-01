@@ -519,6 +519,45 @@ describe("AiService chat", () => {
     expect(prompts.at(-1)).not.toContain(exam);
   });
 
+  it("goes on with the provider a shared chat last used when the caller names none", async () => {
+    const { store } = fakeStore();
+    const settings = { ...(await store.getSettings()), shareChats: true };
+    vi.spyOn(store, "getSettings").mockImplementation(async () => settings);
+    const answer = textModel(["Answer."]);
+    let running = false;
+    const ai = createAiService({
+      store,
+      secrets: memorySecrets(),
+      modelFactory: async (spec) => {
+        if (!running) throw new Error("not running");
+        return answer(spec);
+      },
+    });
+    await ai.saveProvider({ id: "anthropic", apiKey: "sk-test", isDefault: true });
+    await ai.saveProvider({ id: "ollama", enabled: true });
+    const ask = async (input: { threadId?: ThreadId; providerId?: AiProviderId }) => {
+      const events = await collect(
+        ai.streamChat({ prompt: "Question", ...input }, new AbortController().signal),
+      );
+      const end = events.at(-1)!;
+      return {
+        threadId: end.threadId,
+        by: end.type === "done" ? end.message.providerId : end.type,
+      };
+    };
+    const { threadId, by } = await ask({ providerId: "ollama" });
+    expect(by).toBe("error");
+    running = true;
+    expect(await ask({ threadId })).toEqual({ threadId, by: "ollama" });
+    expect(await ask({})).toMatchObject({ by: "anthropic" });
+    settings.shareChats = false;
+    expect(await ask({ threadId })).toEqual({ threadId, by: "anthropic" });
+    settings.shareChats = true;
+    expect(await ask({ threadId, providerId: "ollama" })).toEqual({ threadId, by: "ollama" });
+    await ai.saveProvider({ id: "ollama", enabled: false });
+    expect(await ask({ threadId })).toEqual({ threadId, by: "anthropic" });
+  });
+
   it("turns a streamed study exercise into saved native content without a provider grading call", async () => {
     const { store, threads } = fakeStore();
     const modelFactory = vi.fn(

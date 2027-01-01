@@ -358,6 +358,96 @@ describe("loopback RPC frame handling", () => {
     }
   });
 
+  it("lets a paired device read and continue the desktop's chats only while the student shares them", async () => {
+    const { store, rpc, close } = await startChatServer(() => [
+      { text: ["From the phone."] },
+      { text: ["Continued."] },
+      { text: ["Too late."] },
+    ]);
+    try {
+      const { id } = await store.createThread("Laptop chat");
+      const { code } = (await (
+        await fetch(`${rpc.httpUrl}/pair/grant`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${rpc.token}` },
+        })
+      ).json()) as { code: string };
+      const { deviceToken } = (await (
+        await fetch(`${rpc.httpUrl}/pair/redeem`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code, deviceName: "iPhone", platform: "ios" }),
+        })
+      ).json()) as { deviceToken: string };
+      const app = await connectRpc(rpc.wsUrl, rpc.token);
+      const answered = (client: RpcTestClient, threadId: string) =>
+        vi.waitFor(
+          () => expect(client.events.at(-1)?.event).toMatchObject({ type: "done", threadId }),
+          { timeout: 5000 },
+        );
+      const refuses = async (client: RpcTestClient, calls: [string, object][]) => {
+        for (const [method, params] of calls)
+          expect(await client.call(method, params), method).toMatchObject({
+            error: { code: "Unauthorized" },
+          });
+      };
+      const reading: [string, object][] = [
+        ["chat.threads.list", {}],
+        ["chat.thread.get", { threadId: id }],
+        ["chat.threads.subscribe", {}],
+        ["chat.send", { threadId: id, prompt: "Go on" }],
+        ["chat.cancel", { threadId: id }],
+      ];
+
+      let phone = await connectRpc(rpc.wsUrl, deviceToken);
+      await refuses(phone, reading);
+      await phone.call("chat.send", { prompt: "Started on the phone" });
+      await vi.waitFor(() => expect(phone.events.at(-1)?.event).toMatchObject({ type: "done" }), {
+        timeout: 5000,
+      });
+      const own = (await store.listThreads()).find((t) => t.id !== id)!.id;
+
+      expect((await app.call("settings.update", { shareChats: true })).ok).toBe(true);
+      expect(await phone.closed).toBe(4000);
+      phone = await connectRpc(rpc.wsUrl, deviceToken);
+      const list = await phone.call("chat.threads.list");
+      expect(list.ok && (list.result as { id: string }[]).map((t) => t.id).sort()).toEqual(
+        [id, own].sort(),
+      );
+      await phone.call("chat.send", { threadId: id, prompt: "Go on" });
+      await answered(phone, id);
+      // Stop right behind Ask gets there while the setting is being read.
+      const ask = { method: "chat.send", params: { threadId: id, prompt: "Never mind" } };
+      phone.ws.send(JSON.stringify({ type: "request", id: "ask", ...ask }));
+      phone.ws.send(JSON.stringify({ type: "cancel", id: "ask" }));
+      await vi.waitFor(async () =>
+        expect(await phone.call("chat.thread.get", { threadId: id })).toMatchObject({
+          result: {
+            answering: false,
+            messages: [{ content: "Go on" }, { content: "Continued." }, { content: "Never mind" }],
+          },
+        }),
+      );
+      await refuses(phone, [
+        ["chat.thread.rename", { threadId: id, title: "Mine" }],
+        ["chat.thread.pin", { threadId: id, pinned: true }],
+        ["chat.thread.delete", { threadId: id }],
+        ["settings.update", { shareChats: true }],
+      ]);
+
+      expect((await app.call("settings.update", { shareChats: false })).ok).toBe(true);
+      expect(await phone.closed).toBe(4000);
+      phone = await connectRpc(rpc.wsUrl, deviceToken);
+      // Having continued a shared chat does not make it the phone's own.
+      await refuses(phone, reading);
+      expect((await phone.call("chat.cancel", { threadId: own })).ok).toBe(true);
+      phone.close();
+      app.close();
+    } finally {
+      await close();
+    }
+  });
+
   it("saves the cited part of an answer when the connection drops mid-stream", async () => {
     const { store, rpc, close } = await startChatServer((sourceId) => [
       { tool: "get_source", input: { sourceId } },

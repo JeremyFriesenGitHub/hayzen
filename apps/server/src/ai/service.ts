@@ -609,12 +609,20 @@ export function createAiService(deps: AiServiceDeps): AiService {
     return { id, model, apiKey, baseUrl: meta.baseUrl };
   }
 
-  /** Explicit provider, else enabled default, else first enabled+usable provider. */
-  async function pickProvider(requested?: AiProviderId): Promise<AiProviderId | null> {
+  /** Explicit provider, else the one this chat last used, else the default, else any. */
+  async function pickProvider(
+    requested?: AiProviderId,
+    history: ReadonlyArray<ChatMessage> = [],
+  ): Promise<AiProviderId | null> {
     if (requested) return (await credentialStatus(requested)).hasKey ? requested : null;
     const metas = await store.listProviderMeta();
     const enabled = metas.filter((m) => m.enabled);
-    const ordered = [...enabled.filter((m) => m.isDefault), ...enabled.filter((m) => !m.isDefault)];
+    const last = history.findLast((m) => m.providerId)?.providerId;
+    const ordered = [
+      ...enabled.filter((m) => m.id === last),
+      ...enabled.filter((m) => m.isDefault),
+      ...enabled.filter((m) => !m.isDefault),
+    ];
     for (const m of ordered) {
       if ((await credentialStatus(m.id)).hasKey) return m.id;
     }
@@ -773,7 +781,10 @@ export function createAiService(deps: AiServiceDeps): AiService {
     allowBrowser: boolean,
     turn: { newThread?: ThreadId },
   ): AsyncGenerator<ChatEvent> {
-    const providerId = await pickProvider(input.providerId);
+    const existing = input.threadId ? await store.getThread(input.threadId) : null;
+    // A device can't pick the provider. While chats are shared, each goes on with the one it last used.
+    const { shareChats } = await store.getSettings();
+    const providerId = await pickProvider(input.providerId, shareChats ? existing?.messages : []);
     if (!providerId) {
       yield {
         type: "error",
@@ -790,7 +801,6 @@ export function createAiService(deps: AiServiceDeps): AiService {
     let threadId: ThreadId;
     let history: ReadonlyArray<ChatMessage> = [];
     if (input.threadId) {
-      const existing = await store.getThread(input.threadId);
       if (!existing) {
         yield {
           type: "error",
@@ -841,6 +851,8 @@ export function createAiService(deps: AiServiceDeps): AiService {
       proposedChangeIds: [],
       // Pictures go to the model with this turn only; the thread keeps the text.
       contextItems: (input.contextItems ?? []).map(({ image: _image, ...item }) => item),
+      // Kept even if it never answers: a device that goes on with this chat stays with it.
+      ...(input.providerId ? { providerId: input.providerId } : {}),
       createdAt: new Date().toISOString(),
     };
     // A replacement keeps the old exchange until its own answer is ready to take the place.
