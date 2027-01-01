@@ -1620,6 +1620,22 @@ function formatCountdown(ms: number): string {
   return `${min}:${String(sec).padStart(2, "0")}`;
 }
 
+/** Keeps a `command` from a server message on one line, and selects all of it on one click. */
+function withCommand(message: string): ReactNode[] {
+  return message.split("`").map((part, i) =>
+    i % 2 ? (
+      <code
+        key={i}
+        className="inline-block max-w-full overflow-x-auto rounded bg-card px-1.5 align-bottom font-mono whitespace-nowrap text-foreground ring-1 ring-border select-all"
+      >
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  );
+}
+
 function DevicesGroup() {
   const { transport, mode, settings, updateSettings } = useHayzen();
   const [devices, setDevices] = useState<ReadonlyArray<PairedDeviceView>>([]);
@@ -2129,14 +2145,19 @@ function DevicesGroup() {
         {lanStatus?.lanTransportError && !lanStatus.lanEnabled && (
           <SettingsRow
             title="Secure pairing unavailable"
-            description={lanStatus.lanTransportError}
+            description={withCommand(lanStatus.lanTransportError)}
             control={
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="xs"
                   variant="outline"
                   disabled={lanBusy}
-                  onClick={() => void toggleLan(true, true)}
+                  onClick={() =>
+                    // Until the first setup succeeds there is no saved HTTPS to restart, so set it up again.
+                    void (tailscale && !tailscale.saved && !tailscale.externalTls
+                      ? changeHttps(true)
+                      : toggleLan(true, true))
+                  }
                 >
                   Retry HTTPS
                 </Button>
@@ -2185,7 +2206,7 @@ function DevicesGroup() {
       {error && (
         <Alert variant="error">
           <AlertCircle />
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription>{withCommand(error)}</AlertDescription>
         </Alert>
       )}
 

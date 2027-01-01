@@ -148,6 +148,8 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const TLS_PAIRING_MARKER = "https\n";
 const TLS_PAIRING_LISTEN_ERROR =
   "Secure pairing is off. The configured network address or port is not available.";
+const TLS_PAIRING_NOT_SET_UP_ERROR =
+  "Secure pairing is off because HTTPS isn’t set up on this computer. Choose Retry HTTPS to set it up with Tailscale.";
 
 const HTTP_STATUS_BY_CODE: Record<RpcErrorCode, number> = {
   Invalid: 400,
@@ -427,8 +429,11 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     if (lanServer) return;
     const preferred = deps.lanPort ?? DEFAULT_LAN_PORT;
     if (tlsRequired) {
+      if (!tlsConfig) {
+        lanTransportError = TLS_PAIRING_NOT_SET_UP_ERROR;
+        throw new HayzenRpcError("Unavailable", lanTransportError);
+      }
       try {
-        if (!tlsConfig) throw new Error(COMPANION_TLS_SETUP_ERROR);
         if (renew && tlsConfig.managed && deps.dataDir)
           tlsConfig = await renewTailscaleCert(deps.dataDir, tlsConfig);
         const tls = loadCompanionTls(tlsConfig);
@@ -626,9 +631,12 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       try {
         saveLanMarker(TLS_PAIRING_MARKER);
         tlsConfig = await provisionTailscaleCert(dir);
-      } catch {
+      } catch (err) {
+        // Setup problems are worded for the student; anything else could include file paths.
         lanTransportError =
-          "Could not set up HTTPS. Sign in to Tailscale and enable HTTPS certificates in its DNS settings.";
+          err instanceof HayzenRpcError
+            ? err.message
+            : "Could not set up HTTPS. Restart Hayzen and try again.";
         throw new HayzenRpcError("Unavailable", lanTransportError);
       }
       await startLanListener(false);
