@@ -68,6 +68,8 @@ export function AskPanel({
   const [draft, setDraft] = useState("");
   const [threadId, setThreadId] = useState<ThreadId | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
+  /** When a tap last swapped Ask and Stop. The second tap of a double tap is not for the new button. */
+  const swapped = useRef(-Infinity);
   const scroller = useRef<HTMLDivElement>(null);
   const online = transport.status.kind === "open";
   const running = turns.some((t) => !t.done);
@@ -82,7 +84,10 @@ export function AskPanel({
 
   const ask = (question: string) => {
     const prompt = question.trim();
-    if (!prompt || running || transport.status.kind !== "open") return;
+    const now = performance.now();
+    if (!prompt || running || now - swapped.current < 400 || transport.status.kind !== "open")
+      return;
+    swapped.current = now;
     const id = Date.now();
     const item = selection ?? undefined;
     setTurns((list) => [
@@ -144,6 +149,9 @@ export function AskPanel({
   };
 
   const stop = () => {
+    const now = performance.now();
+    if (now - swapped.current < 400) return;
+    swapped.current = now;
     if (threadId && transport.status.kind === "open")
       void transport.call("chat.cancel", { threadId }).catch(() => undefined);
     stopRef.current?.();
@@ -297,7 +305,11 @@ export function AskPanel({
           {running ? (
             <button
               type="button"
-              onClick={stop}
+              onClick={(e) => {
+                // This button becomes Ask before the tap is over, and would send the draft again.
+                e.preventDefault();
+                stop();
+              }}
               aria-label="Stop"
               className="grid size-11 flex-none cursor-pointer place-items-center rounded-xl bg-muted text-foreground"
             >
