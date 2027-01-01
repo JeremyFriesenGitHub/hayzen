@@ -74,6 +74,7 @@ const stubAi: AiService = {
     // noop
   },
   cancelChat: () => false,
+  isAnswering: () => false,
 };
 
 function makeWorkingBrightspaceJsonHandler(onCall?: (path: string) => void) {

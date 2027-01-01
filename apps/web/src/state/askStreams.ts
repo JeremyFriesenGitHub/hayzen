@@ -25,10 +25,16 @@ interface Turn {
 interface Snapshot {
   readonly threadId: ThreadId | null;
   readonly messages: readonly ChatMessage[];
+  /** Another screen's question in this chat is being answered. */
+  readonly answering: boolean;
   readonly turn: Turn | null;
   readonly loadingThread: boolean;
   readonly loadError: string | null;
 }
+
+/** Saved after this turn was sent. The server's clock can be a few ms behind this window's. */
+export const savedSince = (message: ChatMessage, turn: Turn): boolean =>
+  Date.parse(message.createdAt) > turn.startedAt - 100;
 
 type SendInput = Omit<RpcInput<"chat.send">, "threadId" | "contextItems"> & {
   contextItems?: ChatContextItem[];
@@ -50,7 +56,14 @@ export class AskConversation {
     private readonly sessions: AskStreams,
     id: ThreadId | null,
   ) {
-    this.state = { threadId: id, messages: [], turn: null, loadingThread: !!id, loadError: null };
+    this.state = {
+      threadId: id,
+      messages: [],
+      answering: false,
+      turn: null,
+      loadingThread: !!id,
+      loadError: null,
+    };
   }
 
   snapshot = () => this.state;
@@ -73,12 +86,26 @@ export class AskConversation {
     const revision = ++this.revision;
     if (!this.state.messages.length && !turn) this.update({ loadingThread: true, loadError: null });
     try {
-      const { messages } = await this.sessions.transport.call("chat.thread.get", { threadId });
-      if (revision === this.revision)
-        this.update({ messages, loadingThread: false, loadError: null });
+      const { messages, answering = false } = await this.sessions.transport.call(
+        "chat.thread.get",
+        { threadId },
+      );
+      if (revision !== this.revision) return;
+      // A failed question stays up with its error, until another screen has written below it.
+      const failed = this.state.turn;
+      const movedOn =
+        !!failed &&
+        messages.slice(0, -1).some((m) => m.content === failed.prompt && savedSince(m, failed));
+      this.update({
+        messages,
+        answering,
+        turn: movedOn ? null : failed,
+        loadingThread: false,
+        loadError: null,
+      });
     } catch (err) {
       if (revision === this.revision)
-        this.update({ loadingThread: false, loadError: errorMessage(err) });
+        this.update({ answering: false, loadingThread: false, loadError: errorMessage(err) });
     }
   };
 
@@ -266,6 +293,18 @@ export class AskStreams {
 
   release(conversation: AskConversation) {
     this.active.delete(conversation);
+  }
+
+  /** Reads the chat on screen again, for what it missed while the connection was down. */
+  refresh() {
+    void this.last?.conversation.load();
+  }
+
+  /** A chat was written to, maybe by another screen. A turn running here reads it again when it ends. */
+  changed(id: ThreadId, reloadThreads: () => void) {
+    if (this.last?.conversation.snapshot().threadId === id) this.refresh();
+    // A new chat of this window joins the list with its first word, once it knows its own id.
+    if ([...this.active].every((chat) => chat.snapshot().threadId)) reloadThreads();
   }
 
   forget(id: ThreadId) {

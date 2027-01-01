@@ -756,6 +756,10 @@ export function createAiService(deps: AiServiceDeps): AiService {
       return true;
     },
 
+    isAnswering(threadId) {
+      return activeChats.get(threadId)?.signal.aborted === false;
+    },
+
     close() {
       for (const controller of activeChats.values()) controller.abort();
       activeChats.clear();

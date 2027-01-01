@@ -222,4 +222,50 @@ describe("Ask stream ownership", () => {
     delta(1, B, "new");
     expect(a.snapshot().turn?.text).toBe("new");
   });
+
+  it("follows a chat another screen writes to, before and after an answer of its own", async () => {
+    const { call, open, store, reload, record, requests, delta } = harness();
+    const view = open(A);
+    await view.load();
+    const theirs = message(A, "Asked on the phone", "user");
+    call.mockImplementation(async () => ({ messages: [theirs], answering: true }));
+    store.changed(B, reload);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(view.snapshot().messages).toEqual([]);
+    store.changed(A, reload);
+    await vi.waitFor(() =>
+      expect(view.snapshot()).toMatchObject({ messages: [theirs], answering: true }),
+    );
+    view.send({ prompt: "Mine" }, reload, record);
+    const reads = call.mock.calls.length;
+    store.changed(A, reload);
+    expect(call.mock.calls.length).toBe(reads);
+
+    // The server's clock may be a little behind.
+    const createdAt = new Date(Date.now() - 20).toISOString();
+    const mine = { ...message(A, "Mine", "user"), createdAt };
+    call.mockImplementation(async () => ({ messages: [mine] }));
+    requests[0]!.events.onEvent({
+      type: "error",
+      code: "ProviderError",
+      message: "Too many requests",
+      threadId: A,
+    });
+    await vi.waitFor(() => expect(view.snapshot().messages).toEqual([mine]));
+    expect(view.snapshot().turn?.error).toBe("Too many requests");
+    call.mockImplementation(async () => ({ messages: [mine, theirs], answering: true }));
+    store.changed(A, reload);
+    await vi.waitFor(() =>
+      expect(view.snapshot()).toMatchObject({ turn: null, messages: [mine, theirs] }),
+    );
+
+    // The list waits while a new chat of this window does not know its own id yet.
+    open(null, 1).send({ prompt: "New" }, reload, record);
+    reload.mockClear();
+    store.changed(B, reload);
+    expect(reload).not.toHaveBeenCalled();
+    delta(1, B, "First word");
+    store.changed(B, reload);
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
 });

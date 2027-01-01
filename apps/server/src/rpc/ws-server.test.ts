@@ -313,6 +313,51 @@ describe("loopback RPC frame handling", () => {
     }
   });
 
+  it("tells the desktop when a paired device writes to a chat, and only the desktop", async () => {
+    const { store, rpc, close } = await startChatServer(() => [{ text: ["Lab 4 is next."] }]);
+    try {
+      const { code } = (await (
+        await fetch(`${rpc.httpUrl}/pair/grant`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${rpc.token}` },
+        })
+      ).json()) as { code: string };
+      const { deviceToken } = (await (
+        await fetch(`${rpc.httpUrl}/pair/redeem`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code, deviceName: "iPhone", platform: "ios" }),
+        })
+      ).json()) as { deviceToken: string };
+      const app = await connectRpc(rpc.wsUrl, rpc.token);
+      const phone = await connectRpc(rpc.wsUrl, deviceToken);
+      expect((await app.call("chat.threads.subscribe")).ok).toBe(true);
+      expect(await phone.call("chat.threads.subscribe")).toMatchObject({
+        error: { code: "Unauthorized" },
+      });
+
+      await phone.call("chat.send", { prompt: "What is next?" });
+      await vi.waitFor(() => expect(phone.events.at(-1)?.event).toMatchObject({ type: "done" }), {
+        timeout: 5000,
+      });
+      const { id } = (await store.listThreads())[0]!;
+      // The new chat, the question, the answer, and the end of the turn.
+      await vi.waitFor(() =>
+        expect(app.events.map((e) => e.event)).toEqual(Array(4).fill({ threadId: id })),
+      );
+      expect(await app.call("chat.thread.get", { threadId: id })).toMatchObject({
+        result: {
+          answering: false,
+          messages: [{ content: "What is next?" }, { content: "Lab 4 is next." }],
+        },
+      });
+      phone.close();
+      app.close();
+    } finally {
+      await close();
+    }
+  });
+
   it("saves the cited part of an answer when the connection drops mid-stream", async () => {
     const { store, rpc, close } = await startChatServer((sourceId) => [
       { tool: "get_source", input: { sourceId } },
