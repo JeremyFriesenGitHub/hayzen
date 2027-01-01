@@ -24,14 +24,20 @@ const connected = {
   Self: { DNSName: hostname + ".", TailscaleIPs: [ip] },
   CertDomains: [hostname],
 };
-type Reply = (error: Error | null, result?: string) => void;
-function mockCli(status: unknown, days = 30) {
+// What Tailscale 1.106 prints on Linux until this account is allowed to request certificates.
+const refused = `Access denied: cert access denied
+
+Use 'sudo tailscale cert --cert-file /home/student/private.crt'.
+To not require root, use 'sudo tailscale set --operator=$USER' once.
+`;
+type Reply = (error: Error | null, stdout?: string, stderr?: string) => void;
+function mockCli(status: unknown, days = 30, stderr = "") {
   cli.mockImplementation((_cmd: string, args: string[], _options: unknown, done: Reply) => {
     if (args[0] === "status") {
       done(null, JSON.stringify(status));
       return;
     }
-    if (!days) return done(new Error("Certificate unavailable"));
+    if (!days) return done(new Error("Certificate unavailable"), "", stderr);
     const gitSsl = "C:/Program Files/Git/usr/bin/openssl.exe";
     const openssl = process.platform === "win32" && existsSync(gitSsl) ? gitSsl : "openssl";
     execFileSync(
@@ -98,6 +104,31 @@ it.each(["-flag.synthetic.ts.net", "bad/name.ts.net", "example.com", "x.test.ts.
     expect(cli).toHaveBeenCalledTimes(1);
   },
 );
+// Anchored to one line, so the CLI's own output (which has file paths) can't slip through.
+it.each([
+  [
+    "HTTPS is off",
+    null,
+    "not enabled",
+    /^Turn on HTTPS certificates in .* settings, then retry\.$/,
+  ],
+  [
+    "HTTPS is off and this account isn't allowed",
+    null,
+    refused,
+    /^Turn on HTTPS certificates in .* `sudo tailscale set --operator=\$USER`$/,
+  ],
+  [
+    "this account isn't allowed",
+    [hostname],
+    refused,
+    /^Before you retry, .* `sudo tailscale set --operator=\$USER`$/,
+  ],
+  ["the request fails", [hostname], "acme: timeout", /^Could not set up HTTPS\. Check .*\.$/],
+])("says what to do when %s", async (_when, CertDomains, stderr, help) => {
+  mockCli({ ...connected, CertDomains }, 0, stderr);
+  await expect(provisionTailscaleCert(makeTempDir())).rejects.toThrow(help);
+});
 it("saves a validated private pair, renews near expiry and fails closed on broken files", async () => {
   const dir = makeTempDir();
   mockCli(connected, 2);
@@ -170,7 +201,36 @@ it("requires desktop auth, enables the HTTPS listener, then clears the preferenc
   }
 });
 
-it("keeps a still-valid pair on a failed renewal", async () => {
+it("names the missing step when the first setup fails, then finishes it on a retry", async () => {
+  mockCli({ ...connected, CertDomains: null }, 0, refused);
+  const validate = tls.loadCompanionTls;
+  vi.spyOn(tls, "loadCompanionTls").mockImplementation((config) => ({
+    ...validate(config),
+    bindAddress: "127.0.0.1",
+  }));
+  const server = await startTestServer({ lanPort: 0 });
+  const { httpUrl, token } = server.rpc;
+  const headers = { authorization: "Bearer " + token };
+  const enable = () => fetch(httpUrl + "/pair/tailscale/enable", { headers, method: "POST" });
+  try {
+    expect((await enable()).status).toBe(503);
+    expect(await (await fetch(httpUrl + "/pair/status", { headers })).json()).toMatchObject({
+      lanEnabled: false,
+      lanTransport: "https",
+      lanTransportError: expect.stringMatching(/^Turn on HTTPS .* --operator=\$USER`$/),
+    });
+    mockCli(connected);
+    expect(await (await enable()).json()).toMatchObject({
+      lanEnabled: true,
+      lanTransportError: null,
+      tailscale: { active: true, saved: true },
+    });
+  } finally {
+    await server.close();
+  }
+});
+
+it("keeps a still-valid pair on a failed renewal and says why a broken one can't be replaced", async () => {
   const dir = makeTempDir();
   mockCli(connected, 2);
   const config = await provisionTailscaleCert(dir);
@@ -179,6 +239,9 @@ it("keeps a still-valid pair on a failed renewal", async () => {
   expect(cli).toHaveBeenCalledTimes(4);
   expect(loadSavedCompanionTls(dir)).toEqual(config);
   expect(tls.loadCompanionTls(config).hostname).toBe(hostname);
+  rmSync(config.keyPath);
+  mockCli(connected, 0, refused);
+  await expect(provisionTailscaleCert(dir)).rejects.toThrow("--operator=$USER");
 });
 
 it("checks daily, serves a renewed certificate on the same port and stops checking when disabled", async () => {

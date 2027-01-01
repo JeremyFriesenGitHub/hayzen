@@ -137,7 +137,10 @@ it("keeps compatibility mode only when no secure settings were supplied", () => 
 it("keeps the desktop available but pairing off across a restart missing TLS settings", async () => {
   const dir = makeTempDir("hayzen-tls-incomplete-");
   const companionTls = companionTlsFromEnv({ HAYZEN_COMPANION_TLS_HOST: HOSTNAME })!;
-  for (const options of [{ companionTls, lanEnabled: true }, { lanEnabled: true }]) {
+  for (const [options, help] of [
+    [{ companionTls, lanEnabled: true }, "configured certificate"],
+    [{ lanEnabled: true }, "Choose Retry HTTPS"],
+  ] as const) {
     const server = await start(dir, options);
     try {
       const { rpc } = server;
@@ -146,7 +149,7 @@ it("keeps the desktop available but pairing off across a restart missing TLS set
       expect(await (await desktop(rpc, "/pair/status")).json()).toMatchObject({
         lanEnabled: false,
         lanTransport: "https",
-        lanTransportError: expect.stringContaining("Secure pairing is off"),
+        lanTransportError: expect.stringContaining(help),
         lanUrls: [],
       });
       const retry = await desktop(rpc, "/pair/lan", { enabled: true });

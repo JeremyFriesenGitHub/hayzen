@@ -3,6 +3,7 @@ import { randomUUID, X509Certificate } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
+import { HayzenRpcError } from "@hayzen/contracts";
 import { loadCompanionTls, type CompanionTlsConfig } from "./companion-tls.js";
 
 export interface TailscaleStatus {
@@ -20,16 +21,31 @@ const empty = {
   tailscaleIp: null,
   certReady: false,
 };
-const noCert = "Check that HTTPS certificates are enabled in Tailscale and try again.";
 function run(args: string[], timeout: number) {
   return new Promise<string>((resolve, reject) => {
     execFile(
       "tailscale",
       args,
       { timeout, windowsHide: true, shell: false, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" },
-      (err, stdout) => (err ? reject(err) : resolve(stdout)),
+      (err, stdout, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(stdout)),
     );
   });
+}
+/** What the student still has to do. Fixed text only: the CLI's own output can include file paths. */
+function setupHelp(certReady: boolean, stderr = ""): string {
+  // The CLI suggests --operator only when this account isn't allowed to request certificates,
+  // which is the default on Linux. It says so even while HTTPS certificates are still off.
+  const denied = stderr.includes("--operator=");
+  const allow =
+    "run this in a terminal so Tailscale lets Hayzen get a certificate: `sudo tailscale set --operator=$USER`";
+  if (!certReady)
+    return (
+      "Turn on HTTPS certificates in Tailscale’s DNS settings" +
+      (denied ? ". Then " + allow : ", then retry.")
+    );
+  return denied
+    ? "Before you retry, " + allow
+    : "Could not set up HTTPS. Check your internet connection and retry in a minute.";
 }
 function validName(name: unknown): name is string {
   return (
@@ -91,7 +107,7 @@ export function loadSavedCompanionTls(dir: string): CompanionTlsConfig | undefin
       typeof id !== "string" ||
       !/^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.test(id)
     )
-      throw new Error(noCert);
+      throw new Error("Invalid saved HTTPS settings.");
     return { managed: true, hostname, bindAddress, ...paths(dir, id) };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -128,7 +144,10 @@ export async function provisionTailscaleCert(dir: string, expected?: CompanionTl
     !bindAddress ||
     (expected && (expected.hostname !== hostname || expected.bindAddress !== bindAddress))
   )
-    throw new Error(status.error ?? "Sign in to Tailscale on this computer first.");
+    throw new HayzenRpcError(
+      "Unavailable",
+      status.error ?? "Sign in to Tailscale on this computer first.",
+    );
   const previous = loadSavedCompanionTls(dir);
   const matching =
     previous?.hostname === hostname &&
@@ -143,10 +162,12 @@ export async function provisionTailscaleCert(dir: string, expected?: CompanionTl
           keyPath: previous.keyPath,
         }
       : undefined;
+  let usable: typeof matching;
   if (matching) {
     try {
       loadCompanionTls(matching);
       if (!renewalDue(matching.certPath)) return matching;
+      usable = matching;
     } catch {
       // A missing or invalid pair needs replacement even outside the renewal window.
     }
@@ -164,14 +185,14 @@ export async function provisionTailscaleCert(dir: string, expected?: CompanionTl
     loadCompanionTls(config);
     writeFileSync(temp, JSON.stringify({ id, hostname, bindAddress }), { flag: "wx", mode: 0o600 });
     renameSync(temp, configFile(dir));
-  } catch {
+  } catch (err) {
     removePair(config);
     rmSync(temp, { force: true });
-    if (matching) {
-      loadCompanionTls(matching);
-      return matching;
-    }
-    throw new Error(noCert);
+    if (usable) return usable;
+    throw new HayzenRpcError(
+      "Unavailable",
+      setupHelp(status.certReady, (err as { stderr?: string }).stderr),
+    );
   }
   try {
     removePair(previous);
