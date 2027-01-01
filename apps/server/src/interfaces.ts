@@ -347,10 +347,12 @@ export interface SemesterStore {
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<ChatThread>;
   readonly setThreadPinned: (threadId: ThreadId, pinned: boolean) => Promise<ChatThread>;
   readonly deleteThread: (threadId: ThreadId) => Promise<boolean>;
+  /** Takes back a new chat. False, and it stays, once it holds more than its first question. */
+  readonly discardThread: (threadId: ThreadId, questionId: MessageId) => Promise<boolean>;
   readonly recordStudy: (input: import("@hayzen/contracts").StudyRecord) => Promise<ChatMessage>;
   readonly appendMessage: (message: ChatMessage) => Promise<ChatMessage>;
-  /** Removes `fromMessageId` and every later message in the thread; returns how many went. */
-  readonly truncateThread: (threadId: ThreadId, fromMessageId: MessageId) => Promise<number>;
+  /** Removes a question and its answer, not what was asked after it; returns how many went. */
+  readonly removeExchange: (threadId: ThreadId, questionId: MessageId) => Promise<number>;
   /** Fires after any of the writes above, with the chat that changed. */
   readonly subscribeThreads: (listener: (threadId: ThreadId) => void) => () => void;
 
@@ -502,7 +504,7 @@ export interface AiService {
       model?: string | undefined;
       effort?: ReasoningEffort | undefined;
       contextItems?: ReadonlyArray<ChatContextItem> | undefined;
-      /** Regenerate / edit: replace this user message and everything after it. */
+      /** Regenerate / edit: replace this user message and its answer. */
       replaceFromMessageId?: MessageId | undefined;
     },
     signal: AbortSignal,

@@ -223,6 +223,20 @@ describe("Ask stream ownership", () => {
     expect(a.snapshot().turn?.text).toBe("new");
   });
 
+  it("keeps showing what another screen asked after the question being edited", async () => {
+    const { call, open, reload, record, requests } = harness();
+    const [first, answer, theirs] = (["user", "assistant", "user"] as const).map((role, i) => ({
+      ...message(A, `${role} ${i}`, role),
+      id: `m${i}` as ChatMessage["id"],
+    })) as [ChatMessage, ChatMessage, ChatMessage];
+    call.mockImplementation(async () => ({ messages: [first, answer, theirs] }));
+    const view = open(A);
+    await view.load();
+    view.send({ prompt: "Edited", replaceFromMessageId: first.id }, reload, record);
+    expect(requests[0]!.input.replaceFromMessageId).toBe(first.id);
+    expect(view.snapshot()).toMatchObject({ messages: [theirs], turn: { prompt: "Edited" } });
+  });
+
   it("follows a chat another screen writes to, before and after an answer of its own", async () => {
     const { call, open, store, reload, record, requests, delta } = harness();
     const view = open(A);

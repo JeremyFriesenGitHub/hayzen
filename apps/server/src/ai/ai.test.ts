@@ -4,11 +4,12 @@ import type {
   ChatMessage,
   ChatThread,
   ChatThreadDetail,
+  MessageId,
   Source,
   SourceId,
   ThreadId,
 } from "@hayzen/contracts";
-import { createDemoSemester } from "@hayzen/core";
+import { createDemoSemester, withoutExchange } from "@hayzen/core";
 import { MockLanguageModelV2, simulateReadableStream } from "ai/test";
 import type { LanguageModel } from "ai";
 import { describe, expect, it, vi } from "vitest";
@@ -105,13 +106,16 @@ function fakeStore() {
     async deleteThread(id: ThreadId) {
       return threads.delete(id);
     },
-    async truncateThread(id: ThreadId, fromMessageId: string) {
+    async discardThread(id: ThreadId) {
+      return threads.delete(id);
+    },
+    async removeExchange(id: ThreadId, questionId: MessageId) {
       const t = threads.get(id);
-      const at = t?.messages.findIndex((m) => m.id === fromMessageId) ?? -1;
-      if (!t || at < 0) throw new Error("no message");
-      const removed = t.messages.length - at;
-      t.messages.splice(at);
-      t.messageCount = t.messages.length;
+      const rest = t && withoutExchange(t.messages, questionId);
+      if (!rest) throw new Error("no message");
+      const removed = t.messages.length - rest.length;
+      t.messages = rest;
+      t.messageCount = rest.length;
       return removed;
     },
   };

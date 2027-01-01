@@ -100,7 +100,7 @@ describe("SqliteSemesterStore", () => {
         /not found/i,
       );
 
-      // Regenerate / edit: truncating from a message removes it and everything after it.
+      // Regenerate / edit: a question goes with its answer. What was asked after it stays.
       const at = (s: number) => new Date(Date.UTC(2026, 9, 1, 12, 0, s)).toISOString();
       const msg = (id: string, role: "user" | "assistant", s: number) =>
         store.appendMessage({
@@ -119,9 +119,19 @@ describe("SqliteSemesterStore", () => {
       await msg("m2", "assistant", 2);
       await msg("m3", "user", 3);
       await msg("m4", "assistant", 3);
-      expect(await store.truncateThread(thread.id, "m3" as never)).toBe(2);
-      expect((await store.getThread(thread.id))?.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
-      await expect(store.truncateThread(thread.id, "m3" as never)).rejects.toThrow(/no longer/);
+      await msg("m5", "user", 4);
+      expect(await store.removeExchange(thread.id, "m3" as never)).toBe(2);
+      const ids = async () => (await store.getThread(thread.id))?.messages.map((m) => m.id);
+      expect(await ids()).toEqual(["m1", "m2", "m5"]);
+      await expect(store.removeExchange(thread.id, "m3" as never)).rejects.toThrow(/no longer/);
+
+      // A new chat can be taken back only while its first question is all it holds.
+      expect(await store.discardThread(thread.id, "m1" as never)).toBe(false);
+      await store.removeExchange(thread.id, "m5" as never);
+      await store.removeExchange(thread.id, "m1" as never);
+      await msg("m6", "user", 5);
+      expect(await store.discardThread(thread.id, "m6" as never)).toBe(true);
+      expect(await store.getThread(thread.id)).toBeNull();
 
       const settings = await store.updateSettings({
         themeId: "grove",

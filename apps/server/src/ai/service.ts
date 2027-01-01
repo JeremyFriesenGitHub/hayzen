@@ -16,7 +16,7 @@ import type {
 } from "@hayzen/contracts";
 import { BrowserActionSchema, HayzenRpcError } from "@hayzen/contracts";
 import type { ImagePart, ModelMessage, UserModelMessage } from "ai";
-import { getLocalParts, verifyCitations } from "@hayzen/core";
+import { getLocalParts, verifyCitations, withoutExchange } from "@hayzen/core";
 import { z } from "zod";
 import type { AiService, SecretStore, SemesterStore } from "../interfaces.js";
 import {
@@ -744,15 +744,21 @@ export function createAiService(deps: AiServiceDeps): AiService {
     },
 
     async *streamChat(input, signal, options) {
-      const turn: { newThread?: ThreadId } = {};
+      const turn: { opening?: ChatMessage } = {};
       for await (const event of runChat(input, signal, options, turn)) {
         // Stopped before the student saw anything of this chat: leave no empty thread behind.
-        if (turn.newThread && event.type === "error" && event.code === "Cancelled") {
-          await store.deleteThread(turn.newThread);
+        // But another screen may have asked in it, or be editing its question right now.
+        if (
+          turn.opening &&
+          event.type === "error" &&
+          event.code === "Cancelled" &&
+          !service.isAnswering(turn.opening.threadId) &&
+          (await store.discardThread(turn.opening.threadId, turn.opening.id))
+        ) {
           yield { ...event, threadId: unsavedThreadId() };
           return;
         }
-        delete turn.newThread;
+        delete turn.opening;
         yield event;
       }
     },
@@ -779,7 +785,8 @@ export function createAiService(deps: AiServiceDeps): AiService {
     input: Parameters<AiService["streamChat"]>[0],
     signal: AbortSignal,
     options: Parameters<AiService["streamChat"]>[2],
-    turn: { newThread?: ThreadId },
+    /** Gets the question that opened a new chat. */
+    turn: { opening?: ChatMessage },
   ): AsyncGenerator<ChatEvent> {
     const existing = input.threadId ? await store.getThread(input.threadId) : null;
     const providerId = await pickProvider(
@@ -814,9 +821,9 @@ export function createAiService(deps: AiServiceDeps): AiService {
       threadId = existing.id;
       history = existing.messages.slice();
       if (input.replaceFromMessageId) {
-        // Regenerate / edit: drop the replaced user message and everything after it.
-        const at = history.findIndex((m) => m.id === input.replaceFromMessageId);
-        if (at < 0 || history[at]?.role !== "user") {
+        // Regenerate / edit: drop the replaced user message and its answer.
+        const rest = withoutExchange(history, input.replaceFromMessageId);
+        if (!rest) {
           yield {
             type: "error",
             threadId,
@@ -825,7 +832,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
           };
           return;
         }
-        history = history.slice(0, at);
+        history = rest;
       }
     } else if (input.replaceFromMessageId) {
       yield {
@@ -838,7 +845,6 @@ export function createAiService(deps: AiServiceDeps): AiService {
     } else {
       const title = input.prompt.replace(/\s+/g, " ").trim().slice(0, 60) || "New chat";
       threadId = (await store.createThread(title)).id;
-      turn.newThread = threadId;
     }
 
     const question: ChatMessage = {
@@ -856,6 +862,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
       ...(input.providerId ? { providerId: input.providerId } : {}),
       createdAt: new Date().toISOString(),
     };
+    if (!input.threadId) turn.opening = question;
     // A replacement keeps the old exchange until its own answer is ready to take the place.
     if (!input.replaceFromMessageId) await store.appendMessage(question);
 
@@ -900,7 +907,7 @@ export function createAiService(deps: AiServiceDeps): AiService {
         yield { type: "citation", threadId, sourceId };
       }
       if (input.replaceFromMessageId) {
-        await store.truncateThread(threadId, input.replaceFromMessageId);
+        await store.removeExchange(threadId, input.replaceFromMessageId);
         await store.appendMessage(question);
       }
       const message = await store.appendMessage({
@@ -917,8 +924,8 @@ export function createAiService(deps: AiServiceDeps): AiService {
         providerId: providerId as AiProviderId,
         model,
         ...(wasStopped ? { stopped: true } : {}),
-        // Chats sort by time. A question that cut this answer off is saved already, and goes below it.
-        createdAt: wasStopped ? question.createdAt : new Date().toISOString(),
+        // Chats sort by time, and another screen may have asked something by now. That goes below it.
+        createdAt: question.createdAt,
       });
       yield { type: "done", threadId, message };
     }

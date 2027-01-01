@@ -5,6 +5,7 @@ import type {
   RpcInput,
   ThreadId,
 } from "@hayzen/contracts";
+import { withoutExchange } from "@hayzen/core";
 import { errorMessage, type RpcTransport } from "../rpc/client";
 
 export const STOPPED = "Stopped.";
@@ -118,10 +119,9 @@ export class AskConversation {
     const { threadId, messages, turn, loadingThread } = this.state;
     if (turn?.running || loadingThread || !input.prompt.trim()) return false;
     const revision = ++this.revision;
-    const at = messages.findIndex((m) => m.id === input.replaceFromMessageId);
     const startedAt = Date.now();
     this.update({
-      messages: at < 0 ? messages : messages.slice(0, at),
+      messages: withoutExchange(messages, input.replaceFromMessageId) ?? messages,
       loadError: null,
       turn: {
         prompt: input.prompt,

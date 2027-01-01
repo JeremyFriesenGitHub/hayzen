@@ -525,8 +525,8 @@ export const RPC_METHODS = {
       effort: ReasoningEffortSchema.optional(),
       contextItems: z.array(ChatContextItemSchema).max(12).optional(),
       /**
-       * Regenerate / edit: this user message and everything after it are removed from the
-       * thread before `prompt` is sent in its place. Requires `threadId`.
+       * Regenerate / edit: `prompt` replaces this user message and its answer. Later questions,
+       * maybe from another screen, stay. Requires `threadId`.
        */
       replaceFromMessageId: MessageIdSchema.optional(),
     }),
