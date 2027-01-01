@@ -70,7 +70,9 @@ To connect later, or to sign in again:
    At **Sheridan College**, sign in on SLATE with your Sheridan Microsoft account (click **Log into SLATE** on the SLATE login page if prompted). Hayzen syncs:
    - **SLATE** (Brightspace at `slate.sheridancollege.ca`) — active courses, assignments, quizzes, live gradebook, announcements, and course content files
 
-   Your myStudentCentre timetable, exams, official grades, and academic requirements do not sync yet (Sheridan's PeopleSoft portal serves Fluid-only pages and restricts Classic student-center components). Projected letter grades and GPA use Sheridan's 4.0 scale (A+ from 90%, A from 85%, D from 50%; no B-, C- or D-; final percentages round to the nearest whole number).
+   - **myStudentCentre** — weekly timetable, course history with official grades, program GPA, and the status of each semester in Academic Progress. Courses you are registered in appear in the sidebar until SLATE opens them.
+
+   Exams do not sync yet, and the audit shows whether each semester is satisfied, not which courses remain. Projected letter grades and GPA use Sheridan's 4.0 scale (A+ from 90%, A from 85%, D from 50%; no B-, C- or D-; final percentages round to the nearest whole number).
 
    At the **University of Guelph**, sign in on CourseLink with your Central Login Microsoft account (click **Sign In** on the CourseLink login page if prompted). Hayzen syncs:
    - **CourseLink** (Brightspace at `courselink.uoguelph.ca`) — active courses, assignments, quizzes, live gradebook, announcements, and course content files

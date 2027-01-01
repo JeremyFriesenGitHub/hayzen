@@ -553,6 +553,8 @@ export const StudentProfileSchema = z.object({
     })
     .optional(),
   cumulativeGpa: z.number().min(0).max(100).optional(),
+  professionalGpa: z.number().min(0).max(4).optional(),
+  breadthGpa: z.number().min(0).max(4).optional(),
   gpaScale: z.number().positive().optional(),
   totalEarnedCredits: z.number().min(0).optional(),
   registrationWindows: z.array(z.object({ from: z.string(), beginTime: z.string() })).default([]),
@@ -571,6 +573,8 @@ export const DegreeAuditRequirementSchema = z.object({
 export type DegreeAuditRequirement = z.infer<typeof DegreeAuditRequirementSchema>;
 
 export const DegreeAuditSummarySchema = z.object({
+  unitsCompletedPercent: z.number().min(0).max(100).optional(),
+  coursesCompletedPercent: z.number().min(0).max(100).optional(),
   program: z.string().max(240).optional(),
   catalogYear: z.string().max(40).optional(),
   runDate: z.string().max(60).optional(),
@@ -809,6 +813,16 @@ export const SemesterViewSchema = z.object({
   universityId: UniversityIdSchema,
   termLabel: z.string(),
   nextTerm: NextTermSchema.optional(),
+  /** Portal registrations are independent of LMS course shells. */
+  registrations: z
+    .array(
+      z.object({
+        term: z.string().min(1).max(80),
+        code: z.string().min(1).max(40),
+        name: z.string().min(1).max(240),
+      }),
+    )
+    .optional(),
   /** Absent for the live desk; set on a read-only historical snapshot. */
   archivedTermId: z.string().uuid().optional(),
   courses: z.array(CourseSchema),

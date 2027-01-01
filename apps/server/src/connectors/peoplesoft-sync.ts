@@ -14,6 +14,7 @@ import {
 } from "@hayzen/contracts";
 import {
   addMcMasterExam,
+  auditEntryUrl,
   buildPeopleSoftPostback,
   computeCgpaSummary,
   concordiaStudentCentrePage,
@@ -46,6 +47,9 @@ import {
   parsePeopleSoftStudentCenterHolds,
   parsePeopleSoftTermGrades,
   parsePeopleSoftTermOptions,
+  parseSheridanProgramGrades,
+  parseSheridanCourseHistory,
+  sheridanRegistrations,
   PEOPLESOFT_SESSION_ACTION,
   PEOPLESOFT_SESSION_FIELD,
   type PeopleSoftGradingRules,
@@ -141,6 +145,9 @@ function makePortal(ctx: PeopleSoftSyncContext, cfg: Origin, entryComponent: str
 }
 
 type Portal = ReturnType<typeof makePortal>;
+
+/** A document that starts but never ends would read as a shorter, valid report. */
+const isCutOff = (html: string): boolean => /<html\b/i.test(html) && !/<\/html\s*>/i.test(html);
 
 /** Opens one term from the term grid in `html`. Null when that page has no form to post. */
 async function postTerm(
@@ -462,6 +469,7 @@ export async function syncPeopleSoftSis(
   let termCode: string | undefined;
   let nextTerm: UpcomingSisTerm | undefined;
   let nextTermSynced = true;
+  const scheduled: Array<{ term: string; code: string; name: string }> = [];
   let step = 0;
   try {
     // 1. Timetable: the current term, or the next one when the current one lists no classes.
@@ -474,7 +482,8 @@ export async function syncPeopleSoftSis(
     });
     const resolveCourseId = (code: string): CourseId =>
       ctx.lookupCourseId(code) ?? (`course_banner_${ctx.normCode(code).toLowerCase()}` as CourseId);
-    const timetableOnly = !sis.courseHistory && !sis.examSchedule && !sis.studentCenter;
+    const timetableOnly =
+      (!sis.courseHistory || !!sis.programGrades) && !sis.examSchedule && !sis.studentCenter;
     const schedulePortal: Portal = async (target, post) => {
       let res = await portal(target, post);
       if (post === undefined && res.status === 200 && !isPeopleSoftNotAuthorized(res.html)) {
@@ -515,6 +524,9 @@ export async function syncPeopleSoftSis(
     type Schedule = NonNullable<Awaited<ReturnType<typeof openSchedule>>>;
     const readSchedule = ({ parsed: { courses, term }, option }: Schedule) => {
       const label = termName(term?.label ?? option?.term?.label ?? "") || undefined;
+      if (label && universityId === "sheridan") {
+        for (const c of courses) scheduled.push({ term: label, code: c.courseCode, name: c.title });
+      }
       const code = term?.code ?? option?.term?.code;
       sources.push({
         id: `src_ps_sched_${code ?? "cur"}` as SourceId,
@@ -543,7 +555,14 @@ export async function syncPeopleSoftSis(
       };
     };
     const schedule = await openSchedule({ maxTerms: 2 });
-    if (!schedule && timetableOnly && !sis.postedGrades && !sis.termGrades && !sis.holdsPage) {
+    if (
+      !schedule &&
+      timetableOnly &&
+      !sis.courseHistory &&
+      !sis.postedGrades &&
+      !sis.termGrades &&
+      !sis.holdsPage
+    ) {
       throw new HayzenRpcError(
         "Unavailable",
         `Could not read class details from ${uni.portalName}.`,
@@ -661,6 +680,7 @@ export async function syncPeopleSoftSis(
         innerHistoryPath &&
         innerHistoryPath !== peopleSoftPath(sis, sis.courseHistory) &&
         !history.html.includes("CRSE_NAME$0") &&
+        !history.html.includes("DERIVED_SSS_HST_SSR_STATUS_LONG$") &&
         !history.html.includes("ps_grid-flex")
       ) {
         history = await portal(innerHistoryPath);
@@ -675,6 +695,8 @@ export async function syncPeopleSoftSis(
             : "no answer";
       throw new HayzenRpcError("Unavailable", `${gradePage} returned ${why}.`);
     }
+    if (history && universityId === "sheridan" && isCutOff(history.html))
+      throw new HayzenRpcError("Unavailable", `${gradePage} arrived incomplete.`);
     const gradeRules = {
       gradePoints: uni.gradePoints,
       failingGrades: uni.failingGrades ?? ["F"],
@@ -708,7 +730,10 @@ export async function syncPeopleSoftSis(
     const transcript =
       posted ??
       (history
-        ? parsePeopleSoftCourseHistory(history.html, gradeRules).map((c) => ({
+        ? (sis.programGrades ? parseSheridanCourseHistory : parsePeopleSoftCourseHistory)(
+            history.html,
+            gradeRules,
+          ).map((c) => ({
             ...c,
             termLabel: termName(c.termLabel),
           }))
@@ -750,6 +775,26 @@ export async function syncPeopleSoftSis(
     // 4. Holds from the Student Center. `null` (page missing or unreadable) keeps the holds Hayzen already has.
     step = 3;
     const signedOut = sessions?.problem instanceof SessionLost;
+    if (!signedOut && sis.programGrades) {
+      const grades = await portal(sis.programGrades).catch((error) => {
+        if (error instanceof SessionLost) throw error;
+        return undefined;
+      });
+      const official = grades?.status === 200 ? parseSheridanProgramGrades(grades.html) : null;
+      if (official) {
+        profile = { ...profile, ...official };
+        sources.push({
+          id: "src_ps_program_gpa" as SourceId,
+          kind: "banner_grades",
+          title: "Program cumulative GPA",
+          quote: `Program cumulative GPA: ${official.cumulativeGpa}/4`,
+          location: `${uni.portalName} · View Grades`,
+          url: urlOf(sis.programGrades),
+          observedAt: syncedAt,
+          authority: "official",
+        });
+      }
+    }
     const holdsComponent = signedOut ? undefined : (sis.holdsPage ?? sis.studentCenter);
     if (holdsComponent) {
       emit({
@@ -828,9 +873,19 @@ export async function syncPeopleSoftSis(
       }
     }
 
+    // Without readable history rows, the registrations Hayzen already has stay.
+    const enrolled =
+      universityId === "sheridan" && history ? sheridanRegistrations(history.html) : null;
     if (ctx.signal?.aborted) throw new HayzenRpcError("Unavailable", "Sync cancelled.");
     const saved = await store.applySisSync({
       universityId,
+      ...(enrolled
+        ? {
+            registrations: [
+              ...new Map([...enrolled, ...scheduled].map((c) => [c.term + c.code, c])).values(),
+            ],
+          }
+        : {}),
       meetings,
       courseTitles,
       exams,
@@ -888,7 +943,11 @@ export async function syncPeopleSoftAudit(
   prevAudit: Connection | undefined,
 ): Promise<void> {
   const { uni, universityId, syncedAt, emit, store } = ctx;
-  const portal = makePortal(ctx, audit, audit.academicRequirements);
+  const portal = makePortal(
+    ctx,
+    { ...audit, ssoEntryUrl: auditEntryUrl(uni)! },
+    audit.academicRequirements,
+  );
   const save = async (
     outcome: Parameters<typeof transitionConnection>[3],
     message: string,
@@ -1041,11 +1100,18 @@ export async function syncPeopleSoftAudit(
         "Unavailable",
         "Academic requirements report still contains collapsed sections.",
       );
+    if (universityId === "sheridan" && isCutOff(html))
+      throw new HayzenRpcError("Unavailable", "Academic Progress arrived incomplete.");
     const sourceId = "src_ps_audit" as SourceId;
     const summary = parsePeopleSoftAcademicRequirements(html, sourceId, {
       inferStatusFromCreditProgress: concordia,
     });
     if (summary.requirements.length === 0) {
+      if (universityId === "sheridan")
+        throw new HayzenRpcError(
+          "Unavailable",
+          "No readable semester statuses found in Academic Progress. Check the report in myStudentCentre.",
+        );
       if (universityId === "concordia")
         throw new HayzenRpcError(
           "Unavailable",
@@ -1059,6 +1125,20 @@ export async function syncPeopleSoftAudit(
       );
     }
     if (ctx.signal?.aborted) throw new HayzenRpcError("Unavailable", "Sync cancelled.");
+    const open = summary.requirements.filter((r) => r.status !== "complete").length;
+    const progress = [
+      summary.earnedCredits !== undefined && summary.requiredCredits !== undefined
+        ? `Units: ${summary.earnedCredits}/${summary.requiredCredits}`
+        : summary.unitsCompletedPercent !== undefined
+          ? `${summary.unitsCompletedPercent}% of units completed`
+          : undefined,
+      summary.coursesCompletedPercent !== undefined
+        ? `${summary.coursesCompletedPercent}% of courses completed`
+        : undefined,
+      `${open} requirement${open === 1 ? "" : "s"} still open.`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     await store.applyAuditSync({
       universityId,
       degreeAudit: summary,
@@ -1067,7 +1147,7 @@ export async function syncPeopleSoftAudit(
           id: sourceId,
           kind: "uachieve_audit",
           title: `Academic Requirements (${uni.shortName})`,
-          quote: `Units: ${summary.earnedCredits ?? "?"}/${summary.requiredCredits ?? "?"} · ${summary.requirements.filter((r) => r.status !== "complete").length} requirements still open.`,
+          quote: progress,
           location: `${uni.portalName} · My Academic Requirements`,
           url: `${audit.origin}${audit.componentBase}${audit.academicRequirements}`,
           observedAt: syncedAt,

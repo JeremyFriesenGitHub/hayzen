@@ -400,7 +400,10 @@ export function createBrightspaceService(deps: {
                   const res = await deps.bridge.fetchPortalPage(universityId, {
                     entryUrl: auditUrl,
                     expectedOrigin: audit.origin,
-                    path: auditUrl.slice(audit.origin.length),
+                    path:
+                      audit.driver === "peoplesoft_cs"
+                        ? audit.componentBase + audit.academicRequirements
+                        : auditUrl.slice(audit.origin.length),
                     method: "GET",
                   });
                   const samlBounce =

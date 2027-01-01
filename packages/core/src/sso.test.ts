@@ -49,11 +49,11 @@ describe("portalDirectRetryUrl", () => {
     expect(portalDirectRetryUrl("carleton", { ...banner, entryUrl: "not a url" })).toBeNull();
   });
 
-  it("keeps the direct retry for every built-in university except TMU", () => {
+  it("skips direct retries for schools that require a separate launch URL", () => {
     const skipped: string[] = [];
     for (const uni of Object.values(UNIVERSITIES)) {
       const entries = [sisEntryUrl(uni), auditEntryUrl(uni)].filter((u): u is string => u !== null);
-      for (const entryUrl of entries) {
+      for (const entryUrl of new Set(entries)) {
         const retry = portalDirectRetryUrl(uni.id, {
           entryUrl,
           expectedOrigin: new URL(entryUrl).origin,
@@ -62,7 +62,7 @@ describe("portalDirectRetryUrl", () => {
         if (retry === null) skipped.push(uni.id);
       }
     }
-    expect(skipped).toEqual(["tmu"]);
+    expect(skipped.sort()).toEqual(["sheridan", "tmu"]);
   });
 
   it("does not open a TMU page directly when CAS itself asked for sign-in", () => {

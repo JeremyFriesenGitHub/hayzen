@@ -484,7 +484,11 @@ function CgpaSimulator() {
     [semester.transcript, semester.universityId, planned],
   );
 
-  const delta = result.delta;
+  const official = uni.id === "sheridan" ? semester.profile?.cumulativeGpa : undefined;
+  const delta =
+    official !== undefined && result.currentGpa !== null && result.projectedGpa !== null
+      ? Math.round((result.projectedGpa - official) * 100) / 100
+      : result.delta;
   const unknownGrades = result.unmappedGrades.filter((g) => g.trim());
   // Courses left out of the starting rows, and any typed in by hand.
   const uncounted = new Set([
@@ -511,17 +515,21 @@ function CgpaSimulator() {
 
       <div className="grid grid-cols-3 gap-px bg-line">
         <div className="bg-surface px-4 py-3">
-          <Stat label="Current" value={fmtGpa(result.currentGpa)} />
+          <Stat label="Current" value={fmtGpa(official ?? result.currentGpa)} />
         </div>
         <div className="bg-surface px-4 py-3">
-          <Stat label="Projected" value={fmtGpa(result.projectedGpa)} tone="accent" />
+          <Stat
+            label={hasTranscript ? "Projected" : "Planned GPA"}
+            value={fmtGpa(result.projectedGpa)}
+            tone="accent"
+          />
         </div>
         <div className="bg-surface px-4 py-3">
           <Stat
             label="Change"
             value={delta === null ? "—" : `${delta > 0 ? "+" : ""}${delta.toFixed(2)}`}
             tone={delta === null || delta === 0 ? "default" : delta > 0 ? "ok" : "bad"}
-            sub={`${fmtCredits(result.projectedTotalCredits)} credits after`}
+            sub={`${fmtCredits(result.projectedTotalCredits)} ${hasTranscript ? "credits after" : "planned credits"}`}
           />
         </div>
       </div>
@@ -636,6 +644,12 @@ function CgpaSimulator() {
         {uncounted.size > 0 && (
           <p className="mt-2 text-[0.72rem] text-fg-subtle">
             Not counted in your average: {[...uncounted].join(", ")}
+          </p>
+        )}
+        {official !== undefined && hasTranscript && result.currentGpa !== official && (
+          <p className="mt-2 text-[0.72rem] text-warn">
+            The official program GPA differs from the synced course history. Projections use the
+            synced courses.
           </p>
         )}
         {!hasTranscript && (
@@ -762,9 +776,11 @@ export function emptyDegreeMessage(uni: UniversityProfile): string {
     : `Hayzen can't sync your program or transcript from ${uni.shortName} yet.`;
 }
 
-/** Keep existing audit placeholders except where Concordia does not report these totals. */
+/** Keep existing audit placeholders except where Concordia and Sheridan do not report these totals. */
 export function showAuditStatistic(uni: UniversityProfile, value: number | undefined): boolean {
-  return value !== undefined || (uni.id !== "concordia" && Boolean(uni.sis));
+  return (
+    value !== undefined || (uni.id !== "concordia" && uni.id !== "sheridan" && Boolean(uni.sis))
+  );
 }
 
 function DegreeAudit() {
@@ -793,7 +809,7 @@ function DegreeAudit() {
       </Section>
     );
   }
-  // Concordia and UIUC do not reliably publish the aggregate figures in their audit reports.
+  // Concordia, Sheridan and UIUC do not reliably publish the aggregate figures in their audit reports.
   const uni = getUniversity(semester.universityId);
   const expects = (value: number | undefined) => showAuditStatistic(uni, value);
   const counts = {
@@ -834,6 +850,18 @@ function DegreeAudit() {
               <p className="text-[0.7rem] text-fg-subtle">Catalog {audit.catalogYear}</p>
             )}
           </div>
+          {uni.id === "sheridan" && semester.profile?.professionalGpa !== undefined && (
+            <Stat label="Professional GPA" value={fmtGpa(semester.profile.professionalGpa)} />
+          )}
+          {uni.id === "sheridan" && semester.profile?.breadthGpa !== undefined && (
+            <Stat label="Breadth GPA" value={fmtGpa(semester.profile.breadthGpa)} />
+          )}
+          {audit.unitsCompletedPercent !== undefined && (
+            <Stat label="Units completed" value={`${audit.unitsCompletedPercent}%`} tone="accent" />
+          )}
+          {audit.coursesCompletedPercent !== undefined && (
+            <Stat label="Courses completed" value={`${audit.coursesCompletedPercent}%`} />
+          )}
           {expects(audit.overallGpa) && (
             <Stat label="Overall GPA" value={fmtGpa(audit.overallGpa)} />
           )}

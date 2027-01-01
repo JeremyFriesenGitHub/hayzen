@@ -20,7 +20,7 @@ import { escapeRegExp } from "./clean.js";
 import { MCMASTER_COURSE_PATTERN } from "./courses.js";
 import { elementBlocks, removeElementBlocks, stripHtml, validateIsoDate } from "./html-text.js";
 import { diffCalendarDays } from "./time.js";
-import type { UniversityProfile } from "./universities.js";
+import { universityLetterGrade, type UniversityProfile } from "./universities.js";
 
 /**
  * Pure, dependency-free parsers for Oracle PeopleSoft Campus Solutions student self-service
@@ -416,6 +416,8 @@ export function isUpcomingPeopleSoftTerm(term: PeopleSoftTerm, now = new Date())
 
 /** Term shown in a component's header, e.g. "2026 Fall Term | Undergraduate | University of Ottawa". */
 function headerTerm(page: PsPage): PeopleSoftTerm | null {
+  const fluid = parsePeopleSoftTerm(page.text("TERM_VAL_TBL_DESCR"));
+  if (fluid) return fluid;
   const id = page.idsMatching(/^DERIVED_REGFRM1_SSR_STDNTKEY_DESCR/)[0];
   return id ? parsePeopleSoftTerm(page.text(id).split("|")[0] ?? "") : null;
 }
@@ -593,11 +595,13 @@ function parseFluidClassSchedule(
 ): PeopleSoftScheduledCourse[] {
   const courses: PeopleSoftScheduledCourse[] = [];
   const dayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-  for (const groupId of page.idsMatching(/^win0divSSR_SBJCT_LVL1_row\$\d+$/)) {
+  for (const groupId of page.idsMatching(/^win\d+divSSR_SBJCT_LVL1_row\$\d+$/)) {
     const group = psPage(page.inner(groupId));
     const row = rowOf(groupId);
     const heading = group.text(`DERIVED_SSR_FL_SSR_SCRTAB_DTLS$${row}`);
-    const standard = /^([A-Z]{2,10})\s*(\d{3,4}[A-Z]?)\b/.exec(heading.trim().toUpperCase());
+    const standard = /^([A-Z]{2,10})\s*(\d{3,4}[A-Z]?|\d{5}[A-Z]{0,2})\b/.exec(
+      heading.trim().toUpperCase(),
+    );
     const codeMatch = standard ?? MCMASTER_CODE_RE.exec(heading.trim().toUpperCase());
     const courseCode = codeMatch ? `${codeMatch[1]} ${codeMatch[2]}` : undefined;
     const status = group.text(`DERIVED_SSR_FL_SSR_DRV_STAT$392$$${row}`);
@@ -605,7 +609,10 @@ function parseFluidClassSchedule(
     const courseId = resolveCourseId(courseCode);
     const meetings: ClassMeeting[] = [];
     for (const id of group.idsMatching(/^DERIVED_SSR_FL_SSR_SBJ_CAT_NBR\$355\$\$\d+$/)) {
-      const component = /^Section\s+(\S+)\s+(\w+)\s+(\d+)$/i.exec(group.text(id));
+      const label = group.text(id);
+      const component = /^Section\s+(\S+)\s+(\w+)\s+(\d+)$/i.exec(label);
+      // Sheridan lists the component first, with day-first dates and no CRN.
+      const sheridan = /^(\w+)\s+-\s+Section\s+(\S+)$/i.exec(label);
       const r = rowOf(id);
       const rawDays = group
         .text(`DERIVED_SSR_FL_SSR_DAYS1$${r}`)
@@ -619,20 +626,22 @@ function parseFluidClassSchedule(
       const times = parseTimeRange(
         group.text(`DERIVED_SSR_FL_SSR_DAYSTIMES1$${r}`).replace(/^Times:\s*/i, ""),
       );
-      if (!component || !times || times.end <= times.start || days.length === 0) continue;
-      const [, section, kind, crn] = component;
+      const section = component?.[1] ?? sheridan?.[2];
+      const kind = component?.[2] ?? sheridan?.[1];
+      const crn = component?.[3];
+      if (!section || !kind || !times || times.end <= times.start || days.length === 0) continue;
       const location = group.text(`DERIVED_SSR_FL_SSR_DRV_ROOM1$${r}`);
       const [rawFrom, rawTo] = group.text(`DERIVED_SSR_FL_SSR_ST_END_DT1$${r}`).split(/\s+-\s+/);
-      const startDate = parsePeopleSoftDate(rawFrom ?? "");
-      const endDate = parsePeopleSoftDate(rawTo ?? "");
+      const startDate = parsePeopleSoftDate(rawFrom ?? "", !!sheridan);
+      const endDate = parsePeopleSoftDate(rawTo ?? "", !!sheridan);
       for (const day of days) {
         meetings.push({
-          id: `mtg_${crn}_${day}_${times.start.replace(":", "")}_${r}` as MeetingId,
+          id: `mtg_${crn ?? courseCode.replace(" ", "") + "_" + section}_${day}_${times.start.replace(":", "")}_${r}` as MeetingId,
           courseId,
           courseCode,
-          section: section!,
-          crn: crn!.slice(0, 24),
-          kind: meetingKind(kind!),
+          section,
+          ...(crn ? { crn: crn.slice(0, 24) } : {}),
+          kind: meetingKind(kind),
           day,
           startTime: times.start,
           endTime: times.end,
@@ -642,13 +651,12 @@ function parseFluidClassSchedule(
         });
       }
     }
-    const title = standard
-      ? heading.replace(/^[A-Z]{2,10}\s*\d{3,4}[A-Z]?\s*[-–—:]?\s*/i, "").trim() || courseCode
-      : heading
-          .trim()
-          .slice(codeMatch![0].length)
-          .replace(/^\s*[-–—:]\s*/, "")
-          .trim() || courseCode;
+    const title =
+      heading
+        .trim()
+        .slice(codeMatch![0].length)
+        .replace(/^\s*[-–—:]\s*/, "")
+        .trim() || courseCode;
     courses.push({ courseCode, title: title.slice(0, 240), status, meetings });
   }
   return courses;
@@ -1561,6 +1569,159 @@ export function parsePeopleSoftStudentCenterHolds(html: string): StudentHold[] |
   }));
 }
 
+/**
+ * Only in-progress rows are registrations. Planned and shopping-cart rows are not.
+ * `null` means the page has no history rows, which says nothing about registrations.
+ */
+export function sheridanRegistrations(html: string) {
+  const page = psPage(html);
+  const statusIds = page.idsMatching(/^win\d+divDERIVED_SSS_HST_SSR_STATUS_LONG\$\d+$/);
+  if (statusIds.length === 0) return null;
+  const titles = new Map(
+    page
+      .idsMatching(/^DERIVED_SSS_HST_SSR_CLASSNAME_LONG(?:\$\d+\$)?\$\d+$/)
+      .map((id) => [rowOf(id), id]),
+  );
+  return statusIds.flatMap((id) => {
+    if (!/^in progress$/i.test((imageAlt(page.inner(id)) || page.text(id)).trim())) return [];
+    const row = rowOf(id);
+    const code = page.text(`SSR_CLASS_BTN$${row}`).trim().replace(/\s+/g, " ");
+    const term = parsePeopleSoftTerm(
+      page.text(id.replace("DERIVED_SSS_HST_SSR_STATUS_LONG", "DERIVED_SSR_FL_SS_MESSAGE_LONG")),
+    );
+    if (!term || !code || code.length > 40) return [];
+    return [
+      { term: term.label, code, name: (page.text(titles.get(row) ?? "") || code).slice(0, 240) },
+    ];
+  });
+}
+
+/** Fluid Course History includes shopping-cart and unfinished rows alongside final results. */
+export function parseSheridanCourseHistory(
+  html: string,
+  rules: PeopleSoftGradingRules,
+): TranscriptCourse[] {
+  const page = psPage(html);
+  const zero = new Set(rules.zeroPointGrades);
+  const credit = new Set(rules.creditGrades);
+  const courses: TranscriptCourse[] = [];
+  const names = new Map<string, string>();
+  for (const id of page.idsMatching(/^DERIVED_SSS_HST_SSR_CLASSNAME_LONG(?:\$\d+\$)?\$\d+$/))
+    names.set(rowOf(id), id);
+  const statusIds = page.idsMatching(/^win\d+divDERIVED_SSS_HST_SSR_STATUS_LONG\$\d+$/);
+  for (const id of statusIds) {
+    const row = rowOf(id);
+    const status = imageAlt(page.inner(id)) || page.text(id);
+    if (!isTakenStatus(status)) continue;
+    const transfer = /transf/i.test(status);
+    const courseCode = page.text(`SSR_CLASS_BTN$${row}`).trim().replace(/\s+/g, " ");
+    const term = parsePeopleSoftTerm(
+      page.text(id.replace("DERIVED_SSS_HST_SSR_STATUS_LONG", "DERIVED_SSR_FL_SS_MESSAGE_LONG")),
+    );
+    const grade =
+      page.text(`DERIVED_SSS_HST_CRSE_GRADE_OFF$${row}`).trim().toUpperCase() ||
+      (transfer ? "CR" : "");
+    const units = parseUnits(page.text(`DERIVED_SSS_HST_UNT_TAKEN$${row}`));
+    if (!courseCode || !term || !grade || !Number.isFinite(units) || units < 0) continue;
+    const letter =
+      /^\d{1,3}(?:\.\d+)?$/.test(grade) && Number(grade) <= 100
+        ? universityLetterGrade(Number(grade), "sheridan", true)
+        : grade;
+    const score = transfer
+      ? { earnedCredits: units, gpaHours: 0, qualityPoints: 0 }
+      : scorePeopleSoftGrade(letter ?? grade, units, rules, zero, credit);
+    courses.push({
+      termCode: term.code,
+      termLabel: term.label,
+      courseCode: courseCode.slice(0, 40),
+      title: (page.text(names.get(row) ?? "") || courseCode).slice(0, 240),
+      finalGrade: grade.slice(0, 24),
+      attemptedCredits: units,
+      ...score,
+    });
+  }
+  // Sheridan retains all attempts but counts the highest grade once.
+  const best = new Map<string, TranscriptCourse>();
+  for (const c of courses) {
+    if (!c.gpaHours && !c.earnedCredits) continue;
+    const prior = best.get(c.courseCode);
+    const points = (v: TranscriptCourse) => (v.gpaHours ? v.qualityPoints / v.gpaHours : 0);
+    if (
+      !prior ||
+      points(c) > points(prior) ||
+      (points(c) === points(prior) && c.earnedCredits > prior.earnedCredits)
+    )
+      best.set(c.courseCode, c);
+  }
+  return courses.map((c) =>
+    best.has(c.courseCode) && best.get(c.courseCode) !== c
+      ? { ...c, repeatCode: "E", earnedCredits: 0, gpaHours: 0, qualityPoints: 0 }
+      : c,
+  );
+}
+
+/** Sheridan's program CGPA differs from the generic PeopleSoft cumulative and term values. */
+export function parseSheridanProgramGrades(html: string): StudentProfile | null {
+  const page = psPage(html);
+  const gpa = (id: string) => {
+    const raw = page.text(id);
+    return /^\d(?:\.\d+)?$/.test(raw) && Number(raw) <= 4 ? Number(raw) : undefined;
+  };
+  const cumulativeGpa = gpa("STATS_ENRL");
+  if (cumulativeGpa === undefined || !/Program\s+Cumulative\s+GPA/i.test(html)) return null;
+  return {
+    registrationWindows: [],
+    gpaScale: 4,
+    cumulativeGpa,
+    professionalGpa: gpa("DERIVED_SSS_GRD_SN_SSS_UNIT_DISP"),
+    breadthGpa: gpa("DERIVED_SSS_GRD_SN_SSS_UNIT_DISP2"),
+  };
+}
+
+// Fluid Academic Progress lists semesters separately from the course detail grid.
+// Only use explicit status text on the same overview row. A missing status is
+// not evidence of an unmet requirement, and a partial report must not replace a full one.
+function fluidSemesterRequirements(page: PsPage): Omit<DegreeAuditSummary, "runDate"> | null {
+  const rows = new Set(page.idsMatching(/^DERIVED_SAA_FL_SAA_DESCR80\$(?:span\$)?\d+$/).map(rowOf));
+  if (!rows.size) return null;
+  if (rows.size > 60) return { requirements: [] };
+  const programs: Array<
+    Pick<DegreeAuditSummary, "program" | "unitsCompletedPercent" | "coursesCompletedPercent">
+  > = [];
+  const requirements: DegreeAuditRequirement[] = [];
+  for (const row of rows) {
+    const field = (name: string) =>
+      page.text(`DERIVED_SAA_FL_${name}$${row}`) || page.text(`DERIVED_SAA_FL_${name}$span$${row}`);
+    const title = field("SAA_DESCR80");
+    if (/^[A-Z0-9]{3,10}\s+-\s+\S/.test(title)) {
+      const labels = [field("SAA_DESCR1"), field("SAA_DESCR2")];
+      const progress = (name: string) => {
+        for (const label of labels) {
+          const match = /^(Units|Courses) Completed\s+(\d{1,3}(?:\.\d+)?)%$/i.exec(label);
+          if (match && match[1]?.toLowerCase() === name && Number(match[2]) <= 100)
+            return Number(match[2]);
+        }
+        return undefined;
+      };
+      programs.push({
+        program: title.slice(0, 240),
+        unitsCompletedPercent: progress("units"),
+        coursesCompletedPercent: progress("courses"),
+      });
+      continue;
+    }
+    if (!/\bsemester\b/i.test(title)) continue;
+    const label = field("DESCR").trim().toLowerCase().replace(/\s+/g, " ");
+    if (label !== "satisfied" && label !== "not satisfied") return { requirements: [] };
+    requirements.push({
+      title: title.replace(/\bElectiv$/i, "Elective").slice(0, 240),
+      status: label === "satisfied" ? "complete" : "incomplete",
+      remainingCourses: [],
+    });
+  }
+  return { requirements, ...(programs.length === 1 ? programs[0] : {}) };
+}
+
 // ── My Academic Requirements (SAA_SS_DPR_ADB, after "Expand All") ─────────────
 
 const CONCORDIA_CAREER_FIELD = /^DERIVED_SAA_DPR_SSR_STDNT_INSTCAR(?:\$\d+\$?)?$/;
@@ -1724,6 +1885,14 @@ export function parsePeopleSoftAcademicRequirements(
 ): DegreeAuditSummary {
   if (options.inferStatusFromCreditProgress) html = concordiaStudentCentrePage(html);
   const page = psPage(html);
+  const semesters = fluidSemesterRequirements(page);
+  if (semesters !== null) {
+    return {
+      runDate: new Date().toISOString().slice(0, 10),
+      ...semesters,
+      ...(sourceId ? { sourceId } : {}),
+    };
+  }
   const events: AdvisementEvent[] = [];
   const lowerHtml = options.inferStatusFromCreditProgress ? html.toLowerCase() : "";
   const push = (re: RegExp, f: (m: RegExpExecArray) => AdvisementEvent | null) => {

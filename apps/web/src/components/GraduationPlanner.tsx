@@ -64,6 +64,15 @@ export function nextTerm(
   return order === undefined ? "" : `${SEASONS[order % 4]} ${Math.floor(order / 4)}`;
 }
 
+export function firstDraftTerm(
+  label: string,
+  semesters?: UniversityProfile["semesters"],
+  today = new Date(),
+) {
+  const season = ["Winter", "Summer", "Fall"][Math.floor(today.getMonth() / 4)];
+  return nextTerm(label, semesters) || nextTerm(`${season} ${today.getFullYear()}`, semesters);
+}
+
 function toPlan(terms: readonly DraftTerm[]): { plan: GraduationPlan; issues: string[] } {
   const issues: string[] = [];
   const plan: GraduationPlan = { terms: [], prerequisites: [] };
@@ -118,7 +127,7 @@ export function GraduationPlanner(props: {
 }) {
   const { audit, transcript, currentTerm, semesters } = props;
   const [terms, setTerms] = useState<DraftTerm[]>(() => [
-    { id: ++lastId, label: nextTerm(currentTerm, semesters), courses: [] },
+    { id: ++lastId, label: firstDraftTerm(currentTerm, semesters), courses: [] },
   ]);
   const preview = useMemo(() => {
     const { plan, issues } = toPlan(terms);
@@ -179,7 +188,7 @@ export function GraduationPlanner(props: {
                 className="field h-7 w-36 text-[0.72rem] font-semibold"
                 value={t.label}
                 maxLength={40}
-                placeholder="Fall 2027"
+                placeholder={firstDraftTerm(currentTerm, semesters)}
                 aria-label="Semester"
                 onChange={(e) => editTerm(t.id, (x) => ({ ...x, label: e.target.value }))}
               />

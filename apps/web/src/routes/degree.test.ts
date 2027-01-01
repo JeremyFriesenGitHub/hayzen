@@ -75,6 +75,7 @@ describe("showAuditStatistic", () => {
   it("preserves the existing placeholder behavior for other universities", () => {
     expect(showAuditStatistic(getUniversity("carleton"), undefined)).toBe(true);
     expect(showAuditStatistic(getUniversity("mcmaster"), undefined)).toBe(true);
+    expect(showAuditStatistic(getUniversity("sheridan"), undefined)).toBe(false);
     expect(showAuditStatistic(getUniversity("uiuc"), undefined)).toBe(false);
     expect(showAuditStatistic(getUniversity("uiuc"), 0)).toBe(true);
   });

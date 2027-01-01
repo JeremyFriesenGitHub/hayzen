@@ -106,6 +106,8 @@ export interface PeopleSoftCsDriverConfig {
   readonly postedGrades?: string;
   /** The standard View My Grades page: a term list, then one page per term. Read when the two above are unset. */
   readonly termGrades?: string;
+  /** Fluid View Grades page with Sheridan's program, professional and breadth GPAs. */
+  readonly programGrades?: string;
   readonly academicProgram?: string;
   readonly progressionReport?: string;
   /** Standalone Holds component when the Student Center home page has no holds box. */
@@ -113,7 +115,8 @@ export interface PeopleSoftCsDriverConfig {
   /**
    * URL that starts single sign-on when a bare component URL does not (TMU's PeopleSoft only
    * accepts a CAS service ticket handed to its launch script). Must be on `origin` or on the
-   * university's `ssoIdpHost`; defaults to the Student Center.
+   * university's `ssoIdpHost`, except Sheridan's pinned myStudentCentre launch URL.
+   * Defaults to the Student Center.
    */
   readonly ssoEntryUrl?: string;
 }
@@ -367,6 +370,9 @@ const MCMASTER_GRADE_POINTS: Readonly<Record<string, number>> = {
 
 /** Schools that round a final percentage to a whole number before converting it to a letter. */
 const ROUNDS_FINAL_PERCENT: ReadonlySet<string> = new Set(["uottawa", "tmu", "sheridan"]);
+
+const SHERIDAN_PORTAL = "https://mystudentcentre.sheridancollege.ca/";
+const SHERIDAN_SIS = "https://campus.sheridancollege.ca";
 
 const BUILTIN_UNIVERSITIES: Record<string, UniversityProfile> = Object.assign(
   Object.create(null) as Record<string, UniversityProfile>,
@@ -723,7 +729,7 @@ const BUILTIN_UNIVERSITIES: Record<string, UniversityProfile> = Object.assign(
       domain: "sheridancollege.ca",
       brightspaceOrigin: "https://slate.sheridancollege.ca",
       portalName: "myStudentCentre",
-      portalUrl: "https://mystudentcentre.sheridancollege.ca/",
+      portalUrl: SHERIDAN_PORTAL,
       gpaMaximum: 4,
       courseExample: "INFO 16611",
       // SLATE signs in via Sheridan's Microsoft Entra tenant after clicking "Log into SLATE".
@@ -750,9 +756,23 @@ const BUILTIN_UNIVERSITIES: Record<string, UniversityProfile> = Object.assign(
         ssoButtonPattern: "Log into SLATE",
         fiveDigitCourseCodes: true,
       },
-      // No `sis` or `audit`: myStudentCentre (campus.sheridancollege.ca/psc/SHCOCP1D/EMPLOYEE/SA/c/)
-      // serves PeopleSoft Fluid pages (*_FL.GBL) and returns "not authorized" on the Classic
-      // SA_LEARNER_SERVICES.* components that `peoplesoft_cs` parses.
+      // Manage Classes uses Fluid. Classic Student Center components are unavailable.
+      sis: {
+        driver: "peoplesoft_cs",
+        origin: SHERIDAN_SIS,
+        // Direct component navigation shows Oracle's local login instead of Sheridan SAML.
+        ssoEntryUrl: SHERIDAN_PORTAL,
+        componentBase: "/psc/SHCOCP1D/EMPLOYEE/SA/c/",
+        programGrades: "SSR_STUDENT_ACAD_REC_FL.SSR_ACAD_REC_FL.GBL?Page=SSR_VWGD_GRADE_FL",
+        courseHistory: "SSR_STUDENT_ACAD_REC_FL.SSR_CRSE_HIST_FL.GBL?Page=SSR_CRSE_HIST_FL",
+        classSchedule: "SSR_STUDENT_FL.SSR_COMPONENT_FL.GBL?Page=SSR_VW_CLASS_FL&NavColl=true",
+      },
+      audit: {
+        driver: "peoplesoft_cs",
+        origin: SHERIDAN_SIS,
+        componentBase: "/psc/SHCOCP1D/EMPLOYEE/SA/c/",
+        academicRequirements: "SAA_STUDENT_FL.SAA_ACAD_PROG_FL.GBL?Page=SAA_ACAD_PROG_FL",
+      },
     },
     ucalgary: {
       id: "ucalgary",
@@ -1188,6 +1208,11 @@ export function registerUniversity(profile: UniversityProfile): void {
         assertComponentName(profile.sis.postedGrades, "sis.postedGrades");
       if (profile.sis.termGrades !== undefined)
         assertComponentName(profile.sis.termGrades, "sis.termGrades");
+      if (profile.sis.programGrades !== undefined)
+        assertComponentName(
+          profile.sis.programGrades.replace(/\?Page=[A-Za-z0-9_]+$/, ""),
+          "sis.programGrades",
+        );
       if (profile.sis.academicProgram !== undefined)
         assertComponentName(profile.sis.academicProgram, "sis.academicProgram");
       if (profile.sis.progressionReport !== undefined)
@@ -1199,8 +1224,12 @@ export function registerUniversity(profile: UniversityProfile): void {
         const entry = new URL(profile.sis.ssoEntryUrl);
         const onSis = entry.origin === profile.sis.origin;
         const onIdp = Boolean(profile.ssoIdpHost) && entry.host === profile.ssoIdpHost;
+        const sheridanLaunch =
+          profile.id === "sheridan" &&
+          profile.sis.origin === SHERIDAN_SIS &&
+          profile.sis.ssoEntryUrl === SHERIDAN_PORTAL;
         if (
-          (!onSis && !onIdp) ||
+          (!onSis && !onIdp && !sheridanLaunch) ||
           /log-?out|(?:^|[?&])cmd=/i.test(`${entry.pathname}${entry.search}`)
         )
           throw new Error("sis.ssoEntryUrl must be a sign-in page on sis.origin or ssoIdpHost");
@@ -1214,7 +1243,11 @@ export function registerUniversity(profile: UniversityProfile): void {
     else {
       assertBareOrigin(profile.audit.origin, "audit.origin");
       assertComponentBase(profile.audit.componentBase, "audit.componentBase");
-      assertComponentName(profile.audit.academicRequirements, "audit.academicRequirements");
+      const component = profile.audit.academicRequirements;
+      assertComponentName(
+        typeof component === "string" ? component.replace(/\?Page=[A-Za-z0-9_]+$/, "") : component,
+        "audit.academicRequirements",
+      );
     }
   }
   BUILTIN_UNIVERSITIES[profile.id] = profile;
@@ -1375,6 +1408,13 @@ export function sisEntryUrl(uni: UniversityProfile): string | null {
 /** Page that opens the student's degree audit (uAchieve audit list or front page, or PeopleSoft My Academic Requirements). */
 export function auditEntryUrl(uni: UniversityProfile): string | null {
   if (!uni.audit) return null;
+  if (
+    uni.audit.driver === "peoplesoft_cs" &&
+    uni.sis?.driver === "peoplesoft_cs" &&
+    uni.audit.origin === uni.sis.origin &&
+    uni.sis.ssoEntryUrl
+  )
+    return uni.sis.ssoEntryUrl;
   return uni.audit.driver === "uachieve_audit"
     ? `${uni.audit.origin}${uni.audit.entryPath ?? uni.audit.listPath}`
     : `${uni.audit.origin}${uni.audit.componentBase}${uni.audit.academicRequirements}`;
@@ -1383,6 +1423,14 @@ export function auditEntryUrl(uni: UniversityProfile): string | null {
 /** True when the SIS sign-in window has reached an authenticated page of this university's SIS. */
 export function isSisHomeUrl(url: string, universityId: UniversityId): boolean {
   const uni = getUniversity(universityId);
+  // Fluid can land in the portal servlet before opening a content component.
+  if (
+    uni.id === "sheridan" &&
+    uni.sis?.origin === SHERIDAN_SIS &&
+    isPeopleSoftHomeUrl(url, SHERIDAN_SIS, "/psp/SHCOCP1D/EMPLOYEE/SA/c/") &&
+    new URL(url).pathname === "/psp/SHCOCP1D/EMPLOYEE/SA/c/NUI_FRAMEWORK.PT_LANDINGPAGE.GBL"
+  )
+    return true;
   if (uni.sis?.driver === "peoplesoft_cs")
     return isPeopleSoftHomeUrl(url, uni.sis.origin, uni.sis.componentBase);
   return isBannerHomeUrl(url, universityId);

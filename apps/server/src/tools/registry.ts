@@ -1052,7 +1052,7 @@ const BASE_TOOLS = [
   defineTool({
     name: "get_class_schedule",
     description:
-      "Get the student's weekly class timetable (lectures, labs, tutorials, buildings, rooms, instructors, CRNs). Optionally filter by weekday or course code. `nextTerm` holds the coming semester's classes once the student is enrolled.",
+      "Get the student's weekly class timetable (lectures, labs, tutorials, buildings, rooms, instructors, CRNs). Optionally filter by weekday or course code. `nextTerm` holds the coming semester's classes once the student is enrolled. `registrations` lists enrolled courses by term, including ones without class times yet.",
     readOnly: true,
     inputSchema: z.object({
       day: z.enum(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]).optional(),
@@ -1074,6 +1074,9 @@ const BASE_TOOLS = [
           .sort((a, b) => a.startTime.localeCompare(b.startTime));
       const filtered = select(semester.meetings);
       const { nextTerm } = semester;
+      const registrations = semester.registrations?.filter(
+        (r) => !courseCode || normalizeCourseCode(r.code) === normalizeCourseCode(courseCode),
+      );
       const sources = semester.sources.filter((s) => s.kind === "banner_schedule");
       return {
         data: {
@@ -1081,6 +1084,7 @@ const BASE_TOOLS = [
           ...(nextTerm
             ? { nextTerm: { ...nextTerm, meetings: select(nextTerm.meetings ?? []) } }
             : {}),
+          ...(registrations?.length ? { registrations } : {}),
           meetings: filtered.map((m) => ({
             ...m,
             courseCode: m.courseCode ?? courseMap.get(m.courseId)?.code,

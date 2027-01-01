@@ -550,6 +550,7 @@ export class SqliteEngine {
     const degreeAudit = auditRaw ? (JSON.parse(auditRaw) as DegreeAuditSummary) : undefined;
 
     const nextTerm = readNextTerm(this.activeDb);
+    const registrations = this.getMeta(this.activeDb, "sis_registrations_" + settings.universityId);
 
     const base: SemesterView = {
       revision: this.getRevision(),
@@ -557,6 +558,7 @@ export class SqliteEngine {
       universityId: settings.universityId,
       termLabel,
       ...(nextTerm ? { nextTerm } : {}),
+      ...(registrations ? { registrations: JSON.parse(registrations) } : {}),
       courses: this.readAllJson<Course>("courses"),
       assessments: this.readAllJson<Assessment>("assessments"),
       meetings: this.readAllJson<ClassMeeting>("meetings"),
@@ -1855,6 +1857,7 @@ export class SqliteEngine {
     provider?: "western_exams";
     meetings: ReadonlyArray<ClassMeeting>;
     courseTitles?: ReadonlyArray<Pick<Course, "id" | "name">> | undefined;
+    registrations?: SemesterView["registrations"];
     exams: ReadonlyArray<ExamEvent>;
     transcript: ReadonlyArray<TranscriptCourse>;
     holds: ReadonlyArray<StudentHold>;
@@ -1947,6 +1950,12 @@ export class SqliteEngine {
         }
       }
 
+      if (payload.registrations)
+        this.setMeta(
+          this.activeDb,
+          "sis_registrations_" + payload.universityId,
+          JSON.stringify(payload.registrations),
+        );
       if (!heldTerm && payload.courseTitles) {
         const titles = new Map(payload.courseTitles.map((c) => [c.id, c.name]));
         const updName = this.activeDb.prepare("UPDATE courses SET json = ? WHERE id = ?");

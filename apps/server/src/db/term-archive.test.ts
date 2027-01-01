@@ -251,6 +251,7 @@ describe("term archive", () => {
           },
         ],
         courseTitles: [{ id, name: "A Winter topic" }],
+        registrations: [{ term: "Winter 2027", code: "TEST 1000", name: "A Winter topic" }],
         exams: [],
         transcript: [],
         holds: [],
@@ -267,6 +268,9 @@ describe("term archive", () => {
         switchDate: "2027-01-04",
       });
       expect(early.meetingsSynced).toBe(0);
+      expect(engine.getSemester().registrations).toEqual(
+        winter("2026-12-23T10:00:00.000Z").registrations,
+      );
       expect(engine.listArchivedTerms()).toEqual([]);
       expect(engine.getSemester().termLabel).toBe("Fall 2026");
       expect(engine.getSemester().courses[0]!.name).toBe("TEST 1000 - Fall 2026");
@@ -279,6 +283,7 @@ describe("term archive", () => {
       const late = engine.applySisSync(winter("2027-01-04T05:00:00.000Z"));
       expect(late.heldTerm).toBeUndefined();
       expect(late.meetingsSynced).toBe(1);
+      expect(engine.getSemester().registrations).toHaveLength(1);
       expect(engine.listArchivedTerms().map((t) => t.label)).toEqual(["Fall 2026"]);
       expect(engine.getSemester().termLabel).toBe("Winter 2027");
       expect(engine.getSemester().meetings).toHaveLength(1);

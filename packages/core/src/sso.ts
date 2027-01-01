@@ -126,6 +126,9 @@ export function portalDirectRetryUrl(
   if ((opts.method ?? "GET") !== "GET" || opts.clearOriginCookiesBeforeEntry) return null;
   const direct = `${opts.expectedOrigin}${opts.path.startsWith("/") ? opts.path : `/${opts.path}`}`;
   if (opts.entryUrl === direct) return null;
+  // A direct retry cannot start Sheridan SAML and would fall back to Oracle's login form.
+  if (universityId === "sheridan" && opts.entryUrl === getUniversity(universityId).portalUrl)
+    return null;
   const idpHost = getUniversity(universityId).ssoIdpHost?.toLowerCase();
   try {
     if (idpHost && new URL(opts.entryUrl).hostname.toLowerCase() === idpHost) return null;
@@ -186,6 +189,14 @@ export function isPlatformSignInCompleteUrl(
     }
     case "uachieve_audit":
       if (!uni.audit) return false;
+      if (
+        uni.audit.driver === "peoplesoft_cs" &&
+        uni.sis?.driver === "peoplesoft_cs" &&
+        uni.audit.origin === uni.sis.origin &&
+        uni.sis.ssoEntryUrl &&
+        isSisHomeUrl(url, universityId)
+      )
+        return true;
       return uni.audit.driver === "peoplesoft_cs"
         ? isPeopleSoftHomeUrl(url, uni.audit.origin, uni.audit.componentBase)
         : isPortalOriginReady(url, uni.audit.origin);

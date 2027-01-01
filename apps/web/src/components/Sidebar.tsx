@@ -1,4 +1,5 @@
 import type { ThreadId } from "@hayzen/contracts";
+import { registrationGroups } from "~/lib/registrations";
 import { getUniversity, selectToday } from "@hayzen/core";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
@@ -619,10 +620,22 @@ function useCourseDue(): ReadonlyMap<
 
 /** Plan: the day, the courses as notebook tabs, and the student's record. */
 function PlanNav() {
-  const { semester } = useHayzen();
+  const { semester, settings } = useHayzen();
+  const now = useNow();
   const { setSidebarOpen } = useUi();
   const due = useCourseDue();
   const courses = semester?.courses ?? [];
+  const registrations = useMemo(
+    () =>
+      registrationGroups(
+        semester?.registrations ?? [],
+        semester?.courses ?? [],
+        semester?.termLabel ?? "",
+        now,
+        settings?.timezone ?? "America/Toronto",
+      ),
+    [semester, now, settings?.timezone],
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-(--sidebar-content-inset) pb-2">
       <ul className="flex flex-col gap-0.5">
@@ -661,7 +674,7 @@ function PlanNav() {
           All grades
         </span>
       </Link>
-      {courses.length === 0 ? (
+      {courses.length === 0 && !registrations.length ? (
         <p className="px-(--sidebar-row-content-inset) py-1 text-xs text-sidebar-muted-foreground">
           {emptyCoursesMessage(semester?.connections)}
         </p>
@@ -709,6 +722,32 @@ function PlanNav() {
         </ul>
       )}
 
+      {registrations.map((group) => (
+        <section key={group.label} aria-label={`Registered for ${group.label}`}>
+          <p className={cx(GROUP_LABEL, "mt-3 mb-1")}>
+            {group.upcoming ? "Upcoming" : "Registered"} · {group.label}
+          </p>
+          <ul className="flex flex-col gap-0.5">
+            {group.rows.map((course) => (
+              <li
+                key={course.code}
+                className="px-(--sidebar-row-content-inset) py-1.5 leading-tight"
+                title={course.name}
+              >
+                <span className="block font-mono text-[0.8125rem] font-medium text-sidebar-foreground">
+                  {course.code}
+                </span>
+                <span className="block truncate text-xs text-sidebar-muted-foreground">
+                  {course.name}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="px-(--sidebar-row-content-inset) py-1 text-xs text-sidebar-muted-foreground">
+            From myStudentCentre · Awaiting SLATE
+          </p>
+        </section>
+      ))}
       <p className={cx(GROUP_LABEL, "mt-4 mb-1")}>You</p>
       <Link
         to="/degree"
