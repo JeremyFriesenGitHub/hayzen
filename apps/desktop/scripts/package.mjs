@@ -270,7 +270,8 @@ const config = {
     desktop: { entry: { StartupWMClass: "Hayzen" } },
   },
   // electron-updater replaces an installed AppImage in place only when its name has no version in it.
-  appImage: { artifactName: "Hayzen-${arch}.${ext}" },
+  // gzip, because the app runs straight from the packed file. The xz that "maximum" picks took 45 s to open.
+  appImage: { artifactName: "Hayzen-${arch}.${ext}", compression: "gzip" },
   deb: {
     depends: [
       "libasound2t64 | libasound2",

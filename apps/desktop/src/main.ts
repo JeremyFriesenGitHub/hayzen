@@ -407,7 +407,14 @@ async function createMainWindow(): Promise<BrowserWindow> {
 }
 
 // Single-instance lock (prevents duplicate SQLite writers or wasted RAM)
-const gotLock = app.requestSingleInstanceLock();
+let gotLock = app.requestSingleInstanceLock();
+// After "Restart to update", electron-updater starts the new AppImage (with APPIMAGE_SILENT_INSTALL set)
+// before the old copy has closed. Wait for the old copy, or this one quits and Hayzen doesn't come back.
+const giveUpAt = Date.now() + 60_000;
+while (!gotLock && process.env.APPIMAGE_SILENT_INSTALL === "true" && Date.now() < giveUpAt) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  gotLock = app.requestSingleInstanceLock();
+}
 if (!gotLock) {
   app.quit();
 } else {
