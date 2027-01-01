@@ -11,6 +11,7 @@ const app = Object.assign(new EventEmitter(), {
   getVersion: () => "1.0.0",
   getAppPath: () => dir,
   quit: vi.fn(),
+  relaunch: vi.fn(),
 });
 const native = new EventEmitter();
 const handlers = new Map<string, (event: object) => unknown>();
@@ -34,6 +35,14 @@ vi.mock("electron", () => ({
   powerMonitor: { on: vi.fn() },
 }));
 vi.mock("electron-updater", () => ({ autoUpdater: updater }));
+/** What dpkg-query says about the installed .deb. */
+let dpkg: string;
+vi.mock("node:child_process", () => ({
+  spawnSync: (command: string, args: string[]) =>
+    command === "dpkg-query"
+      ? { stdout: dpkg }
+      : { status: /^--compare-versions (2|10)\.0\.0 ge 2\.0\.0$/.test(args.join(" ")) ? 0 : 1 },
+}));
 const mac = {
   replaceableBundle: vi.fn((): string | null => "/Applications/Hayzen.app"),
   stageUpdate: vi.fn(async () => "/Applications/.hayzen-update-x"),
@@ -79,6 +88,7 @@ async function startUnsignedMac() {
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "hayzen-update-"));
+  dpkg = "installed 1.0.0";
   writeFileSync(join(dir, "app-update.yml"), "provider: github\nowner: o\nrepo: r");
   vi.stubEnv("HAYZEN_DISABLE_AUTO_UPDATE", "");
 });
@@ -185,6 +195,24 @@ describe("unsigned Mac builds", () => {
 
 describe("installing", () => {
   beforeEach(() => start());
+
+  it.each(["installed 2.0.0", "installed 10.0.0"])("only reopens if dpkg says %s", async (now) => {
+    dpkg = now;
+    await install();
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(app.relaunch).toHaveBeenCalledTimes(1);
+    expect(app.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["installed 1.5.0", "unpacked 2.0.0", "half-installed 2.0.0"])(
+    "updates if dpkg says %s",
+    async (now) => {
+      dpkg = now;
+      await install();
+      expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(app.relaunch).not.toHaveBeenCalled();
+    },
+  );
 
   it("waits for recovery on synchronous installer errors and accepts a retry", async () => {
     updater.quitAndInstall.mockImplementationOnce(() => {

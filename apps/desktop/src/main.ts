@@ -200,7 +200,7 @@ function loadBounds(): WindowBounds {
 
 function resolveWebDistDir(): string {
   // Packaged vs workspace layout
-  const packaged = join(process.resourcesPath, "web-dist");
+  const packaged = join(currentDir, "../web-dist");
   if (existsSync(join(packaged, "index.html"))) return packaged;
   return resolve(currentDir, "../../web/dist");
 }

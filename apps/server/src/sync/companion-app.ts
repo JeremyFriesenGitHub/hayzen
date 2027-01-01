@@ -1,4 +1,5 @@
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 
@@ -153,8 +154,10 @@ export function handleCompanionApp(
     res.end();
     return true;
   }
-  createReadStream(filePath)
-    .on("error", () => res.destroy())
-    .pipe(res);
+  // Not a stream: for that, Electron copies each file out of app.asar and never deletes the copy.
+  readFile(filePath).then(
+    (body) => res.end(body),
+    () => res.destroy(),
+  );
   return true;
 }

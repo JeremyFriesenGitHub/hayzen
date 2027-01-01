@@ -50,6 +50,30 @@ To sign, add these repository secrets (Settings → Secrets and variables → Ac
 | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | Notarization                                                          |
 | `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD`                     | Windows code-signing certificate (base64 `.pfx`) and its password     |
 
+### Updates through apt (optional, off until there is a key)
+
+With a signing key set up, `sudo apt update && sudo apt upgrade` updates `.deb` installs, without an apt server. The `.deb` installs an apt source ([`hayzen.sources`](../../apps/desktop/resources/apt/hayzen.sources)) that reads a signed package list from the Latest release. The publish job adds that list, `Packages` and `InRelease`, with [`apt-index.cjs`](../../.github/scripts/apt-index.cjs). The in-app updater keeps working next to it.
+
+To turn it on, make a key that has no passphrase and is used for nothing else, in a keyring you delete afterwards:
+
+```bash
+export GNUPGHOME="$(mktemp -d)"
+gpg --batch --passphrase '' --quick-gen-key "Hayzen releases" rsa4096 sign never
+# The repository secret APT_SIGNING_KEY. Keep an offline backup too.
+gpg --armor --export-secret-keys
+# The public key, to commit.
+gpg --armor --output apps/desktop/resources/apt/hayzen.asc --export
+gpgconf --kill all; rm -rf "$GNUPGHOME"; unset GNUPGHOME
+```
+
+Add the secret before you commit the public key. From then on every `.deb` carries the source. A student gets it with the first one they install, by hand or with the in-app updater, and apt can update Hayzen from the release after that. On a computer where you try a test build before the first signed release is out, `apt update` fails until it is; `sudo apt purge hayzen` removes the source.
+
+- **Once this is on, it stays on: every later release must be signed.** The source stays on students' computers, even after `apt remove` or if you delete the key file here. A Latest release without `InRelease` makes `apt update` fail there, and with it `sudo apt update && sudo apt upgrade` for the rest of their system. The publish job stops if the secret or the key file is missing, or if they don't match. If that job fails, don't publish its draft or files by hand: delete the draft, if there is one, and start a new run.
+- **Don't change `hayzen.sources` or rename either file.** They are config files, so dpkg asks a student who edited or deleted their copy which version to keep. The in-app updater can't show that question, so their update stops halfway, and on Ubuntu 24.04 and later Hayzen doesn't open again, until they run `sudo dpkg --force-confold --configure -a`. A renamed file ends up next to the old one.
+- **Don't lose the key.** apt rejects a new one until the student installs a `.deb` that carries it, by hand or with the in-app updater. To replace it, for example after a leak, make a new key but add its public half to the file (`gpg --armor --export >> apps/desktop/resources/apt/hayzen.asc`), and keep signing with the old one for a few releases. Then change the secret and take the old key out of the file.
+- **Don't edit or delete a published release.** apt downloads the `.deb` from its own release, even after a newer one is out, and checks it against the signed list.
+- **If a student's `apt update` keeps reporting "unexpected size" or "Hash Sum mismatch" for Hayzen,** it was once interrupted at a bad moment. `sudo apt clean` fixes it.
+
 ### Building an installer locally
 
 ```bash

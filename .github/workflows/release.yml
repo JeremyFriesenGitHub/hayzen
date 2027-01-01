@@ -208,6 +208,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: desktop-*
@@ -230,6 +231,14 @@ jobs:
             || { echo "::error::latest-mac.yml must list both arm64 and x64 zips"; cat release-assets/latest-mac.yml; exit 1; }
           ls -la release-assets
 
+      # Lets `apt upgrade` update .deb installs. Off until the public key is in the repo: that is
+      # also when package.mjs starts to ship an apt source that reads these files.
+      - name: Sign the apt index
+        if: hashFiles('apps/desktop/resources/apt/hayzen.asc') != ''
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: node .github/scripts/apt-index.cjs release-assets apps/desktop/resources/apt/hayzen.asc
+
       # Draft first, publish after every asset is uploaded, so no updater ever sees a release
       # whose manifest points at a missing file.
       - name: Create release
@@ -243,6 +252,13 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::Release $TAG already exists."
+            exit 1
+          fi
+          # The apt source stays on students' computers, so once a release is signed for it, a later
+          # one without an index would make `apt update` fail there.
+          signed="$(gh release view --json assets --jq 'any(.assets[]; .name == "InRelease")')"
+          if [[ "$signed" == "true" && ! -f release-assets/InRelease ]]; then
+            echo "::error::The Latest release is signed for apt, so $TAG must be too. Restore apps/desktop/resources/apt/hayzen.asc."
             exit 1
           fi
           gh release create "$TAG" --title "Hayzen $TAG" --target "$GITHUB_SHA" --draft \

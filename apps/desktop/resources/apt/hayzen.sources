@@ -1,0 +1,6 @@
+# Added by the Hayzen package so apt can update it. Delete this file to turn that off.
+Types: deb
+URIs: https://github.com/omaribrahim6/hayzen/releases/
+Suites: latest/download/
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/hayzen.asc

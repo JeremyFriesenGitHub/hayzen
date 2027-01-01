@@ -2,6 +2,7 @@
 // apps/desktop/src/updates/DesktopUpdates.ts (MIT) without the Effect runtime:
 // check 15s after launch, every hour, and 15s after the computer wakes; download in the background;
 // install when the student quits or asks to restart; never offer a downgrade.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -76,6 +77,17 @@ export function startUpdateController(options: UpdateControllerOptions): void {
   // electron-builder drops a `package-type` marker into resources for .deb installs.
   const isDeb =
     process.platform === "linux" && existsSync(join(process.resourcesPath, "package-type"));
+  // apt can update a .deb install while it is open. True once it has finished installing the waiting
+  // version or a newer one. Before it has finished, the new program may not start.
+  const alreadyInstalled = () => {
+    if (!isDeb) return false;
+    const query = ["-W", "-f", "${db:Status-Status} ${Version}", "hayzen"];
+    const { stdout } = spawnSync("dpkg-query", query, { encoding: "utf8" });
+    const installed = /^installed (.+)/.exec(stdout)?.[1];
+    if (!installed) return false;
+    const sameOrNewer = ["--compare-versions", installed, "ge", state.downloadedVersion ?? ""];
+    return spawnSync("dpkg", sameOrNewer).status === 0;
+  };
   const unsignedMac = process.platform === "darwin" && buildInfo.macSigned === false;
   // Squirrel.Mac refuses unsigned apps, so those replace their own .app when they can.
   const macBundle = unsignedMac ? replaceableBundle(process.execPath) : null;
@@ -244,6 +256,10 @@ export function startUpdateController(options: UpdateControllerOptions): void {
       onInstallError = fail;
       if (macBundle) {
         installMacUpdate(true);
+        app.quit();
+      } else if (alreadyInstalled()) {
+        // Installing the waiting download would change nothing, or put an older version back.
+        app.relaunch();
         app.quit();
       } else engine.quitAndInstall();
     } catch (err) {

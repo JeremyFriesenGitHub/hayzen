@@ -162,6 +162,20 @@ writeFileSync(
   )}\n`,
 );
 
+// ── apt source ───────────────────────────────────────────────────────────────
+// Lets `apt upgrade` update .deb installs: the .deb carries an apt source for our releases and the
+// public half of the key that release.yml signs their index with. Until that key is in the repo
+// there is no index, so there is no source either. Both files go to /etc, where dpkg keeps a
+// student's edit or deletion, and where `apt remove` can't leave a source without its key.
+const aptDir = join(resourcesDir, "apt");
+const aptFiles =
+  repo && existsSync(join(aptDir, "hayzen.asc"))
+    ? [
+        `${join(aptDir, "hayzen.sources")}=/etc/apt/sources.list.d/hayzen.sources`,
+        `${join(aptDir, "hayzen.asc")}=/etc/apt/keyrings/hayzen.asc`,
+      ]
+    : [];
+
 // ── electron-builder config ─────────────────────────────────────────────────
 const config = {
   appId: "ca.hayzen.desktop",
@@ -170,10 +184,15 @@ const config = {
   artifactName: "Hayzen-${version}-${os}-${arch}.${ext}",
   electronVersion,
   directories: { app: stageDir, output: outDir, buildResources: resourcesDir },
-  files: ["dist-electron/*.cjs", "package.json"],
+  files: [
+    "dist-electron/*.cjs",
+    "package.json",
+    // Inside app.asar, which Electron keeps open. As loose files they are gone once apt has replaced
+    // the app: an open window then reloads on the next page and loses a recording or unsaved note.
+    { from: webDist, to: "web-dist" },
+  ],
   extraResources: [
     { from: join(distElectron, "pdf-runtime"), to: "pdf-runtime" },
-    { from: webDist, to: "web-dist" },
     { from: join(resourcesDir, "icon.ico"), to: "icon.ico" },
     { from: join(resourcesDir, "icon.png"), to: "icon.png" },
   ],
@@ -266,6 +285,7 @@ const config = {
       "libxtst6",
       "xdg-utils",
     ],
+    fpm: aptFiles,
   },
 };
 
