@@ -169,7 +169,7 @@ writeFileSync(
 // student's edit or deletion, and where `apt remove` can't leave a source without its key.
 const aptDir = join(resourcesDir, "apt");
 const aptFiles =
-  repo && existsSync(join(aptDir, "hayzen.asc"))
+  repo?.owner === "omaribrahim6" && repo.repo === "hayzen" && existsSync(join(aptDir, "hayzen.asc"))
     ? [
         `${join(aptDir, "hayzen.sources")}=/etc/apt/sources.list.d/hayzen.sources`,
         `${join(aptDir, "hayzen.asc")}=/etc/apt/keyrings/hayzen.asc`,

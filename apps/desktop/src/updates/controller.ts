@@ -82,11 +82,21 @@ export function startUpdateController(options: UpdateControllerOptions): void {
   const alreadyInstalled = () => {
     if (!isDeb) return false;
     const query = ["-W", "-f", "${db:Status-Status} ${Version}", "hayzen"];
-    const { stdout } = spawnSync("dpkg-query", query, { encoding: "utf8" });
-    const installed = /^installed (.+)/.exec(stdout)?.[1];
-    if (!installed) return false;
-    const sameOrNewer = ["--compare-versions", installed, "ge", state.downloadedVersion ?? ""];
-    return spawnSync("dpkg", sameOrNewer).status === 0;
+    const result = spawnSync("dpkg-query", query, { encoding: "utf8", timeout: 5000 });
+    const match = /^(\S+) (\S+)$/.exec(result.stdout ?? "");
+    const downloaded = state.downloadedVersion;
+    if (result.status !== 0 || !match || !downloaded)
+      throw new Error(
+        "Could not check the installed Hayzen version. Try again after apt finishes.",
+      );
+    const installed = match[1] === "installed";
+    const compare = ["--compare-versions", match[2]!, installed ? "ge" : "gt", downloaded];
+    const { status } = spawnSync("dpkg", compare, { timeout: 5000 });
+    if (status === 1) return false;
+    if (status !== 0) throw new Error("Could not compare Hayzen package versions.");
+    if (!installed)
+      throw new Error("A newer Hayzen package is being installed. Let apt finish first.");
+    return true;
   };
   const unsignedMac = process.platform === "darwin" && buildInfo.macSigned === false;
   // Squirrel.Mac refuses unsigned apps, so those replace their own .app when they can.

@@ -99,11 +99,12 @@ APT::Sandbox::User "";
     );
     const aptGet = (...args) => run("apt-get", args, { APT_CONFIG: join(apt, "apt.conf") });
     // The same command the release workflow runs.
-    const sign = (publicKey, privateKey) => {
+    const sign = (publicKey, privateKey, version = "2.3.0") => {
       fs.writeFileSync(join(root, "public.asc"), publicKey);
       const script = join(__dirname, "apt-index.cjs");
       return run(process.execPath, [script, release, join(root, "public.asc")], {
         APT_SIGNING_KEY: privateKey,
+        HAYZEN_RELEASE_VERSION: version,
       });
     };
 
@@ -116,6 +117,8 @@ APT::Sandbox::User "";
       const { ok, output } = sign(publicKey, privateKey);
       assert.ok(!ok && output.startsWith(`::error::${error}`), output);
     }
+    const mismatch = sign(key.public, key.private, "2.4.0");
+    assert.ok(!mismatch.ok && mismatch.output.includes("Expected hayzen 2.4.0"), mismatch.output);
     assert.deepEqual(fs.readdirSync(release), ["Hayzen-2.3.0-linux-amd64.deb"]);
 
     const signed = sign(`\n${key.public}`, key.private);

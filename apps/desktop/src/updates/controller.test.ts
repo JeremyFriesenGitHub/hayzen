@@ -40,8 +40,12 @@ let dpkg: string;
 vi.mock("node:child_process", () => ({
   spawnSync: (command: string, args: string[]) =>
     command === "dpkg-query"
-      ? { stdout: dpkg }
-      : { status: /^--compare-versions (2|10)\.0\.0 ge 2\.0\.0$/.test(args.join(" ")) ? 0 : 1 },
+      ? { stdout: dpkg, status: dpkg ? 0 : 1 }
+      : {
+          status: /^--compare-versions (2\.0\.0 ge|10\.0\.0 (ge|gt)) 2\.0\.0$/.test(args.join(" "))
+            ? 0
+            : 1,
+        },
 }));
 const mac = {
   replaceableBundle: vi.fn((): string | null => "/Applications/Hayzen.app"),
@@ -195,6 +199,19 @@ describe("unsigned Mac builds", () => {
 
 describe("installing", () => {
   beforeEach(() => start());
+
+  it.each(["", "unpacked 10.0.0", "half-installed 10.0.0"])(
+    "keeps the app open when a downgrade cannot be ruled out (%s)",
+    async (now) => {
+      dpkg = now;
+      await install();
+      expect(updater.quitAndInstall).not.toHaveBeenCalled();
+      expect(app.relaunch).not.toHaveBeenCalled();
+      expect(app.quit).not.toHaveBeenCalled();
+      expect(restore).toHaveBeenCalledOnce();
+      expect(state()).toMatchObject({ status: "downloaded", errorContext: "install" });
+    },
+  );
 
   it.each(["installed 2.0.0", "installed 10.0.0"])("only reopens if dpkg says %s", async (now) => {
     dpkg = now;

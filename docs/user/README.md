@@ -14,7 +14,7 @@ Hayzen checks for updates and downloads them in the background, then installs th
 
 Two cases need a click from you:
 
-- **Linux `.deb`:** the update downloads by itself, but installing it asks for your password, so it waits until you click **Restart to update**. If `/etc/apt/sources.list.d/hayzen.sources` is on your computer, `sudo apt update && sudo apt upgrade` updates Hayzen too. If Hayzen was open, quit and reopen it afterwards. Delete that file if you don't want apt to update Hayzen. To uninstall, use `sudo apt purge hayzen`, because `remove` leaves that file behind.
+- **Linux `.deb`:** the update downloads by itself, but installing it asks for your password, so it waits until you click **Restart to update**. If `/etc/apt/sources.list.d/hayzen.sources` is on your computer, `sudo apt update && sudo apt upgrade` updates Hayzen too. This adds a third-party software source. Its signing key is scoped to that source, which apt also considers for other packages. If Hayzen was open, quit and reopen it afterwards. Delete that file if you don't want apt to update Hayzen. To uninstall, use `sudo apt purge hayzen`, because `remove` leaves that file behind.
 - **macOS, when Hayzen can't replace itself** (it isn't in Applications, or your account can't change apps there): an **Update available** pill opens the release page. Download the new `.dmg` and drag Hayzen into Applications again.
 
 ## 1. Connect Your University (1-Click Sign in & Sync)

@@ -237,6 +237,7 @@ jobs:
         if: hashFiles('apps/desktop/resources/apt/hayzen.asc') != ''
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          HAYZEN_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: node .github/scripts/apt-index.cjs release-assets apps/desktop/resources/apt/hayzen.asc
 
       # Draft first, publish after every asset is uploaded, so no updater ever sees a release

@@ -3,7 +3,7 @@
 // them, so `apt upgrade` works without a server. Installed .debs find them through
 // apps/desktop/resources/apt/hayzen.sources.
 //
-// Usage: APT_SIGNING_KEY=<armored private key> node apt-index.cjs <folder> <public key file>
+// Usage: set APT_SIGNING_KEY and HAYZEN_RELEASE_VERSION, then run node apt-index.cjs <folder> <public key file>
 // See docs/operations/01_release.md.
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
@@ -43,7 +43,15 @@ function writeAptIndex(folder, publicKey, signingKey) {
   const path = join(folder, debs[0]);
   const deb = fs.readFileSync(path);
   const control = execFileSync("dpkg-deb", ["--field", path], { encoding: "utf8" }).trim();
-  const [, version] = /^Version: (.+)$/m.exec(control);
+  const version = process.env.HAYZEN_RELEASE_VERSION;
+  if (
+    !version ||
+    !/^Package: hayzen$/m.test(control) ||
+    !/^Architecture: amd64$/m.test(control) ||
+    /^Version: (.+)$/m.exec(control)?.[1] !== version
+  ) {
+    throw new Error(`Expected hayzen ${version} for amd64. Refusing to sign the apt index.`);
+  }
   // Under its own tag, not under "latest": apt often works from a list older than the newest
   // release, and one missing file stops the student's whole `apt upgrade`.
   const packages = `${control}
