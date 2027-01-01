@@ -651,7 +651,7 @@ function ThreadSkeleton({ visible }: { readonly visible: boolean }) {
 // Page
 // ═════════════════════════════════════════════════════════════════════════════
 interface SendOptions {
-  /** Regenerate / edit / retry: this user message and everything after it are replaced. */
+  /** Regenerate / edit / retry: this user message and its answer are replaced. */
   readonly replace?: ChatMessage | undefined;
   readonly contextItems?: ReadonlyArray<ChatContextItem> | undefined;
 }

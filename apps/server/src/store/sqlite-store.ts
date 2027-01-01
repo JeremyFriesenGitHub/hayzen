@@ -445,10 +445,12 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
     setThreadPinned: (threadId, pinned) =>
       chatWrite("setThreadPinned", [threadId, pinned], () => threadId),
     deleteThread: (threadId) => chatWrite("deleteThread", [threadId], () => threadId),
+    discardThread: (threadId, questionId) =>
+      chatWrite("discardThread", [threadId, questionId], () => threadId),
     recordStudy: (input) => chatWrite("recordStudy", [input], () => input.threadId),
     appendMessage: (message) => chatWrite("appendMessage", [message], () => message.threadId),
-    truncateThread: (threadId, fromMessageId) =>
-      chatWrite("truncateThread", [threadId, fromMessageId], () => threadId),
+    removeExchange: (threadId, questionId) =>
+      chatWrite("removeExchange", [threadId, questionId], () => threadId),
     subscribeThreads(listener) {
       threadListeners.add(listener);
       return () => {

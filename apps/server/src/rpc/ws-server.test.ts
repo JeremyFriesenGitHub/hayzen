@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AnnotationOp,
   ChatEvent,
+  ChatMessage,
   CourseId,
   CourseMaterial,
   MaterialId,
+  RpcInput,
 } from "@hayzen/contracts";
 import type { BrightspaceService } from "../brightspace/sync.js";
 import { createAiService } from "../ai/service.js";
@@ -36,6 +38,8 @@ interface ScriptedStep {
   readonly text?: ReadonlyArray<string>;
   readonly tool?: string;
   readonly input?: unknown;
+  /** Never answers. It calls this when it starts, and ends when something stops it. */
+  readonly silent?: () => void;
 }
 
 /** A server whose Ask runs the real AI service on a scripted model that streams slowly. */
@@ -53,8 +57,13 @@ async function startChatServer(
     secrets,
     modelFactory: async () =>
       new MockLanguageModelV2({
-        doStream: async () => {
-          const { text = [], tool, input } = steps.shift()!;
+        doStream: async ({ abortSignal }) => {
+          const { text = [], tool, input, silent } = steps.shift()!;
+          if (silent)
+            await new Promise((_, reject) => {
+              abortSignal!.addEventListener("abort", () => reject(abortSignal!.reason));
+              silent();
+            });
           return {
             stream: simulateReadableStream({
               chunkDelayInMs: text.length > 1 ? 50 : 0,
@@ -555,6 +564,131 @@ describe("loopback RPC frame handling", () => {
     } finally {
       await close();
     }
+  });
+
+  describe("with two screens in one chat", () => {
+    const connect = async (rpc: { wsUrl: string; token: string }) => {
+      const client = await connectRpc(rpc.wsUrl, rpc.token);
+      return Object.assign(client, {
+        /** Sends a question, or an edit of `replaceFromMessageId`. */
+        ask: async (params: RpcInput<"chat.send">) => {
+          client.events.length = 0;
+          expect((await client.call("chat.send", params)).ok).toBe(true);
+        },
+        done: () =>
+          vi.waitFor(() => expect(client.events.at(-1)?.event).toMatchObject({ type: "done" }), {
+            timeout: 4000,
+          }),
+      });
+    };
+    type Screen = Awaited<ReturnType<typeof connect>>;
+    type Store = Awaited<ReturnType<typeof startChatServer>>["store"];
+    /** `messages` reads the newest chat as it is saved. */
+    const twoScreens = async (
+      steps: ScriptedStep[],
+      test: (
+        laptop: Screen,
+        phone: Screen,
+        messages: () => Promise<ReadonlyArray<ChatMessage>>,
+        store: Store,
+      ) => Promise<void>,
+    ) => {
+      const { store, rpc, close } = await startChatServer(() => steps);
+      const laptop = await connect(rpc);
+      const phone = await connect(rpc);
+      const messages = async () => {
+        const newest = (await store.listThreads())[0];
+        return (newest && (await store.getThread(newest.id))?.messages) ?? [];
+      };
+      try {
+        await test(laptop, phone, messages, store);
+      } finally {
+        laptop.close();
+        phone.close();
+        await close();
+      }
+    };
+    const texts = (...contents: string[]) => contents.map((content) => ({ content }));
+
+    it("keeps a question that cuts off an answer being redone", () => {
+      const slow = Array.from({ length: 20 }, () => "Half ");
+      const steps = [{ text: ["Old."] }, { text: slow }, { text: ["For the phone."] }];
+      return twoScreens(steps, async (laptop, phone, messages) => {
+        await laptop.ask({ prompt: "First" });
+        await laptop.done();
+        const [{ id, threadId }] = (await messages()) as [ChatMessage];
+        await laptop.ask({ threadId, prompt: "First, again", replaceFromMessageId: id });
+        await waitForText(laptop);
+        await phone.ask({ threadId, prompt: "From the phone" });
+        await Promise.all([laptop.done(), phone.done()]);
+        expect(await messages()).toMatchObject([
+          { content: "First, again" },
+          { stopped: true },
+          ...texts("From the phone", "For the phone."),
+        ]);
+      });
+    });
+
+    it("keeps what was asked after an edit was started", () => {
+      const steps = [{ text: ["Old."] }, { text: ["For the phone."] }, { text: ["New."] }];
+      return twoScreens(steps, async (laptop, phone, messages) => {
+        await laptop.ask({ prompt: "First" });
+        await laptop.done();
+        const [{ id, threadId }] = (await messages()) as [ChatMessage];
+        await phone.ask({ threadId, prompt: "From the phone" });
+        await phone.done();
+        await laptop.ask({ threadId, prompt: "First, edited", replaceFromMessageId: id });
+        await laptop.done();
+        expect(await messages()).toMatchObject(
+          texts("From the phone", "For the phone.", "First, edited", "New."),
+        );
+      });
+    });
+
+    it.each(["asks in it", "edits its question"])(
+      "keeps a new chat when the other screen %s before its first word",
+      (how) => {
+        const edits = how === "edits its question";
+        const started = vi.fn();
+        const steps = [{ silent: started }, { text: ["For the laptop."] }];
+        return twoScreens(steps, async (laptop, phone, messages) => {
+          await phone.ask({ prompt: "First" });
+          await vi.waitFor(() => expect(started).toHaveBeenCalled());
+          const [{ id, threadId }] = (await messages()) as [ChatMessage];
+          await laptop.ask({
+            threadId,
+            prompt: "From the laptop",
+            ...(edits ? { replaceFromMessageId: id } : {}),
+          });
+          await laptop.done();
+          expect(await messages()).toMatchObject(
+            texts(...(edits ? [] : ["First"]), "From the laptop", "For the laptop."),
+          );
+          // The phone still knows which chat it opened.
+          expect(phone.events.at(-1)?.event).toMatchObject({ code: "Cancelled", threadId });
+        });
+      },
+    );
+
+    it("keeps an answer below its question when it ends just as another one is saved", () => {
+      const steps = [{ text: ["For the ", "laptop."] }, { text: ["For the phone."] }];
+      return twoScreens(steps, async (laptop, phone, messages, store) => {
+        const { appendMessage } = store;
+        vi.spyOn(store, "appendMessage").mockImplementation(async (message) => {
+          const saved = await appendMessage(message);
+          if (message.content === "From the phone") await laptop.done();
+          return saved;
+        });
+        await laptop.ask({ prompt: "First" });
+        await waitForText(laptop);
+        const [{ threadId }] = (await messages()) as [ChatMessage];
+        await phone.ask({ threadId, prompt: "From the phone" });
+        await phone.done();
+        expect(await messages()).toMatchObject(
+          texts("First", "For the laptop.", "From the phone", "For the phone."),
+        );
+      });
+    });
   });
 
   it("saves the cited part of an answer when the connection drops mid-stream", async () => {

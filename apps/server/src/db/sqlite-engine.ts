@@ -68,6 +68,7 @@ import {
   withDropped,
   yorkCalendarCourseId,
   type GradePlanLink,
+  withoutExchange,
 } from "@hayzen/core";
 import { createDemoSemester } from "@hayzen/core/demo";
 import { isLmsReported, mergeSyncedAssessment } from "@hayzen/core/lms-activity";
@@ -2353,6 +2354,14 @@ export class SqliteEngine {
     return Number(res.changes) > 0;
   }
 
+  discardThread(threadId: ThreadId, questionId: MessageId): boolean {
+    const more = this.activeDb
+      .prepare("SELECT 1 FROM chat_messages WHERE thread_id = ? AND id <> ?")
+      .get(threadId, questionId);
+    if (!more) this.deleteThread(threadId);
+    return !more;
+  }
+
   recordStudy(input: import("@hayzen/contracts").StudyRecord): ChatMessage {
     const row = this.activeDb
       .prepare("SELECT json FROM chat_messages WHERE id=? AND thread_id=?")
@@ -2386,18 +2395,15 @@ export class SqliteEngine {
     }
   }
 
-  truncateThread(threadId: ThreadId, fromMessageId: MessageId): number {
-    const target = this.activeDb
-      .prepare("SELECT rowid AS rid, created_at FROM chat_messages WHERE id = ? AND thread_id = ?")
-      .get(fromMessageId, threadId) as { rid: number; created_at: string } | undefined;
-    if (!target)
+  removeExchange(threadId: ThreadId, questionId: MessageId): number {
+    const messages = this.getThread(threadId)?.messages ?? [];
+    const rest = withoutExchange(messages, questionId);
+    if (!rest)
       throw new HayzenRpcError("NotFound", "That message is no longer in this conversation.");
-    // Same order getThread uses: created_at, then insertion order.
+    const gone = messages.filter((m) => !rest.includes(m)).map((m) => m.id);
     const res = this.activeDb
-      .prepare(
-        "DELETE FROM chat_messages WHERE thread_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))",
-      )
-      .run(threadId, target.created_at, target.created_at, target.rid);
+      .prepare(`DELETE FROM chat_messages WHERE id IN (${gone.map(() => "?").join(", ")})`)
+      .run(...gone);
     return Number(res.changes);
   }
 

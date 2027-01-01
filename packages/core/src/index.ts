@@ -31,3 +31,4 @@ export * from "./term-break.js";
 export * from "./study.js";
 export * from "./degree-plan.js";
 export * from "./notebook-pages.js";
+export * from "./chat.js";
