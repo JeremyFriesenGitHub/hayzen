@@ -28,6 +28,7 @@ import { examLabel, findNextClass } from "~/lib/schedule";
 import { timesUnknown, todayLead } from "~/lib/todayLead";
 import { type LiveRpcClient } from "~/rpc/client";
 import { AskPanel } from "./AskPanel";
+import { useChats } from "./useChats";
 import { ChangeRow } from "./TodayList";
 import { clockOf, useClock } from "./classMode";
 import { Mascot } from "~/components/Mascot";
@@ -69,6 +70,7 @@ export function PhoneApp({
   const [askMounted, setAskMounted] = useState(false);
   const { status, scope, canSync, semester, cachedAt, error, load } = companion;
   const review = useDeck(transport, scope, canSync);
+  const chats = useChats(transport, canSync);
 
   const [confirmForget, setConfirmForget] = useState(false);
   const [forgetting, setForgetting] = useState(false);
@@ -97,6 +99,7 @@ export function PhoneApp({
         <div className={cx("relative min-h-0 flex-1", tab !== "ask" && "hidden")}>
           <AskPanel
             full
+            chats={chats}
             transport={transport}
             selection={null}
             onSelectionUsed={() => undefined}

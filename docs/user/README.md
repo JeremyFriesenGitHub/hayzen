@@ -173,7 +173,7 @@ For security, Hayzen stays loopback-only (`127.0.0.1`) until you turn on pairing
 8. Turn on **Follow** in the desktop Side View to keep it on the same page and spot as the iPad; with two sides open, pick **Left**, **Right** or **Both**. The other way round, tap the computer button on the iPad to open whatever the desktop has open.
 9. Pick the **lasso**, circle part of a slide or your own handwriting, and ask about it. The answer appears on the iPad and the conversation is saved in Ask Hayzen on your computer. On the desktop, **Ask about an area** does the same from the viewer.
 
-Paired devices only receive scoped study access (Today, courses, materials, notebooks, annotations, flashcards, and Ask Hayzen — never AI keys, university cookies, MCP, other chat threads, or grade edits). Questions asked from a phone or iPad use the AI provider set up on your computer. You can toggle local Wi-Fi access off or revoke any paired device anytime in **Settings → iPad & Mobile**.
+Paired devices only receive scoped study access (Today, courses, materials, notebooks, annotations, flashcards, and Ask Hayzen — never AI keys, university cookies, MCP, or grade edits). Your other chats stay on your computer unless you turn on **Show your chats on your phone** in **Settings → iPad & Mobile**. Then every paired device can read and continue all of them while it is connected, though only the phone screen lists them for now. Questions asked from a phone or iPad use the AI provider set up on your computer. A shared chat goes on with the provider it last used, or with another one you set up if that one is turned off. You can toggle local Wi-Fi access off or revoke any paired device anytime in **Settings → iPad & Mobile**.
 
 ### Use Hayzen with your computer off
 

@@ -1621,7 +1621,7 @@ function formatCountdown(ms: number): string {
 }
 
 function DevicesGroup() {
-  const { transport, mode } = useHayzen();
+  const { transport, mode, settings, updateSettings } = useHayzen();
   const [devices, setDevices] = useState<ReadonlyArray<PairedDeviceView>>([]);
   const [tailscale, setTailscale] = useState<TailscaleView>();
   const [lanStatus, setLanStatus] = useState<LanStatusView | null>(null);
@@ -2024,6 +2024,28 @@ function DevicesGroup() {
               disabled={lanBusy}
               onCheckedChange={(checked) => void toggleLan(checked)}
               aria-label="Allow mobile & iPad over local Wi-Fi"
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Show your chats on your phone"
+          description={
+            settings?.shareChats
+              ? "On · Every paired device can read and continue all chats on this computer. Renaming and deleting stay here."
+              : "Off · Paired devices can't open the chats on this computer."
+          }
+          control={
+            <Switch
+              checked={settings?.shareChats ?? false}
+              disabled={!settings}
+              onCheckedChange={(checked) => {
+                setError(null);
+                void updateSettings({ shareChats: checked }).catch((e) =>
+                  setError(errorMessage(e)),
+                );
+              }}
+              aria-label="Show your chats on your phone"
             />
           }
         />
