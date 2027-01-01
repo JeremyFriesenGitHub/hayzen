@@ -127,10 +127,20 @@ const PAIRED_DEVICE_RPC_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodN
   "flashcards.review",
   "desk.update",
   "desk.subscribe",
-  // Ask about a lasso selection. The device spends the desktop's AI and continues only threads it started.
+  // Ask. The device spends the desktop's AI; a thread it did not start also needs `shareChats`.
   "chat.send",
   "chat.cancel",
   "study.record",
+]);
+
+/**
+ * Allowed only while the student shares their chats (`settings.shareChats`, off by default).
+ * Renaming, pinning, deleting and editing history stay on the desktop either way.
+ */
+const PAIRED_DEVICE_CHAT_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodName>([
+  "chat.threads.list",
+  "chat.thread.get",
+  "chat.threads.subscribe",
 ]);
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
@@ -261,7 +271,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     ws.close(code, reason);
     setTimeout(() => ws.terminate(), 1_000).unref();
   };
-  /** Conversations each paired device started; it may continue or stop those and no others. */
+  /** Conversations each paired device started: the only ones it may continue while chats aren't shared. */
   const deviceThreads = new Map<string, Set<string>>();
   /** Told about every chat write, and about answers that ended without one. */
   const chatWatchers = new Set<(threadId: ThreadId) => void>();
@@ -269,6 +279,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     for (const tell of chatWatchers) tell(threadId);
   };
   const unsubChats = deps.store.subscribeThreads(chatChanged);
+  const sharesChats = async () => (await deps.store.getSettings()).shareChats;
   const socketPrincipals = new WeakMap<WebSocket, Principal>();
 
   type ListenerSurface = "loopback" | "lan";
@@ -1082,6 +1093,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
     const handleMessage = async (frame: RpcClientFrame) => {
       if (frame.type === "cancel") {
+        // Its request may still be waiting to hear whether chats are shared. Reads finish in order.
+        if (principal.kind === "device" && !activeStreams.has(frame.id)) await sharesChats();
         const cancel = activeStreams.get(frame.id);
         if (cancel) {
           activeStreams.delete(frame.id);
@@ -1103,7 +1116,11 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         return;
       }
 
-      if (principal.kind === "device" && !PAIRED_DEVICE_RPC_METHODS.has(methodName)) {
+      if (
+        principal.kind === "device" &&
+        !PAIRED_DEVICE_RPC_METHODS.has(methodName) &&
+        !(PAIRED_DEVICE_CHAT_METHODS.has(methodName) && (await sharesChats()))
+      ) {
         sendFrame(ws, {
           type: "response",
           id: frame.id,
@@ -1144,14 +1161,16 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           if (input.kind === "ai_note") input.kind = "note";
         }
       }
+      let shared = false;
       if (
         principal.kind === "device" &&
         (methodName === "chat.send" ||
           methodName === "chat.cancel" ||
           methodName === "study.record")
       ) {
+        shared = await sharesChats();
         const own = deviceThreads.get(principal.device.deviceId);
-        if (input.threadId !== undefined && !own?.has(String(input.threadId))) {
+        if (input.threadId !== undefined && !own?.has(String(input.threadId)) && !shared) {
           sendFrame(ws, {
             type: "response",
             id: frame.id,
@@ -1168,6 +1187,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         delete input.providerId;
         delete input.model;
       }
+      // Reading the setting took a moment; the device may have been cut off meanwhile.
+      if (droppedSockets.has(ws) || ws.readyState !== ws.OPEN) return;
       // Reuse `brightspace.connect` for per-platform sign-in without changing RPC_METHODS contracts:
       // Validate and forward an optional platform from the caller.
       if (
@@ -1321,12 +1342,18 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           try {
             const stream = deps.ai.streamChat(input as never, ac.signal, {
               browser: principal.kind === "desktop",
+              // A device can't choose the provider. A shared chat goes on with the one it last used.
+              keepProvider: shared,
             });
             for await (const event of stream) {
               answered = event.threadId;
               // After an abort the turn still saves its partial answer, so let it run to the end.
               if (ac.signal.aborted) continue;
-              if (principal.kind === "device" && !event.threadId.startsWith("thr_unsaved_")) {
+              if (
+                principal.kind === "device" &&
+                input.threadId === undefined &&
+                !event.threadId.startsWith("thr_unsaved_")
+              ) {
                 const own = deviceThreads.get(principal.device.deviceId) ?? new Set<string>();
                 own.add(event.threadId);
                 deviceThreads.set(principal.device.deviceId, own);
@@ -1726,6 +1753,10 @@ async function dispatchUnary(
       const updated = await store.updateSettings(input as never);
       ctx.wireSemesterCache.key = "";
       ctx.wireSemesterCache.value = null;
+      // Reconnecting makes every paired device notice at once, and ends what it was still receiving.
+      if (input.shareChats !== undefined)
+        for (const sockets of ctx.deviceSockets.values())
+          for (const ws of sockets) ctx.dropSocket(ws, 4000, "Chat sharing changed");
       if (input.universityId !== undefined) ctx.deps.analytics?.selected();
       if (input.shareUsage !== undefined) {
         ctx.deps.analytics?.configure(updated.shareUsage);

@@ -2365,9 +2365,10 @@ export class SqliteEngine {
       this.activeDb
         .prepare("INSERT INTO chat_messages (id, thread_id, created_at, json) VALUES (?, ?, ?, ?)")
         .run(message.id, message.threadId, message.createdAt, JSON.stringify(message));
+      // Not the message's own time: a half answer is older than the question that cut it off.
       this.activeDb
         .prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?")
-        .run(message.createdAt, message.threadId);
+        .run(new Date().toISOString(), message.threadId);
       this.activeDb.exec("COMMIT;");
       return message;
     } catch (err) {
