@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Worker } from "node:worker_threads";
-import { HayzenRpcError, type AnnotationOp, type SemesterOrigin } from "@hayzen/contracts";
+import {
+  HayzenRpcError,
+  type AnnotationOp,
+  type SemesterOrigin,
+  type ThreadId,
+} from "@hayzen/contracts";
 import { KeyedLock } from "@hayzen/core";
 import type { SqliteEngine } from "../db/sqlite-engine.js";
 import { toStoreError } from "../db/sqlite-errors.js";
@@ -184,6 +189,21 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
         l(op);
       } catch {}
     }
+  };
+  const threadListeners = new Set<(threadId: ThreadId) => void>();
+  /** Chats are not part of the semester, so a write here never makes a client refetch the semester. */
+  const chatWrite = async <T>(
+    op: string,
+    args: unknown[],
+    threadId: (result: T) => ThreadId,
+  ): Promise<T> => {
+    const result = await call<T>(op, ...args);
+    for (const l of threadListeners) {
+      try {
+        l(threadId(result));
+      } catch {}
+    }
+    return result;
   };
   const notify = async (revision: number, knownOrigin?: SemesterOrigin) => {
     if (deferredRevision !== null && revision >= deferredRevision) deferredRevision = null;
@@ -420,13 +440,21 @@ export function createSqliteSemesterStore(options: SqliteStoreOptions): Semester
 
     listThreads: () => call("listThreads"),
     getThread: (threadId) => call("getThread", threadId),
-    createThread: (title) => call("createThread", title),
-    renameThread: (threadId, title) => call("renameThread", threadId, title),
-    setThreadPinned: (threadId, pinned) => call("setThreadPinned", threadId, pinned),
-    deleteThread: (threadId) => call("deleteThread", threadId),
-    recordStudy: (input) => call("recordStudy", input),
-    appendMessage: (message) => call("appendMessage", message),
-    truncateThread: (threadId, fromMessageId) => call("truncateThread", threadId, fromMessageId),
+    createThread: (title) => chatWrite("createThread", [title], (thread) => thread.id),
+    renameThread: (threadId, title) => chatWrite("renameThread", [threadId, title], () => threadId),
+    setThreadPinned: (threadId, pinned) =>
+      chatWrite("setThreadPinned", [threadId, pinned], () => threadId),
+    deleteThread: (threadId) => chatWrite("deleteThread", [threadId], () => threadId),
+    recordStudy: (input) => chatWrite("recordStudy", [input], () => input.threadId),
+    appendMessage: (message) => chatWrite("appendMessage", [message], () => message.threadId),
+    truncateThread: (threadId, fromMessageId) =>
+      chatWrite("truncateThread", [threadId, fromMessageId], () => threadId),
+    subscribeThreads(listener) {
+      threadListeners.add(listener);
+      return () => {
+        threadListeners.delete(listener);
+      };
+    },
 
     listMaterials: (courseId) => call("listMaterials", courseId),
     getMaterial: (id) => call("getMaterial", id),

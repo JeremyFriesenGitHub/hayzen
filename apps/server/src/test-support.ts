@@ -43,6 +43,7 @@ export const stubAi: AiService = {
     // noop
   },
   cancelChat: () => false,
+  isAnswering: () => false,
 };
 
 export interface TestServer {

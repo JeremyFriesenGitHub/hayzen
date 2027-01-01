@@ -81,7 +81,7 @@ import { cx, formatDay } from "~/lib/format";
 import { recordAnswer } from "~/lib/starPrompt";
 import { upcomingExams } from "~/lib/schedule";
 import { toast } from "~/lib/toast";
-import { askStreams, STOPPED } from "~/state/askStreams";
+import { askStreams, savedSince, STOPPED } from "~/state/askStreams";
 import {
   ASK_DRAFT_STORAGE_KEY,
   useHayzen,
@@ -701,7 +701,7 @@ export default function AssistantPage() {
     () => streams.open(routeId, blankNonce ?? 0, !!search.q),
     [streams, routeId, blankNonce, search.q],
   );
-  const { threadId, messages, turn, loadingThread, loadError } = useSyncExternalStore(
+  const { threadId, messages, answering, turn, loadingThread, loadError } = useSyncExternalStore(
     conversation.subscribe,
     conversation.snapshot,
   );
@@ -914,7 +914,9 @@ export default function AssistantPage() {
 
   // The latest question that never got an answer (provider error, or stopped before any text).
   const last = messages.at(-1);
-  const unanswered = !running && last?.role === "user" ? last : null;
+  // After a failed edit, a newer question from another screen isn't this turn's to edit or replace.
+  const theirs = turn && last && last.content.trim() !== turn.prompt && savedSince(last, turn);
+  const unanswered = !running && last?.role === "user" && !theirs ? last : null;
   // While a failed turn is on screen it already shows that question, so the timeline doesn't repeat it.
   const turnShowsUnanswered =
     turn !== null && unanswered !== null && unanswered.content.trim() === turn.prompt;
@@ -1100,8 +1102,14 @@ export default function AssistantPage() {
                 <li className="flex gap-3">
                   <AssistantAvatar />
                   <div className="min-w-0 flex-1 text-[0.8125rem] text-fg-muted">
-                    <p>This question didn't get an answer.</p>
-                    {retryActions(unanswered.content, unanswered.contextItems)}
+                    {answering ? (
+                      <p role="status">Answering…</p>
+                    ) : (
+                      <>
+                        <p>This question didn't get an answer.</p>
+                        {retryActions(unanswered.content, unanswered.contextItems)}
+                      </>
+                    )}
                   </div>
                 </li>
               )}

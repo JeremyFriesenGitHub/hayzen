@@ -351,6 +351,8 @@ export interface SemesterStore {
   readonly appendMessage: (message: ChatMessage) => Promise<ChatMessage>;
   /** Removes `fromMessageId` and every later message in the thread; returns how many went. */
   readonly truncateThread: (threadId: ThreadId, fromMessageId: MessageId) => Promise<number>;
+  /** Fires after any of the writes above, with the chat that changed. */
+  readonly subscribeThreads: (listener: (threadId: ThreadId) => void) => () => void;
 
   readonly getLectureAudioStatus: (
     materialId: MaterialId,
@@ -508,6 +510,7 @@ export interface AiService {
     options?: { readonly browser?: boolean },
   ) => AsyncIterable<ChatEvent>;
   readonly cancelChat: (threadId: ThreadId) => boolean;
+  readonly isAnswering: (threadId: ThreadId) => boolean;
   readonly close?: () => void;
 }
 

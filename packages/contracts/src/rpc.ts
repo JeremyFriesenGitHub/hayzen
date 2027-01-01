@@ -495,6 +495,13 @@ export const RPC_METHODS = {
     input: EmptyInput,
     output: z.array(ChatThreadSchema),
   }),
+  "chat.threads.subscribe": defineMethod({
+    name: "chat.threads.subscribe",
+    kind: "stream",
+    input: EmptyInput,
+    /** On any screen: a chat was created, renamed, pinned or deleted, got a message, or stopped answering. */
+    output: z.object({ threadId: ThreadIdSchema }),
+  }),
   "study.record": defineMethod({
     name: "study.record",
     kind: "unary",

@@ -34,6 +34,7 @@ import {
   type RpcErrorCode,
   type RpcClientFrame,
   type RpcServerFrame,
+  type ThreadId,
   type UniversityId,
 } from "@hayzen/contracts";
 import type { AiService, BrightspaceBridge, SemesterStore, SecretStore } from "../interfaces.js";
@@ -262,6 +263,12 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
   };
   /** Conversations each paired device started; it may continue or stop those and no others. */
   const deviceThreads = new Map<string, Set<string>>();
+  /** Told about every chat write, and about answers that ended without one. */
+  const chatWatchers = new Set<(threadId: ThreadId) => void>();
+  const chatChanged = (threadId: ThreadId) => {
+    for (const tell of chatWatchers) tell(threadId);
+  };
+  const unsubChats = deps.store.subscribeThreads(chatChanged);
   const socketPrincipals = new WeakMap<WebSocket, Principal>();
 
   type ListenerSurface = "loopback" | "lan";
@@ -1226,6 +1233,18 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
           return;
         }
 
+        if (methodName === "chat.threads.subscribe") {
+          const tell = (threadId: ThreadId) =>
+            sendFrame(ws, { type: "event", id: frame.id, event: { threadId } });
+          chatWatchers.add(tell);
+          activeStreams.set(frame.id, () => {
+            chatWatchers.delete(tell);
+            sendFrame(ws, { type: "stream-end", id: frame.id });
+          });
+          sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { subscribed: true } });
+          return;
+        }
+
         if (methodName === "sync.progress") {
           const unsub = deps.brightspace.subscribeProgress((event) => {
             sendFrame(ws, { type: "event", id: frame.id, event });
@@ -1296,6 +1315,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         if (methodName === "chat.send") {
           const ac = new AbortController();
           const cancel = () => ac.abort();
+          let answered: ThreadId | undefined;
           activeStreams.set(frame.id, cancel);
           sendFrame(ws, { type: "response", id: frame.id, ok: true, result: { started: true } });
           try {
@@ -1303,6 +1323,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
               browser: principal.kind === "desktop",
             });
             for await (const event of stream) {
+              answered = event.threadId;
               // After an abort the turn still saves its partial answer, so let it run to the end.
               if (ac.signal.aborted) continue;
               if (principal.kind === "device" && !event.threadId.startsWith("thr_unsaved_")) {
@@ -1328,6 +1349,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
               activeStreams.delete(frame.id);
             }
             sendFrame(ws, { type: "stream-end", id: frame.id });
+            if (answered) chatChanged(answered);
           }
           return;
         }
@@ -1444,6 +1466,7 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
       cancelStartupRetry();
       backgroundSync?.close();
       unsubCache();
+      unsubChats();
       blobMetaCache.clear();
       await cancelPrefetch();
       await lanTransition;
@@ -1677,7 +1700,7 @@ async function dispatchUnary(
       const detail = await store.getThread(input.threadId as never);
       if (!detail)
         throw new HayzenRpcError("NotFound", `Thread ${String(input.threadId)} not found.`);
-      return detail;
+      return { ...detail, answering: ai.isAnswering(detail.id) };
     }
     case "chat.cancel":
       return { cancelled: ai.cancelChat(input.threadId as never) };

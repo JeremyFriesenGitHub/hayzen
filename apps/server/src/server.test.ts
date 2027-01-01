@@ -42,6 +42,7 @@ const stubAi: AiService = {
     // noop
   },
   cancelChat: () => false,
+  isAnswering: () => false,
 };
 
 describe("SqliteSemesterStore", () => {

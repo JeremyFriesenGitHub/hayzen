@@ -1171,8 +1171,18 @@ export function HayzenProvider({ children }: { readonly children: ReactNode }) {
     );
   }, [transport, sortThreads]);
   useEffect(() => {
-    if (ready) reloadThreads();
-  }, [ready, reloadThreads, semester?.origin]);
+    if (!ready) return;
+    reloadThreads();
+    askStreams(transport).refresh();
+  }, [ready, transport, reloadThreads, semester?.origin]);
+  // A chat started or continued on a paired phone or iPad shows up here without a reload.
+  useEffect(
+    () =>
+      transport.subscribe("chat.threads.subscribe", {}, ({ threadId }) =>
+        askStreams(transport).changed(threadId, reloadThreads),
+      ),
+    [transport, reloadThreads],
+  );
   const deleteThread = useCallback(
     async (threadId: ThreadId) => {
       const prev = threads;

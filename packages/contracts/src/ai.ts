@@ -116,6 +116,8 @@ export type ChatThread = z.infer<typeof ChatThreadSchema>;
 
 export const ChatThreadDetailSchema = ChatThreadSchema.extend({
   messages: z.array(ChatMessageSchema),
+  /** An answer to the last question is on its way, maybe to another screen. */
+  answering: z.boolean().optional(),
 });
 export type ChatThreadDetail = z.infer<typeof ChatThreadDetailSchema>;
 
