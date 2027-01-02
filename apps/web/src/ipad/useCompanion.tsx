@@ -113,7 +113,7 @@ export function OfflineBanner({
         {message ??
           (cachedAt
             ? "Computer offline · saved " + relativeTime(cachedAt, now)
-            : "Computer is offline. Connect once on the same Wi-Fi to save your schedule and courses here.")}
+            : "Can’t reach your computer. Open Hayzen there and check that Tailscale is on here. Connect once to save your schedule and courses.")}
       </span>
       <button
         type="button"

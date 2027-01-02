@@ -24,9 +24,9 @@ export interface CreateServerOptions {
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
   /** Bind address; loopback by default. */
   readonly host?: string | undefined;
-  /** Start the companion-only LAN listener (`0.0.0.0`) on startup for iPad QR pairing. */
+  /** Start the companion-only LAN listener (HTTPS) on startup for iPad QR pairing. */
   readonly lanEnabled?: boolean | undefined;
-  /** Preferred port for the LAN listener (defaults to 47821, falls back to ephemeral if busy). */
+  /** Port for the LAN listener (defaults to 47821). */
   readonly lanPort?: number | undefined;
   readonly companionTls?: CompanionTlsConfig | undefined;
   /** Desktop notifications (Electron main). Without one, nothing is scheduled. */

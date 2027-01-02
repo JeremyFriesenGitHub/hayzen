@@ -2,7 +2,10 @@
  * Shared Vitest helpers. Every test runs against a throwaway `mkdtempSync` directory —
  * never a real student's hayzen-data folder.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { Agent, request } from "node:https";
+import type { LookupFunction } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
@@ -12,6 +15,7 @@ import { createBrightspaceService } from "./brightspace/sync.js";
 import { startRpcServer, type StartedRpcServer } from "./rpc/ws-server.js";
 import { createDevFileSecretStore } from "./secrets/file-secret-store.js";
 import { createSqliteSemesterStore } from "./store/sqlite-store.js";
+import type { CompanionTlsConfig } from "./sync/companion-tls.js";
 
 const tempDirs: string[] = [];
 
@@ -54,7 +58,11 @@ export interface TestServer {
 }
 
 export async function startTestServer(
-  options: { readonly companionAppDir?: string; readonly lanPort?: number } = {},
+  options: {
+    readonly companionAppDir?: string;
+    readonly lanPort?: number;
+    readonly companionTls?: CompanionTlsConfig;
+  } = {},
 ): Promise<TestServer> {
   const dir = makeTempDir("hayzen-server-test-");
   const store = createSqliteSemesterStore({ dataDir: dir });
@@ -68,6 +76,7 @@ export async function startTestServer(
     ai: stubAi,
     companionAppDir: options.companionAppDir,
     lanPort: options.lanPort,
+    companionTls: options.companionTls,
   });
   return {
     dir,
@@ -91,13 +100,107 @@ export interface RpcTestClient {
   readonly close: () => void;
 }
 
-/** Opens an authenticated `/rpc` socket; rejects with the HTTP status when the upgrade is refused. */
-export function connectRpc(wsUrl: string, token: string, origin?: string): Promise<RpcTestClient> {
+/** Makes a certificate for `hostname` under a throwaway directory. No test key is ever shipped. */
+export function makeTestCertificate(hostname: string, days = 1) {
+  const gitSsl = "C:/Program Files/Git/usr/bin/openssl.exe";
+  const openssl = process.platform === "win32" && existsSync(gitSsl) ? gitSsl : "openssl";
+  const dir = makeTempDir("hayzen-cert-test-");
+  const certPath = join(dir, "cert.pem");
+  const keyPath = join(dir, "key.pem");
+  execFileSync(
+    openssl,
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-nodes",
+      "-subj",
+      "/CN=fixture",
+      "-addext",
+      "basicConstraints=critical,CA:FALSE",
+      "-addext",
+      "subjectAltName=DNS:" + hostname,
+      "-days",
+      String(days),
+      "-out",
+      certPath,
+      "-keyout",
+      keyPath,
+    ],
+    { stdio: "pipe" },
+  );
+  return { certPath, keyPath };
+}
+
+/** Resolves every name to loopback, independently of DNS and proxy settings. */
+export const loopbackLookup: LookupFunction = (_host, options, done) => {
+  if (options.all) done(null, [{ address: "127.0.0.1", family: 4 }]);
+  else done(null, "127.0.0.1", 4);
+};
+
+/** A companion listener on loopback with its own certificate, and a client that trusts only that. */
+export function makeSecureLan() {
+  const hostname = "tablet.hayzen.test";
+  const { certPath, keyPath } = makeTestCertificate(hostname);
+  const companionTls = { hostname, bindAddress: "127.0.0.1", certPath, keyPath };
+  const agent = new Agent({ ca: readFileSync(certPath), lookup: loopbackLookup, keepAlive: false });
+  return { companionTls, agent, origin: (port: number | null) => `https://${hostname}:${port}` };
+}
+
+/** GET, or POST when there is a body. */
+export function httpsJson(
+  target: string,
+  agent: Agent,
+  body?: unknown,
+  token?: string,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const url = new URL(target);
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(
-      `${wsUrl}?token=${encodeURIComponent(token)}`,
-      origin ? { headers: { Origin: origin } } : {},
+    const req = request(
+      url,
+      {
+        agent,
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+          ...(body === undefined ? {} : { "content-type": "application/json", origin: url.origin }),
+        },
+      },
+      (res) => {
+        res.setEncoding("utf8");
+        let json = "";
+        res.on("data", (chunk) => (json += chunk));
+        res.on("error", reject);
+        res.on("end", () => {
+          try {
+            resolve({ status: res.statusCode ?? 0, body: JSON.parse(json) });
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
     );
+    req.on("error", reject);
+    req.setTimeout(2_000, () => req.destroy(new Error("TLS fixture request timed out")));
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
+/** Opens an authenticated `/rpc` socket; rejects with the HTTP status when the upgrade is refused. */
+export function connectRpc(
+  wsUrl: string,
+  token: string,
+  origin?: string,
+  agent?: Agent,
+): Promise<RpcTestClient> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${wsUrl}?token=${encodeURIComponent(token)}`, {
+      ...(origin ? { headers: { Origin: origin } } : {}),
+      ...(agent ? { agent } : {}),
+    });
     const waiting = new Map<
       string,
       (frame: Extract<RpcServerFrame, { type: "response" }>) => void

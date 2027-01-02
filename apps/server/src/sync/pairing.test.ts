@@ -7,6 +7,8 @@ import { importLocalMaterial } from "../materials/service.js";
 import {
   cleanupTempDirs,
   connectRpc,
+  httpsJson,
+  makeSecureLan,
   makeTempDir,
   startTestServer,
   stubAi,
@@ -18,8 +20,6 @@ import {
   MAX_FAILED_REDEEMS,
   PAIRING_GRANT_TTL_MS,
   createPairingService,
-  listLanAddresses,
-  listRankedLanAddresses,
 } from "./pairing.js";
 
 afterEach(() => cleanupTempDirs());
@@ -203,55 +203,6 @@ describe("paired device tokens", () => {
 
     writeFileSync(join(dir, "paired-devices.json"), "{not json");
     expect(createPairingService({ dataDir: dir }).listDevices()).toEqual([]);
-  });
-});
-
-describe("listLanAddresses", () => {
-  it("keeps private IPv4 LAN addresses and drops loopback, link-local, internal, and IPv6", () => {
-    const iface = (address: string, family: string | number, internal = false) =>
-      ({
-        address,
-        family,
-        internal,
-        netmask: "255.255.255.0",
-        mac: "00:00:00:00:00:00",
-        cidr: null,
-      }) as never;
-    const addrs = listLanAddresses({
-      lo: [iface("127.0.0.1", "IPv4", true), iface("::1", "IPv6", true)],
-      wifi: [iface("192.168.1.42", "IPv4"), iface("fe80::1", "IPv6")],
-      ethernet: [iface("10.0.0.7", 4), iface("169.254.10.20", "IPv4")],
-      vpn: [iface("192.168.1.42", "IPv4")],
-      down: undefined,
-    });
-    expect(addrs).toEqual(["10.0.0.7", "192.168.1.42"]);
-    expect(Array.isArray(listLanAddresses())).toBe(true);
-  });
-
-  it("ranks Wi-Fi and Ethernet ahead of Tailscale and virtual adapters (WSL, Hyper-V, Docker)", () => {
-    const iface = (address: string) =>
-      ({
-        address,
-        family: "IPv4",
-        internal: false,
-        netmask: "255.255.255.0",
-        mac: "00:00:00:00:00:00",
-        cidr: null,
-      }) as never;
-    const ranked = listRankedLanAddresses({
-      "vEthernet (WSL (Hyper-V firewall))": [iface("172.24.80.1")],
-      docker0: [iface("172.17.0.1")],
-      Tailscale: [iface("100.88.12.34")],
-      Ethernet: [iface("10.0.0.5")],
-      "Wi-Fi": [iface("192.168.1.42")],
-    });
-    expect(ranked.map((r) => [r.kind, r.label, r.address])).toEqual([
-      ["wifi", "Wi-Fi", "192.168.1.42"],
-      ["ethernet", "Ethernet", "10.0.0.5"],
-      ["vpn", "Tailscale", "100.88.12.34"],
-      ["virtual", "docker0", "172.17.0.1"],
-      ["virtual", "vEthernet (WSL (Hyper-V firewall))", "172.24.80.1"],
-    ]);
   });
 });
 
@@ -566,7 +517,8 @@ describe("HTTP pairing → paired device access", () => {
   });
 
   it("toggles the dedicated companion-only LAN listener live without exposing desktop admin or MCP routes", async () => {
-    const server = await startTestServer();
+    const { companionTls, agent, origin } = makeSecureLan();
+    const server = await startTestServer({ companionTls, lanPort: 0 });
     const { rpc } = server;
     const desktop = { authorization: `Bearer ${rpc.token}` };
     const json = { "content-type": "application/json" };
@@ -600,27 +552,20 @@ describe("HTTP pairing → paired device access", () => {
       expect(enabled.lanPort).toBeGreaterThan(0);
       expect(existsSync(join(server.dir, LAN_MARKER_FILE))).toBe(true);
 
-      const lanBase = `http://127.0.0.1:${enabled.lanPort}`;
+      const lanBase = origin(enabled.lanPort);
+      const lanRpc = lanBase.replace("https:", "wss:") + "/rpc";
+      expect(enabled.lanUrls).toEqual([lanBase]);
 
       // LAN listener serves the iPad app, blocks desktop admin routes & /mcp, and rejects the desktop launch token.
-      expect((await fetch(`${lanBase}/ipad/manifest.webmanifest`)).status).toBe(200);
-      expect((await fetch(`${lanBase}/mcp`)).status).toBe(403);
-      expect(
-        (await fetch(`${lanBase}/pair/grant`, { method: "POST", headers: desktop })).status,
-      ).toBe(403);
-      expect(
-        (
-          await fetch(`${lanBase}/pair/lan`, {
-            method: "POST",
-            headers: { ...desktop, ...json },
-            body: '{"enabled":false}',
-          })
-        ).status,
-      ).toBe(403);
-      expect((await fetch(`${lanBase}/devices`, { headers: desktop })).status).toBe(403);
-      await expect(connectRpc(`ws://127.0.0.1:${enabled.lanPort}/rpc`, rpc.token)).rejects.toBe(
-        401,
-      );
+      expect((await httpsJson(`${lanBase}/ipad/manifest.webmanifest`, agent)).status).toBe(200);
+      expect((await httpsJson(`${lanBase}/mcp`, agent)).status).toBe(403);
+      for (const [route, body] of [
+        ["/pair/grant", {}],
+        ["/pair/lan", { enabled: false }],
+        ["/devices", undefined],
+      ] as const)
+        expect((await httpsJson(lanBase + route, agent, body, rpc.token)).status).toBe(403);
+      await expect(connectRpc(lanRpc, rpc.token, lanBase, agent)).rejects.toBe(401);
 
       // Mint grant on loopback, redeem + connect over the LAN listener.
       const grant = (await (
@@ -633,17 +578,12 @@ describe("HTTP pairing → paired device access", () => {
       expect(grant.lanEnabled).toBe(true);
       expect(grant.lanPort).toBe(enabled.lanPort);
 
-      const redeemed = (await (
-        await fetch(`${lanBase}/pair/redeem`, {
-          method: "POST",
-          headers: json,
-          body: JSON.stringify({ code: grant.code, deviceName: "iPad", platform: "ipados" }),
-        })
-      ).json()) as { deviceToken: string };
-      const ipadWs = await connectRpc(
-        `ws://127.0.0.1:${enabled.lanPort}/rpc`,
-        redeemed.deviceToken,
-      );
+      const redeemed = await httpsJson(`${lanBase}/pair/redeem`, agent, {
+        code: grant.code,
+        deviceName: "iPad",
+        platform: "ipados",
+      });
+      const ipadWs = await connectRpc(lanRpc, String(redeemed.body.deviceToken), lanBase, agent);
       expect((await ipadWs.call("server.hello")).ok).toBe(true);
 
       // Turning LAN off disconnects paired devices with 1001 (preserving their token), removes marker, and leaves desktop WS open.

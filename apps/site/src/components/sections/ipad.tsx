@@ -12,11 +12,11 @@ const HIGHLIGHTS = [
   },
   {
     k: "Works offline",
-    v: "Pin PDFs and notebooks, review FSRS flashcards with your laptop shut, and sync drafts back automatically on Wi-Fi or Tailscale.",
+    v: "Pin PDFs and notebooks, review FSRS flashcards with your laptop shut, and sync drafts back automatically when it's on again.",
   },
   {
-    k: "Zero App Store friction",
-    v: "Scan a 5-minute pairing QR code in Safari and add to Home Screen. Scoped study access only, never keys or university cookies.",
+    k: "Encrypted pairing",
+    v: "Scan a 5-minute pairing QR code and add Hayzen to your Home Screen. Scoped study access only, never keys or university cookies.",
   },
 ] as const;
 
@@ -31,8 +31,8 @@ export function Ipad() {
               On your laptop, and in your backpack.
             </h2>
             <p className="mt-5 text-[16px] leading-relaxed text-muted-foreground">
-              Pair an iPad or phone directly to your desktop over local Wi-Fi or Tailscale. No cloud
-              account, no sync subscription, and full offline study support.
+              Pair an iPad or phone directly to your desktop with the free Tailscale app, at home or
+              off campus. No Hayzen account, no sync subscription, and full offline study support.
             </p>
 
             <dl className="mt-9 divide-y border-y border-border">

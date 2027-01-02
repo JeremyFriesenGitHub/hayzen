@@ -1,15 +1,20 @@
-import { execFileSync } from "node:child_process";
 import { connect } from "node:tls";
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanupTempDirs, makeTempDir, startTestServer } from "../test-support.js";
+import {
+  cleanupTempDirs,
+  makeTempDir,
+  makeTestCertificate,
+  startTestServer,
+} from "../test-support.js";
 import * as tls from "./companion-tls.js";
 import {
   detectTailscale,
   loadSavedCompanionTls,
   provisionTailscaleCert,
   renewTailscaleCert,
+  tailscaleCommand,
 } from "./tailscale-tls.js";
 
 const cli = vi.hoisted(() => vi.fn());
@@ -38,34 +43,8 @@ function mockCli(status: unknown, days = 30, stderr = "") {
       return;
     }
     if (!days) return done(new Error("Certificate unavailable"), "", stderr);
-    const gitSsl = "C:/Program Files/Git/usr/bin/openssl.exe";
-    const openssl = process.platform === "win32" && existsSync(gitSsl) ? gitSsl : "openssl";
-    execFileSync(
-      openssl,
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "ec",
-        "-pkeyopt",
-        "ec_paramgen_curve:P-256",
-        "-nodes",
-        "-subj",
-        "/CN=fixture",
-        "-addext",
-        "basicConstraints=critical,CA:FALSE",
-        "-addext",
-        "subjectAltName=DNS:" + hostname,
-        "-days",
-        String(days),
-        "-out",
-        args[2]!,
-        "-keyout",
-        args[4]!,
-      ],
-      { stdio: "pipe" },
-    );
-    done(null, "");
+    const { certPath, keyPath } = makeTestCertificate(args.at(-1)!, days);
+    done(null, readFileSync(certPath, "utf8") + readFileSync(keyPath, "utf8"));
   });
 }
 afterEach(() => {
@@ -90,11 +69,18 @@ it("probes locally without a shell and handles missing or signed-out clients", a
     certReady: true,
   });
   expect(cli).toHaveBeenCalledWith(
-    "tailscale",
+    tailscaleCommand(),
     ["status", "--json"],
     expect.objectContaining({ shell: false, timeout: 3500 }),
     expect.any(Function),
   );
+});
+it("finds the Mac app and a fresh Windows install that aren't on PATH", () => {
+  const app = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+  expect(tailscaleCommand("darwin", (path) => path === app)).toBe(app);
+  expect(tailscaleCommand("win32", () => true)).toMatch(/^C:.*\\tailscale\.exe$/);
+  expect(tailscaleCommand("darwin", () => false)).toBe("tailscale");
+  expect(tailscaleCommand("linux", () => true)).toBe("tailscale");
 });
 it.each(["-flag.synthetic.ts.net", "bad/name.ts.net", "example.com", "x.test.ts.net;echo"])(
   "rejects unsafe or unrelated name %s before invoking cert",
@@ -134,14 +120,10 @@ it("saves a validated private pair, renews near expiry and fails closed on broke
   mockCli(connected, 2);
   const config = await provisionTailscaleCert(dir);
   expect(loadSavedCompanionTls(dir)).toEqual(config);
-  expect(cli.mock.calls[1]?.[1]).toEqual([
-    "cert",
-    "--cert-file",
-    config.certPath,
-    "--key-file",
-    config.keyPath,
-    hostname,
-  ]);
+  // Tailscale can be slow to answer. Setting up waits longer than a look at the status does.
+  expect(cli.mock.calls[0]?.[2]).toMatchObject({ timeout: 10000 });
+  expect(cli.mock.calls[1]?.[1]).toEqual(["cert", "--cert-file", "-", "--key-file", "-", hostname]);
+  expect(readFileSync(config.certPath, "utf8")).not.toContain("PRIVATE KEY");
   if (process.platform !== "win32")
     for (const path of [config.keyPath, join(dir, "companion-tls.json")])
       expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -177,7 +159,7 @@ it("requires desktop auth, enables the HTTPS listener, then clears the preferenc
     const response = await fetch(url + "/enable", { headers, method: "POST" });
     expect(await response.json()).toMatchObject({
       lanEnabled: true,
-      lanTransport: "https",
+      lanUrls: [`https://${hostname}:${rpc.getLanPort()}`],
       tailscale: { active: true, saved: true },
     });
     expect(rpc.getLanPort()).toBeTruthy();
@@ -190,7 +172,7 @@ it("requires desktop auth, enables the HTTPS listener, then clears the preferenc
     const off = await fetch(url + "/disable", { headers, method: "POST" });
     expect(await off.json()).toMatchObject({
       lanEnabled: false,
-      lanTransport: "http",
+      lanUrls: [],
       tailscale: { active: false, saved: false },
     });
     expect(loadSavedCompanionTls(dir)).toBeUndefined();
@@ -216,7 +198,6 @@ it("names the missing step when the first setup fails, then finishes it on a ret
     expect((await enable()).status).toBe(503);
     expect(await (await fetch(httpUrl + "/pair/status", { headers })).json()).toMatchObject({
       lanEnabled: false,
-      lanTransport: "https",
       lanTransportError: expect.stringMatching(/^Turn on HTTPS .* --operator=\$USER`$/),
     });
     mockCli(connected);
@@ -225,6 +206,43 @@ it("names the missing step when the first setup fails, then finishes it on a ret
       lanTransportError: null,
       tailscale: { active: true, saved: true },
     });
+  } finally {
+    await server.close();
+  }
+});
+
+it("notices a new Tailscale name, and gets a certificate for it only when asked", async () => {
+  mockCli(connected);
+  const validate = tls.loadCompanionTls;
+  vi.spyOn(tls, "loadCompanionTls").mockImplementation((config) => ({
+    ...validate(config),
+    bindAddress: "127.0.0.1",
+  }));
+  const server = await startTestServer({ lanPort: 0 });
+  const url = server.rpc.httpUrl + "/pair/tailscale";
+  const headers = { authorization: "Bearer " + server.rpc.token };
+  const enable = async () =>
+    (await fetch(url + "/enable", { headers, method: "POST" })).json() as Promise<object>;
+  const status = async () => (await fetch(url, { headers })).json() as Promise<object>;
+  const requests = () => cli.mock.calls.filter(([, args]) => args[0] === "cert").length;
+  try {
+    expect(await enable()).toMatchObject({ tailscale: { saved: true, outdated: false } });
+    // Signed out or not answering says nothing about the name.
+    mockCli({ BackendState: "NeedsLogin" });
+    expect(await status()).toMatchObject({ saved: true, outdated: false });
+    const renamed = "renamed.synthetic.ts.net";
+    mockCli({
+      ...connected,
+      Self: { ...connected.Self, DNSName: renamed + "." },
+      CertDomains: [renamed],
+    });
+    expect(await status()).toMatchObject({ saved: true, outdated: true, active: true });
+    expect(requests()).toBe(1);
+    expect(await enable()).toMatchObject({
+      lanUrls: [`https://${renamed}:${server.rpc.getLanPort()}`],
+      tailscale: { saved: true, outdated: false },
+    });
+    expect(requests()).toBe(2);
   } finally {
     await server.close();
   }

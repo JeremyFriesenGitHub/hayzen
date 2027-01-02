@@ -1,6 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { join } from "node:path";
 import { DeskViewSchema, HayzenRpcError, type DeskView } from "@hayzen/contracts";
 
@@ -25,16 +24,16 @@ export const PAIRING_CODE_DIGITS = 6;
 const PAIRING_CODE_RE = new RegExp(`^[0-9]{${PAIRING_CODE_DIGITS}}$`);
 /**
  * A six-digit code is guessable, so wrong guesses are capped: after this many, every outstanding code
- * is burned and the student shows a fresh QR code. Worst case an attacker on the same Wi-Fi gets
+ * is burned and the student shows a fresh QR code. Worst case an attacker on the same network gets
  * MAX_FAILED_REDEEMS * MAX_ACTIVE_GRANTS chances in a million per QR code the student shows.
  */
 export const MAX_FAILED_REDEEMS = 5;
 export const MAX_PAIRED_DEVICES = 32;
 /** Desk views older than this are treated as gone (iPad backgrounded / walked away). */
 export const CURSOR_STALE_MS = 2 * 60 * 1000;
-/** Preferred stable LAN port so an iPad Home Screen bookmark survives Desktop restarts. */
+/** Stable LAN port so an iPad Home Screen bookmark survives Desktop restarts. */
 export const DEFAULT_LAN_PORT = 47821;
-/** Marker file in `dataDir` recording that the student opted into local Wi-Fi pairing. */
+/** Marker file in `dataDir` recording that the student turned pairing on. */
 export const LAN_MARKER_FILE = "lan-pairing.enabled";
 const LAST_SEEN_PERSIST_INTERVAL_MS = 60 * 1000;
 const DEVICES_FILE = "paired-devices.json";
@@ -464,89 +463,4 @@ export function createPairingService(options: PairingServiceOptions = {}): Pairi
       };
     },
   };
-}
-
-export type LanAddressKind = "wifi" | "ethernet" | "vpn" | "virtual" | "other";
-
-export interface RankedLanAddress {
-  readonly address: string;
-  readonly label: string;
-  readonly kind: LanAddressKind;
-}
-
-const VIRTUAL_IFACE_RE =
-  /wsl|hyper-v|vethernet|docker|\bbr-|\bveth|virtualbox|vbox|vmware|vmnet|npcap|hamachi|loopback/i;
-const WIFI_IFACE_RE = /wi-?fi|wlan|wireless|airport|^en0$/i;
-const ETHERNET_IFACE_RE = /ethernet|\beth\d|^en\d/i;
-const VPN_IFACE_RE = /tailscale|\bwg\d?|wireguard|utun|\btun\d|\btap\d/i;
-
-function isTailscaleIp(address: string): boolean {
-  const parts = address.split(".");
-  if (parts.length !== 4 || parts[0] !== "100") return false;
-  const second = Number(parts[1]);
-  return Number.isInteger(second) && second >= 64 && second <= 127;
-}
-
-function classifyLanInterface(
-  name: string,
-  address: string,
-): { kind: LanAddressKind; label: string; rank: number } {
-  const cleanName = name.replace(/\p{Cc}/gu, "").trim();
-  if (VIRTUAL_IFACE_RE.test(cleanName)) {
-    return { kind: "virtual", label: cleanName || "Virtual", rank: 3 };
-  }
-  if (isTailscaleIp(address) || VPN_IFACE_RE.test(cleanName)) {
-    return {
-      kind: "vpn",
-      label: isTailscaleIp(address) ? "Tailscale" : cleanName || "VPN",
-      rank: 2,
-    };
-  }
-  if (WIFI_IFACE_RE.test(cleanName)) {
-    return { kind: "wifi", label: /^en0$/i.test(cleanName) ? "Wi-Fi" : cleanName, rank: 0 };
-  }
-  if (ETHERNET_IFACE_RE.test(cleanName)) {
-    return { kind: "ethernet", label: cleanName, rank: 1 };
-  }
-  const rank = address.startsWith("192.168.") || address.startsWith("10.") ? 1 : 2;
-  return { kind: "other", label: cleanName || "LAN", rank };
-}
-
-/**
- * Private-LAN IPv4 addresses ranked so real Wi-Fi / Ethernet adapters come before VPNs
- * and virtual interfaces (WSL, Hyper-V, Docker, VirtualBox). Used to pick the default QR URL.
- */
-export function listRankedLanAddresses(
-  interfaces: NodeJS.Dict<ReadonlyArray<NetworkInterfaceInfo>> = networkInterfaces(),
-): RankedLanAddress[] {
-  const bestByIp = new Map<string, { entry: RankedLanAddress; rank: number }>();
-  for (const [name, entries] of Object.entries(interfaces)) {
-    for (const info of entries ?? []) {
-      // Node 18.0–18.3 reported `family` as the number 4.
-      const family = info.family as string | number;
-      if (family !== "IPv4" && family !== 4) continue;
-      if (info.internal) continue;
-      if (info.address.startsWith("127.") || info.address.startsWith("169.254.")) continue;
-      const { kind, label, rank } = classifyLanInterface(name, info.address);
-      const prev = bestByIp.get(info.address);
-      if (!prev || rank < prev.rank) {
-        bestByIp.set(info.address, { entry: { address: info.address, label, kind }, rank });
-      }
-    }
-  }
-  return [...bestByIp.values()]
-    .sort((a, b) => a.rank - b.rank || a.entry.address.localeCompare(b.entry.address))
-    .map((x) => x.entry);
-}
-
-/**
- * Private-LAN IPv4 addresses the desktop can be reached on (for the QR payload).
- * Excludes loopback, internal adapters, and link-local `169.254.*` (APIPA) addresses.
- */
-export function listLanAddresses(
-  interfaces: NodeJS.Dict<ReadonlyArray<NetworkInterfaceInfo>> = networkInterfaces(),
-): string[] {
-  return listRankedLanAddresses(interfaces)
-    .map((x) => x.address)
-    .sort();
 }

@@ -1012,7 +1012,6 @@ export function Workspace({
                       {TOTAL_LIMIT / 1048576} MiB
                     </span>
                   </div>
-                  {!window.isSecureContext && <p>Keep this tab open to work offline.</p>}
                   {pins.map((p) => (
                     <div key={p.id} className="flex items-center">
                       <button
