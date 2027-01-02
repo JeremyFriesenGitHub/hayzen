@@ -78,7 +78,7 @@ it("starts over on a new workspace without unpairing, but never after the device
 
 it("explains how to get a first snapshot and offers retry", () => {
   const html = renderToStaticMarkup(<OfflineBanner cachedAt={undefined} retry={() => undefined} />);
-  expect(html).toContain("check that Tailscale is on here. Connect once");
+  expect(html).toContain("Connect once on the same Wi-Fi");
   expect(html).toContain("Retry");
 });
 

@@ -21,8 +21,6 @@ import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import {
   cleanupTempDirs,
   connectRpc,
-  httpsJson,
-  makeSecureLan,
   makeTempDir,
   startTestServer,
   stubAi,
@@ -207,8 +205,7 @@ describe("loopback RPC frame handling", () => {
   });
 
   it("shuts down promptly while a paired device is connected over the LAN listener", async () => {
-    const { companionTls, agent, origin } = makeSecureLan();
-    const server = await startTestServer({ companionTls, lanPort: 0 });
+    const server = await startTestServer();
     const { rpc } = server;
     const desktop = { authorization: `Bearer ${rpc.token}` };
     const json = { "content-type": "application/json" };
@@ -222,18 +219,14 @@ describe("loopback RPC frame handling", () => {
     const grant = (await (
       await fetch(`${rpc.httpUrl}/pair/grant`, { method: "POST", headers: desktop })
     ).json()) as { code: string };
-    const lanBase = origin(lan.lanPort);
-    const paired = await httpsJson(`${lanBase}/pair/redeem`, agent, {
-      code: grant.code,
-      deviceName: "iPad",
-      platform: "ipados",
-    });
-    const ipad = await connectRpc(
-      lanBase.replace("https:", "wss:") + "/rpc",
-      String(paired.body.deviceToken),
-      lanBase,
-      agent,
-    );
+    const paired = (await (
+      await fetch(`http://127.0.0.1:${lan.lanPort}/pair/redeem`, {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ code: grant.code, deviceName: "iPad", platform: "ipados" }),
+      })
+    ).json()) as { deviceToken: string };
+    const ipad = await connectRpc(`ws://127.0.0.1:${lan.lanPort}/rpc`, paired.deviceToken);
     expect((await ipad.call("server.hello", {})).ok).toBe(true);
     const closed = await Promise.race([
       server.close().then(() => "closed"),

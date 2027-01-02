@@ -36,8 +36,8 @@ const QA: readonly { q: string; a: ReactNode }[] = [
     a: "No. The AI can read your synced semester and propose edits to your local workspace, like updating a moved deadline. Every proposal lands in your Inbox and only applies if you approve it, with full transactional undo.",
   },
   {
-    q: "How does the iPad and phone companion connect to my computer?",
-    a: "Over an encrypted HTTPS link through the free Tailscale app, at home or off campus. Install Tailscale on both devices, scan a 5-minute single-use QR code and add Hayzen to your Home Screen. Paired devices only get scoped study access (Today, courses, PDFs, notebooks, flashcards, and Ask), never AI keys or university cookies.",
+    q: "How does the iPad and phone companion work without an App Store app?",
+    a: "Pair over local Wi-Fi or Tailscale by scanning a 5-minute single-use QR code in Safari and adding Hayzen to your Home Screen. Paired devices only get scoped study access (Today, courses, PDFs, notebooks, flashcards, and Ask), never AI keys or university cookies.",
   },
   {
     q: "My university isn't supported yet. What now?",

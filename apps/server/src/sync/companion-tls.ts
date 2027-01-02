@@ -95,11 +95,13 @@ export function redirectPlainHttp(server: Server, origin: () => string | undefin
   server.removeAllListeners("connection");
   server.on("connection", (socket: Socket) => {
     socket.on("error", () => socket.destroy());
-    socket.setTimeout(10_000, () => socket.destroy());
+    // From when it connects, so sending a byte now and then doesn't keep it open.
+    const deadline = setTimeout(() => socket.destroy(), 10_000);
+    socket.once("close", () => clearTimeout(deadline));
     socket.once("readable", () => {
       const first = socket.read() as Buffer | null;
       if (first?.[0] === TLS_HANDSHAKE) {
-        socket.setTimeout(0);
+        clearTimeout(deadline);
         socket.unshift(first);
         for (const listener of startTls) listener.call(server, socket);
         return;

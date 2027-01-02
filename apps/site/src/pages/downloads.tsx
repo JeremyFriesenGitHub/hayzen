@@ -168,15 +168,16 @@ export function DownloadsPage() {
                 </h2>
               </div>
               <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
-                Install Hayzen on your desktop first, and the free Tailscale app on both devices.
-                Then open <strong className="text-foreground">Settings → iPad &amp; Mobile</strong>,
-                scan the 5-minute QR code with your camera, and tap{" "}
+                No App Store download or developer account required. Install Hayzen on your desktop
+                first, open{" "}
+                <strong className="text-foreground">Settings → iPad &amp; Mobile</strong>, scan the
+                5-minute QR code with your camera, and tap{" "}
                 <strong className="text-foreground">Share → Add to Home Screen</strong>.
               </p>
               <ul className="mt-5 space-y-2 border-t border-border pt-4 text-[14px] text-muted-foreground">
                 <li>· Apple Pencil ink on lecture PDFs and ruled/grid/dotted notebooks</li>
                 <li>· Pin PDFs and review FSRS flashcards offline with your computer off</li>
-                <li>· Always encrypted (HTTPS), at home and off campus</li>
+                <li>· Optional 1-click Tailscale HTTPS pairing for off-campus access</li>
               </ul>
             </div>
 

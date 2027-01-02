@@ -113,7 +113,7 @@ export function OfflineBanner({
         {message ??
           (cachedAt
             ? "Computer offline · saved " + relativeTime(cachedAt, now)
-            : "Can’t reach your computer. Open Hayzen there and check that Tailscale is on here. Connect once to save your schedule and courses.")}
+            : "Computer is offline. Connect once on the same Wi-Fi to save your schedule and courses here.")}
       </span>
       <button
         type="button"
@@ -123,5 +123,15 @@ export function OfflineBanner({
         Retry
       </button>
     </div>
+  );
+}
+
+export function WifiNotice() {
+  if (window.location.protocol !== "http:") return null;
+  return (
+    <p role="status" className="flex-none border-b border-border bg-muted px-4 py-2 text-xs">
+      Others on this network can read your data. Sync drafts here before switching, then pair again
+      over HTTPS from Settings on your computer.
+    </p>
   );
 }

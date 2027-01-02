@@ -155,14 +155,20 @@ function renewalDue(path: string) {
   return expires - Date.now() <= 14 * 86400000;
 }
 
-export async function provisionTailscaleCert(dir: string, expected?: CompanionTlsConfig) {
+export async function provisionTailscaleCert(dir: string, expected: string | CompanionTlsConfig) {
   const status = await detectTailscale(10000);
   const { dnsName: hostname, tailscaleIp: bindAddress } = status;
+  const approvedName = typeof expected === "string" ? expected : expected.hostname;
+  if (hostname && hostname !== approvedName)
+    throw new HayzenRpcError(
+      "Conflict",
+      "Tailscale name changed. Check the new name and try again.",
+    );
   if (
     !status.loggedIn ||
     !hostname ||
     !bindAddress ||
-    (expected && (expected.hostname !== hostname || expected.bindAddress !== bindAddress))
+    (typeof expected !== "string" && expected.bindAddress !== bindAddress)
   )
     throw new HayzenRpcError(
       "Unavailable",

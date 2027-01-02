@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
-import { Agent, request, Server as HttpsServer } from "node:https";
-import { connect } from "node:net";
+import { Agent, createServer, request, Server as HttpsServer } from "node:https";
+import { connect, type AddressInfo, type LookupFunction } from "node:net";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { afterEach, expect, it, vi } from "vitest";
@@ -10,18 +10,21 @@ import { createBrightspaceService } from "../brightspace/sync.js";
 import { startRpcServer, type StartedRpcServer } from "../rpc/ws-server.js";
 import { createDevFileSecretStore } from "../secrets/file-secret-store.js";
 import { createSqliteSemesterStore } from "../store/sqlite-store.js";
+import { cleanupTempDirs, makeTempDir, stubAi } from "../test-support.js";
 import {
-  cleanupTempDirs,
-  httpsJson as https,
-  loopbackLookup as lookup,
-  makeTempDir,
-  stubAi,
-} from "../test-support.js";
-import { companionTlsFromEnv, loadCompanionTls, type CompanionTlsConfig } from "./companion-tls.js";
+  companionTlsFromEnv,
+  loadCompanionTls,
+  redirectPlainHttp,
+  type CompanionTlsConfig,
+} from "./companion-tls.js";
 import { LAN_MARKER_FILE } from "./pairing.js";
 
 const HOSTNAME = "tablet.hayzen.test";
 const LOOPBACK = "127.0.0.1";
+const lookup: LookupFunction = (_host, options, done) => {
+  if (options.all) done(null, [{ address: LOOPBACK, family: 4 }]);
+  else done(null, LOOPBACK, 4);
+};
 
 afterEach(cleanupTempDirs);
 
@@ -62,6 +65,41 @@ function desktop(rpc: StartedRpcServer, route: string, body?: unknown) {
   });
 }
 
+function https(
+  target: string,
+  agent: Agent,
+  body?: unknown,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const url = new URL(target);
+  return new Promise((resolve, reject) => {
+    const req = request(
+      url,
+      {
+        agent,
+        method: body === undefined ? "GET" : "POST",
+        headers:
+          body === undefined ? {} : { "content-type": "application/json", origin: url.origin },
+      },
+      (res) => {
+        res.setEncoding("utf8");
+        let json = "";
+        res.on("data", (chunk) => (json += chunk));
+        res.on("error", reject);
+        res.on("end", () => {
+          try {
+            resolve({ status: res.statusCode ?? 0, body: JSON.parse(json) });
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    req.on("error", reject);
+    req.setTimeout(2_000, () => req.destroy(new Error("TLS fixture request timed out")));
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
 /** Opens `target` the way a browser does after its certificate warning was dismissed. */
 function openAnyway(target: string) {
   return new Promise<{ status?: number | undefined; location?: string | undefined }>(
@@ -99,7 +137,7 @@ function secureHello(target: string, token: string, agent: Agent): Promise<unkno
   });
 }
 
-it("accepts your own certificate settings only when they are complete and private", () => {
+it("keeps compatibility mode only when no secure settings were supplied", () => {
   expect(companionTlsFromEnv({})).toBeUndefined();
   const config = companionTlsFromEnv({ HAYZEN_COMPANION_TLS_HOST: "" });
   expect(config).toBeDefined();
@@ -117,36 +155,32 @@ it("accepts your own certificate settings only when they are complete and privat
   }
 });
 
-it("keeps the desktop available but opens no port for phones without a working certificate", async () => {
+it("keeps the desktop available but pairing off across a restart missing TLS settings", async () => {
+  const dir = makeTempDir("hayzen-tls-incomplete-");
   const companionTls = companionTlsFromEnv({ HAYZEN_COMPANION_TLS_HOST: HOSTNAME })!;
   for (const [options, help] of [
     [{ companionTls, lanEnabled: true }, "configured certificate"],
     [{ lanEnabled: true }, "Choose Retry HTTPS"],
   ] as const) {
-    const dir = makeTempDir("hayzen-tls-incomplete-");
-    const marker = join(dir, LAN_MARKER_FILE);
-    // What releases up to 2.3 left behind when pairing was on over plain HTTP.
-    writeFileSync(marker, "");
     const server = await start(dir, options);
     try {
       const { rpc } = server;
-      // An older release opened on this folder would read an empty file as plain HTTP again.
-      expect(readFileSync(marker, "utf8")).toBe("https\n");
       expect((await fetch(rpc.httpUrl + "/health")).status).toBe(200);
       expect(rpc.getLanPort()).toBeNull();
       expect(await (await desktop(rpc, "/pair/status")).json()).toMatchObject({
         lanEnabled: false,
+        lanTransport: "https",
         lanTransportError: expect.stringContaining(help),
-        lanPort: null,
         lanUrls: [],
       });
+      const retry = await desktop(rpc, "/pair/lan", { enabled: true });
+      expect(retry.status).toBe(503);
       expect((await desktop(rpc, "/pair/grant", {})).status).toBe(503);
-      expect((await desktop(rpc, "/pair/lan", { enabled: true })).status).toBe(503);
-      expect(rpc.getLanPort()).toBeNull();
     } finally {
       await server.close();
     }
   }
+  expect(readFileSync(join(dir, LAN_MARKER_FILE), "utf8")).toBe("https\n");
 });
 
 // Generated only under a throwaway directory; no test key is shipped or granted system trust.
@@ -302,14 +336,39 @@ it.runIf(hasOpenSsl)(
   20_000,
 );
 
-it("keeps a corrupt saved Tailscale configuration off across startup and refuses a QR code", async () => {
+it("closes a redirected connection that keeps sending", async () => {
+  const server = createServer({});
+  redirectPlainHttp(server, () => "https://tablet.hayzen.test:47821");
+  server.listen(0, LOOPBACK);
+  await once(server, "listening");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { port } = server.address() as AddressInfo;
+  const client = connect({ port, host: LOOPBACK, allowHalfOpen: true });
+  client.on("error", () => {});
+  try {
+    client.write("GET /ipad HTTP/1.1\r\n\r\n");
+    const [answer] = (await once(client, "data")) as [Buffer];
+    expect(answer.toString()).toContain("Location: https://tablet.hayzen.test:47821/ipad\r\n");
+    client.write("x");
+    vi.advanceTimersByTime(10_000);
+    const closed = once(server, "close");
+    server.close();
+    await closed;
+  } finally {
+    vi.useRealTimers();
+    client.destroy();
+    server.close();
+  }
+});
+
+it("keeps a corrupt saved Tailscale configuration off across startup and blocks HTTP grants", async () => {
   const dir = makeTempDir();
   writeFileSync(join(dir, "companion-tls.json"), "invalid");
   const server = await start(dir, { lanEnabled: true });
   try {
     expect(server.rpc.getLanPort()).toBeNull();
     const status = await desktop(server.rpc, "/pair/status");
-    expect(await status.json()).toMatchObject({ lanEnabled: false, lanUrls: [] });
+    expect(await status.json()).toMatchObject({ lanEnabled: false, lanTransport: "https" });
     expect((await desktop(server.rpc, "/pair/grant", {})).ok).toBe(false);
   } finally {
     await server.close();
@@ -343,6 +402,7 @@ it("retries an unavailable secure interface at startup and cancels retries on sh
     expect(server.rpc.getLanPort()).toBeNull();
     expect(await (await desktop(server.rpc, "/pair/status")).json()).toMatchObject({
       lanEnabled: false,
+      lanTransport: "https",
       lanUrls: [],
     });
     const retry = timers.mock.calls.find(([, ms]) => ms === 2000)?.[0];
@@ -360,5 +420,16 @@ it("retries an unavailable secure interface at startup and cancels retries on sh
     );
     vi.restoreAllMocks();
     expect(cancelled).toBe(true);
+  }
+});
+
+it("refuses a stale HTTPS retry after the secure configuration was removed", async () => {
+  const server = await start(makeTempDir());
+  try {
+    const response = await desktop(server.rpc, "/pair/lan", { enabled: true, requireHttps: true });
+    expect(response.status).toBe(409);
+    expect(server.rpc.getLanPort()).toBeNull();
+  } finally {
+    await server.close();
   }
 });

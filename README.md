@@ -34,7 +34,7 @@ On an iPad it becomes a notebook: the class you're in opens its lecture beside t
 - **Plan, Study, Ask.** Plan shows today, the week and what's due. Study puts your PDFs, slides and notes on a desk. Ask answers from your own data, with sources.
 - **Your AI, your choice.** Use Claude Code, Antigravity, Codex, Sign in with ChatGPT, Ollama (fully offline), or an API key for Anthropic, Gemini, OpenAI, OpenRouter or Groq.
 - **Code computes, AI explains.** Grades, drop-lowest rules, exam hurdles, CGPA and free study time are calculated in code. Anything the AI wants to change waits in your Inbox for Approve, Dismiss or Undo.
-- **iPad and phone companion.** Pair with a QR code over an encrypted link, add it to your Home Screen, and write on lectures and notebooks. Ink syncs back to your computer.
+- **iPad without the App Store.** Pair over Wi-Fi with a QR code, add it to your Home Screen, and write on lectures and notebooks. Ink syncs back to your computer.
 - **Light on your laptop.** Built-in SQLite on a worker thread, no bundled browser, and AI SDKs load only when you use them.
 - **Open.** MIT licensed. Adding a university takes a small manifest on top of reusable Brightspace, Banner and uAchieve drivers.
 
@@ -46,7 +46,7 @@ Then:
 
 1. **Connect your university.** Open **Settings → University**, pick your school and click **Sign in & sync**.
 2. **Ask something.** Connect an AI provider in **Settings → AI providers**, then try "What's due this week?"
-3. **Pair an iPad (optional).** Install the free [Tailscale](https://tailscale.com/download) app on your computer and iPad and sign in to the same account on both. Open **Settings → iPad & Mobile**, click **Show QR code**, scan it with the iPad's Camera, and tap **Share → Add to Home Screen** in Safari. The link is always [encrypted with HTTPS](docs/operations/02_companion-tls.md).
+3. **Pair an iPad (optional).** Open **Settings → iPad & Mobile**, click **Show QR code**, scan it with the iPad's Camera, and tap **Share → Add to Home Screen** in Safari. The default link isn't encrypted, so pair on a network you trust. Advanced setups can [configure verified HTTPS](docs/operations/02_companion-tls.md).
 
 The [User guide](./docs/user/README.md) walks through each step.
 
