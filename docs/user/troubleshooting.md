@@ -14,7 +14,7 @@ If Codex receives the printed text but not the picture from a lasso selection, u
 
 ## My iPad or phone can't connect
 
-Open **Settings → iPad & Mobile** on your computer. Check how you paired before requesting another code.
+Open **Settings → iPad & Mobile** on your computer. If your computer’s firewall asked about Hayzen, allow it on private networks. Check how you paired before requesting another code.
 
 - **Tailscale HTTPS** requires Tailscale to be on and signed in to the same account on both devices. They can use different networks. If you see **Secure pairing unavailable**, follow the step shown and choose **Retry HTTPS**.
 - **Your own certificate** requires the phone or tablet to reach the [configured hostname](../operations/02_companion-tls.md#manual-certificate-setup) and trust its certificate. Stop if the browser warns about the certificate.

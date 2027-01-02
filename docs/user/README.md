@@ -170,7 +170,7 @@ Use your iPad or tablet as a fullscreen **Apple Pencil** companion — or your p
 For security, Hayzen stays loopback-only (`127.0.0.1`) until you turn on pairing. To connect your phone or iPad:
 
 1. Sign in to Tailscale on both devices or [configure your own certificate](../operations/02_companion-tls.md). If you already use Wi-Fi pairing, your link keeps working. Sync drafts on every device before switching to HTTPS, then pair again.
-2. Open **Settings → iPad & Mobile → Show QR code** on your computer. Confirm the Tailscale name that will appear in public certificate logs. If you cannot use Tailscale, choose **Use Wi-Fi instead** on a trusted private network. Others on that network can read your code and data over HTTP.
+2. Open **Settings → iPad & Mobile → Show QR code** on your computer. Confirm the Tailscale name that will appear in public certificate logs. If you cannot use Tailscale, choose **Use Wi-Fi instead** on a trusted private network. Others on that network can read your code and data over HTTP. If your computer’s firewall asks, allow Hayzen on private networks.
 3. Point your phone or iPad's **Camera** app at the QR code and open the link — it pairs automatically with a 5-minute single-use code.
 4. On iPhone or iPad, Safari asks you to tap **Share → Add to Home Screen** (on Android, use your browser menu → **Add to Home screen**). Open Hayzen from your Home Screen: it runs full screen and stays paired.
 5. On phones, use **Today**, **Courses**, **Cards**, and **Ask** (pending Inbox approvals stay desktop-only). On iPads and tablets, write on lecture PDFs with **Apple Pencil** (a finger scrolls and pinches to zoom; tap the hand button to write with a finger instead).
