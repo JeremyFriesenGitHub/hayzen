@@ -1606,6 +1606,23 @@ interface TailscaleView {
   externalTls: boolean;
   error?: string;
 }
+/**
+ * What has to happen before a QR code can be shown. "ask" opens the dialog: a certificate makes the
+ * computer's name public, so only a name that was approved or already has one goes ahead.
+ */
+export function qrStep(
+  current: TailscaleView | "wifi",
+  approved: boolean,
+  lanEnabled: boolean,
+): "ask" | "tailscale" | "lan" | null {
+  if (current === "wifi" || current.externalTls) return lanEnabled ? null : "lan";
+  const { saved, outdated, loggedIn, dnsName, tailscaleIp } = current;
+  const settled = saved && !outdated && loggedIn && dnsName && tailscaleIp;
+  if (!settled) return approved ? "tailscale" : "ask";
+  // Going through setup again also replaces a saved certificate that no longer loads.
+  return lanEnabled ? null : "tailscale";
+}
+
 interface LanStatusView {
   readonly lanEnabled: boolean;
   readonly lanTransport?: "https" | "http";
@@ -1776,30 +1793,20 @@ function DevicesGroup() {
       // Use this response even if the initial Settings probe hasn't finished yet.
       const current = approved ?? (await transport.httpJson<TailscaleView>("/pair/tailscale"));
       if (!aliveRef.current) return;
-      if (current !== "wifi") {
-        setTailscale(current);
-        if (
-          !current.externalTls &&
-          !approved &&
-          (!current.saved ||
-            current.outdated ||
-            !current.loggedIn ||
-            !current.dnsName ||
-            !current.tailscaleIp)
-        ) {
-          setSetup(current);
-          return;
-        }
+      if (current !== "wifi") setTailscale(current);
+      const step = qrStep(current, approved !== undefined, lanStatus.lanEnabled);
+      if (step === "ask") {
+        setSetup(current);
+        return;
       }
-      if (current !== "wifi" && !current.externalTls && (!current.saved || current.outdated)) {
+      if (step === "tailscale" && current !== "wifi") {
         const next = await transport.httpJson<LanStatusView & { tailscale: TailscaleView }>(
           "/pair/tailscale/enable",
           { method: "POST", body: { hostname: current.dnsName } },
         );
         setLanStatus(next);
         setTailscale(next.tailscale);
-      } else if (!lanStatus.lanEnabled) {
-        // A missing status or a slow CLI must never request a new certificate implicitly.
+      } else if (step === "lan") {
         const next = await transport.httpJson<LanStatusView>("/pair/lan", {
           method: "POST",
           body: { enabled: true, requireHttps: current !== "wifi" },
@@ -1963,7 +1970,7 @@ function DevicesGroup() {
                         size="xs"
                         variant="default"
                         disabled={busy || lanBusy}
-                        onClick={requestQrCode}
+                        onClick={() => void showQrCode(canUseWifi ? "wifi" : undefined)}
                       >
                         <RefreshCw /> Refresh QR
                       </Button>

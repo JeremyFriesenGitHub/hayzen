@@ -186,6 +186,7 @@ it("requires desktop auth, enables the HTTPS listener, then clears the preferenc
       active: false,
       loggedIn: true,
     });
+    expect(cli.mock.calls[0]?.[2]).toMatchObject({ timeout: 10000 });
     const response = await fetch(url + "/enable", {
       headers,
       method: "POST",
@@ -301,6 +302,36 @@ it("notices a new Tailscale name, and gets a certificate for it only when asked"
       tailscale: { saved: true, outdated: false },
     });
     expect(requests()).toBe(2);
+  } finally {
+    await server.close();
+  }
+});
+
+it("replaces a saved pair that no longer loads when HTTPS is set up again", async () => {
+  mockCli(connected);
+  const validate = tls.loadCompanionTls;
+  vi.spyOn(tls, "loadCompanionTls").mockImplementation((config) => ({
+    ...validate(config),
+    bindAddress: "127.0.0.1",
+  }));
+  const server = await startTestServer({ lanPort: 0 });
+  const post = (path: string, body: object) =>
+    fetch(server.rpc.httpUrl + path, {
+      headers: { authorization: "Bearer " + server.rpc.token },
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  try {
+    expect((await post("/pair/tailscale/enable", { hostname })).ok).toBe(true);
+    rmSync(loadSavedCompanionTls(server.dir)!.keyPath!);
+    await post("/pair/lan", { enabled: false });
+    // Only turning it on again keeps the broken pair.
+    expect((await post("/pair/lan", { enabled: true, requireHttps: true })).status).toBe(503);
+    expect(await (await post("/pair/tailscale/enable", { hostname })).json()).toMatchObject({
+      lanEnabled: true,
+      lanTransport: "https",
+      lanTransportError: null,
+    });
   } finally {
     await server.close();
   }
