@@ -222,10 +222,11 @@ export class LiveRpcClient implements RpcTransport {
     return u.origin;
   }
 
-  async httpJson<T = unknown>(
+  /** An arrow function, so a screen can hold on to it without losing `this`. */
+  readonly httpJson = async <T = unknown>(
     path: string,
     init?: { method?: string; body?: unknown },
-  ): Promise<T> {
+  ): Promise<T> => {
     if (!this.endpoint)
       throw asRpcError("Unavailable", "Not connected to the local Hayzen server.");
     const origin = this.httpOrigin();
@@ -241,7 +242,7 @@ export class LiveRpcClient implements RpcTransport {
     if (!res.ok)
       throw asRpcError("Internal", (data as { error?: string }).error ?? `HTTP ${res.status}`);
     return data as T;
-  }
+  };
 
   private setStatus(status: TransportStatus): void {
     this._status = status;

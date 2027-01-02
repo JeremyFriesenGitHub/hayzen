@@ -128,6 +128,24 @@ it("uses a browser-valid close code and retries transient handshake failures", a
   client.stop();
 });
 
+it("answers a screen that keeps httpJson without its client", async () => {
+  vi.stubGlobal(
+    "WebSocket",
+    class {
+      close() {}
+    },
+  );
+  const fetched = vi.fn(async () => Response.json({ devices: [] }));
+  vi.stubGlobal("fetch", fetched);
+  const client = new LiveRpcClient(async () => ({ wsUrl: "ws://127.0.0.1:1/rpc", token: "t" }));
+  client.start();
+  await Promise.resolve();
+  const { httpJson } = client;
+  await expect(httpJson("/devices")).resolves.toEqual({ devices: [] });
+  expect(fetched).toHaveBeenCalledWith("http://127.0.0.1:1/devices", expect.anything());
+  client.stop();
+});
+
 it("probes idle sockets, skips hidden tabs and reconnects on a silent resume without waiting for close", async () => {
   vi.useFakeTimers();
   const page = Object.assign(new EventTarget(), { hidden: false });

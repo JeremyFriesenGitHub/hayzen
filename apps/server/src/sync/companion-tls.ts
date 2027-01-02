@@ -1,8 +1,8 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { isIPv4 } from "node:net";
+import { isIPv4, type Socket } from "node:net";
 import { isAbsolute } from "node:path";
-import type { ServerOptions } from "node:https";
+import type { Server, ServerOptions } from "node:https";
 
 export interface CompanionTlsConfig {
   readonly managed?: boolean;
@@ -81,4 +81,40 @@ export function loadCompanionTls(config: CompanionTlsConfig): {
     // Errors can include configured file paths, so expose only an actionable, generic message.
     throw new Error(COMPANION_TLS_SETUP_ERROR);
   }
+}
+
+/** The first byte of every TLS connection. A plain HTTP request starts with a letter. */
+const TLS_HANDSHAKE = 0x16;
+
+/**
+ * Browsers open an address typed without `https://` over plain HTTP, and a TLS port answers that
+ * with nothing. Send them to the same page on `origin()`. Nothing else is served without TLS.
+ */
+export function redirectPlainHttp(server: Server, origin: () => string | undefined): void {
+  const startTls = server.listeners("connection");
+  server.removeAllListeners("connection");
+  server.on("connection", (socket: Socket) => {
+    socket.on("error", () => socket.destroy());
+    socket.setTimeout(10_000, () => socket.destroy());
+    socket.once("readable", () => {
+      const first = socket.read() as Buffer | null;
+      if (first?.[0] === TLS_HANDSHAKE) {
+        socket.setTimeout(0);
+        socket.unshift(first);
+        for (const listener of startTls) listener.call(server, socket);
+        return;
+      }
+      const path = /^(?:GET|HEAD) (\/[!-~]*) HTTP\/1\.[01]\r\n/.exec(
+        first?.toString("latin1") ?? "",
+      )?.[1];
+      const secure = origin();
+      if (!path || !secure) {
+        socket.destroy();
+        return;
+      }
+      socket.end(
+        `HTTP/1.1 307 Temporary Redirect\r\nLocation: ${secure}${path}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+      );
+    });
+  });
 }

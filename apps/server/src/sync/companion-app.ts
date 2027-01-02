@@ -62,7 +62,7 @@ function resolveInside(root: string, rel: string): string | null {
   return target;
 }
 
-/** Handles every `/ipad` (and `/mobile` / `/phone` redirect) route. Returns false when the path isn't the companion's. */
+/** Handles every `/ipad` (and bare address, `/mobile` / `/phone` redirect) route. Returns false when the path isn't the companion's. */
 export function handleCompanionApp(
   req: IncomingMessage,
   res: ServerResponse,
@@ -70,8 +70,8 @@ export function handleCompanionApp(
   appDir: string | undefined,
 ): boolean {
   const path = url.pathname;
-  const isAlias =
-    path === "/mobile" || path === "/mobile/" || path === "/phone" || path === "/phone/";
+  // Settings shows the bare address, so that has to open the app too.
+  const isAlias = ["/", "/mobile", "/mobile/", "/phone", "/phone/"].includes(path);
   if (!isAlias && path !== "/ipad" && !path.startsWith("/ipad/")) return false;
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.writeHead(405, { allow: "GET, HEAD" });
