@@ -20,7 +20,7 @@ import { escapeRegExp } from "./clean.js";
 import { MCMASTER_COURSE_PATTERN } from "./courses.js";
 import { elementBlocks, removeElementBlocks, stripHtml, validateIsoDate } from "./html-text.js";
 import { diffCalendarDays } from "./time.js";
-import { universityLetterGrade, type UniversityProfile } from "./universities.js";
+import { universityLetterGrade, type AuditNotice, type UniversityProfile } from "./universities.js";
 
 /**
  * Pure, dependency-free parsers for Oracle PeopleSoft Campus Solutions student self-service
@@ -563,8 +563,8 @@ export interface PeopleSoftScheduledCourse {
  * Finds each `<td class="PAGROUPDIVIDER">...</td>` (one per enrolled class) in one linear pass:
  * portal HTML is untrusted, and a backtracking regex over it can take minutes on a crafted page.
  */
-function groupDividerCells(html: string): Array<{ index: number; text: string }> {
-  const cells: Array<{ index: number; text: string }> = [];
+function groupDividerCells(html: string): Array<{ index: number; end: number; text: string }> {
+  const cells: Array<{ index: number; end: number; text: string }> = [];
   const closeRe = /<\/td>/gi;
   let index = 0;
   for (;;) {
@@ -583,8 +583,8 @@ function groupDividerCells(html: string): Array<{ index: number; text: string }>
     closeRe.lastIndex = tagEnd + 1;
     const close = closeRe.exec(html);
     if (close === null) return cells;
-    cells.push({ index: open, text: stripHtml(html.slice(tagEnd + 1, close.index)) });
     index = close.index + close[0].length;
+    cells.push({ index: open, end: index, text: stripHtml(html.slice(tagEnd + 1, close.index)) });
   }
 }
 
@@ -2177,6 +2177,901 @@ export function parsePeopleSoftAcademicRequirements(
     runDate: runDate ?? new Date().toISOString().slice(0, 10),
     ...(total ? { earnedCredits: total.taken, requiredCredits: total.required } : {}),
     requirements,
+    ...(sourceId ? { sourceId } : {}),
+  };
+}
+
+// ── TMU Advisement Report (the same component, opened after TMU's own notice page) ──
+
+interface HtmlTag {
+  readonly name: string;
+  readonly closing: boolean;
+  /** Raw values by lower-case name; the first of a repeated attribute wins, as in browsers. */
+  readonly attrs: ReadonlyMap<string, string>;
+  readonly start: number;
+  readonly end: number;
+  /** Index of the tag that closes this one, when something does. */
+  closedBy?: number;
+}
+
+// HTML's own white space. `\s` has more, such as a no-break space, which is part of a name in HTML.
+const ATTRIBUTE =
+  /[ \t\n\f\r/]*([^ \t\n\f\r/>="'<]+)(?:[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|((?!["'])[^ \t\n\f\r>]*)))?/y;
+const TAG_END = /[ \t\n\f\r/]*>/y;
+
+/** The attributes that start at `at` and where their tag ends, or null when it is malformed or never ends. */
+function readAttributes(html: string, at: number): Pick<HtmlTag, "attrs" | "end"> | null {
+  const attrs = new Map<string, string>();
+  for (;;) {
+    TAG_END.lastIndex = at;
+    if (TAG_END.test(html)) return { attrs, end: TAG_END.lastIndex };
+    ATTRIBUTE.lastIndex = at;
+    const a = ATTRIBUTE.exec(html);
+    if (!a) return null;
+    const name = a[1]!.toLowerCase();
+    if (!attrs.has(name)) attrs.set(name, a[2] ?? a[3] ?? a[4] ?? "");
+    at = ATTRIBUTE.lastIndex;
+  }
+}
+
+/** Every tag in order, or null when one is malformed or never ends. Needs HTML without comments. */
+function scanTags(html: string): HtmlTag[] | null {
+  const tags: HtmlTag[] = [];
+  /** Per name, the tags that nothing has closed yet. */
+  const unclosed = new Map<string, HtmlTag[]>();
+  const open = /<(\/?)([a-z][^ \t\n\f\r/>]*)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = open.exec(html))) {
+    const rest = readAttributes(html, open.lastIndex);
+    if (!rest) return null;
+    open.lastIndex = rest.end;
+    const name = m[2]!.toLowerCase();
+    const closing = m[1] !== "";
+    const tag: HtmlTag = { name, closing, start: m.index, ...rest };
+    const waiting = unclosed.get(name) ?? [];
+    if (closing) {
+      const opened = waiting.pop();
+      if (opened) opened.closedBy = tags.length;
+    } else waiting.push(tag);
+    unclosed.set(name, waiting);
+    tags.push(tag);
+  }
+  return tags;
+}
+
+/** Index of the tag that closes `tags[index]`, or `tags.length` when nothing does. */
+function closingTag(tags: ReadonlyArray<HtmlTag>, index: number): number {
+  const tag = tags[index]!;
+  return VOID_TAGS.has(tag.name) ? index : (tag.closedBy ?? tags.length);
+}
+
+const RAW_TEXT_ENDS: Readonly<Record<string, RegExp>> = {
+  script: /<\/script(?=[ \t\n\f\r/>])/gi,
+  style: /<\/style(?=[ \t\n\f\r/>])/gi,
+  title: /<\/title(?=[ \t\n\f\r/>])/gi,
+};
+
+/** Where a script, style or title whose text starts at `from` ends, or null when that is not certain. */
+function rawTextEnd(html: string, name: string, from: number): number | null {
+  const close = RAW_TEXT_ENDS[name]!;
+  close.lastIndex = from;
+  const found = close.exec(html);
+  if (!found) return html.length;
+  // After `<!-- <script` a browser does not end the script at the first `</script>`.
+  if (name === "script") {
+    const text = html.slice(from, found.index);
+    const comment = text.indexOf("<!--");
+    if (comment !== -1 && /<script/i.test(text.slice(comment))) return null;
+  }
+  return readAttributes(html, close.lastIndex)?.end ?? null;
+}
+
+/**
+ * The page without comments, scripts and styles, each ended where a browser ends it, so nothing the
+ * student can see is lost. From the first place where that is not certain, everything is kept. Also
+ * names its window win0: PeopleSoft numbers ids by browser window.
+ */
+function tmuPage(html: string): string {
+  const open = /<!--|<[!?]|<\/(?![a-z])|<(\/?)([a-z][^ \t\n\f\r/>]*)/gi;
+  let out = "";
+  let index = 0;
+  let m: RegExpExecArray | null;
+  while ((m = open.exec(html))) {
+    const tag = m[2]?.toLowerCase();
+    let end: number;
+    if (m[0] === "<!--") {
+      // `<!-->` and `<!--->` are whole comments.
+      const close = /^-?>/.test(html.slice(open.lastIndex, open.lastIndex + 2)) ? />/g : /--!?>/g;
+      close.lastIndex = open.lastIndex;
+      end = close.test(html) ? close.lastIndex : html.length;
+    } else if (tag === undefined) {
+      // Such as a doctype. It ends at the first `>`, whatever is in it.
+      const last = html.indexOf(">", m.index + 2);
+      if (last === -1) break;
+      open.lastIndex = last + 1;
+      continue;
+    } else {
+      // `<!--` or `<script` inside an attribute starts nothing.
+      const rest = readAttributes(html, open.lastIndex);
+      if (!rest) break;
+      open.lastIndex = rest.end;
+      if (m[1] || !Object.hasOwn(RAW_TEXT_ENDS, tag)) continue;
+      const last = rawTextEnd(html, tag, rest.end);
+      if (last === null) break;
+      end = last;
+    }
+    open.lastIndex = end;
+    // A title is only text, so `<!--` starts no comment in it either.
+    if (tag === "title") continue;
+    out += html.slice(index, m.index) + " ";
+    index = end;
+  }
+  return (out + html.slice(index)).replace(
+    /(["'=\s]|_)win\d{1,3}(?=(?:MO)?div|["'\s>])/g,
+    "$1win0",
+  );
+}
+
+/** The report's complete form, or "" when it was cut off. */
+export function tmuAdvisementPage(html: string): string {
+  return concordiaStudentCentrePage(tmuPage(html));
+}
+
+/** Everything a plain PeopleSoft page is built from. Frames and other fields are not in it. */
+const NOTICE_TAGS = new Set(
+  (
+    "html head meta link title base body form div span p br hr center font b strong i em u small img " +
+    "h1 h2 h3 h4 h5 h6 ul ol li table caption colgroup col thead tbody tfoot tr td th label a input"
+  ).split(" "),
+);
+/** PeopleSoft's own hidden form state. */
+const STATE_FIELDS = new Set(
+  (
+    "ICAJAX ICNAVTYPEDROPDOWN ICType ICElementNum ICStateNum ICAction ICModelCancel ICXPos ICYPos " +
+    "ResponsetoDiffFrame TargetFrameName FacetPath TA_BuildChoices SP_FldName SP_FldValues PrmtTbl " +
+    "PrmtTbl_fn PrmtTbl_fv TA_SkipFldNms ICFocus ICSaveWarningFilter ICChanged ICSkipPending " +
+    "ICAutoSave ICResubmit ICSID ICActionPrompt EnableSmartPrompt EnableSmartSelect ICBcDomData " +
+    "ICPanelHelpUrl ICPanelName ICFind ICAddCount ICAppClsData"
+  ).split(" "),
+);
+/** Buttons of PeopleSoft's own hidden script console, which is on every page. */
+const SCRIPT_CONSOLE: ReadonlyMap<string, string> = new Map([
+  ["COPYCONSOLE", "Copy"],
+  ["CLEARCONSOLE", "Clear"],
+  ["HIDECONSOLE", "Hide"],
+  ["CLOSECONSOLE", "Close"],
+]);
+const EMPTY_ANCHORS = /^(?:IC(?:First|Last)Anchor_win0|ptcphelppopupclosediv)$/;
+/** PeopleSoft's own hidden help boxes, and the only text each holds. */
+const HELP_BOXES: ReadonlyMap<string, string> = new Map([
+  ["HelppopupDiv_win0", "t"],
+  ["HelppopupTitle_win0", "Help"],
+  ["HelpdivpopupFrame_win0", "test"],
+  ["win0MOdivpopupFrame", "test"],
+]);
+/** Different on every student's page, so its text is skipped. Never store, log or show it. */
+const PERSON_NAME = "DERIVED_SSTSNAV_PERSON_NAME";
+const TEXT_ATTRS =
+  /^(?:alt|title|placeholder|label|summary|aria-(?:label|description|roledescription|valuetext|placeholder))$/;
+/** Labels PeopleSoft gives its own images and buttons. */
+const OWN_LABELS = [
+  "copy to clipboard",
+  "clear console",
+  "hide console",
+  "close console",
+  "Processing... please wait",
+  "Next set of data",
+  "Close",
+];
+
+/** Text reduced to its words, so layout, capitals and punctuation do not matter. */
+function plainWords(text: string): string {
+  return stripHtml(text)
+    .toUpperCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/** The words of an attribute. In there `<` and `>` are text, so nothing between them is a tag. */
+const attributeWords = (value: string) => plainWords(value.replace(/[<>]/g, " "));
+
+/** Whether a link still goes where the manifest says. A label that is itself an address may lead deeper. */
+function isNoticeLink(href: string, label: string, links: AuditNotice["links"] = []): boolean {
+  const known = links.find((l) => plainWords(l.label) === plainWords(label));
+  if (!known) return false;
+  try {
+    const address = stripHtml(href.replace(/[<>]/g, encodeURIComponent));
+    const [to, expected] = [new URL(address), new URL(known.url)];
+    if (!/^https?:$/.test(to.protocol) || to.host !== expected.host) return false;
+    const path = (url: URL) => url.pathname.replace(/\/$/, "");
+    return path(to) === path(expected)
+      ? to.search === expected.search
+      : known.label.startsWith(expected.host);
+  } catch {
+    return false;
+  }
+}
+
+/** PeopleSoft's own navigation, in the HTML of every page though a browser may hide it, by element id. */
+const NAVIGATION: ReadonlyMap<string, string> = new Map([
+  ["ACE_DERIVED_SSTSNAV_SSTS_MAIN_GOTO", "table"],
+  ["PSTAB", "div"],
+  ["win0divDERIVED_SSTSNAV_SSS_FOOTER_LINKS", "div"],
+  ["pt_fakeBC", "div"],
+]);
+/** What a navigation link or label may hold, so that its words are really inside it. */
+const INLINE_TAGS = new Set("span abbr img b strong i em u small font br".split(" "));
+
+/**
+ * The links and menus in PeopleSoft's own navigation. Schools edit these, so any label or target is
+ * accepted there: Hayzen never follows them and the student does not agree to them. Loose text and
+ * everything else in there is still checked like the rest of the page. Returns null when a container
+ * is there twice, never ends, holds a form, or overlaps `apart` (the notice and its button).
+ */
+function readNavigation(
+  page: string,
+  tags: ReadonlyArray<HtmlTag>,
+  apart: ReadonlyArray<readonly [from: number, to: number]>,
+) {
+  const known = new Set<HtmlTag>();
+  const text: Array<readonly [from: number, to: number]> = [];
+  const found = new Set<string>();
+  for (const [from, box] of tags.entries()) {
+    const id = box.attrs.get("id") ?? "";
+    const name = NAVIGATION.get(id);
+    if (box.closing || name === undefined) continue;
+    const to = closingTag(tags, from);
+    if (box.name !== name || found.has(id) || to === tags.length) return null;
+    if (apart.some(([a, b]) => a <= to && b >= from)) return null;
+    found.add(id);
+    for (let i = from + 1; i < to; i++) {
+      const t = tags[i]!;
+      if (t.name === "form") return null;
+      if (t.name === "img") known.add(t);
+      if (t.closing || !["a", "label", "select"].includes(t.name)) continue;
+      const end = closingTag(tags, i);
+      const inside = tags.slice(i + 1, end);
+      const isMenu = t.name === "select";
+      if (
+        end >= to ||
+        inside.some((p) => (isMenu ? p.name !== "option" : !INLINE_TAGS.has(p.name)))
+      )
+        return null;
+      for (const p of [t, ...inside, tags[end]!]) known.add(p);
+      if (isMenu)
+        inside.forEach((p, n) => {
+          const next = inside[n + 1] ?? tags[end]!;
+          if (!p.closing) text.push([p.start, next.start]);
+        });
+      else text.push([t.start, tags[end]!.end]);
+      i = end;
+    }
+  }
+  return { known, text };
+}
+
+/** An input that is only a button. A box to tick with the same id or label is not. */
+const isInputButton = (t: HtmlTag) =>
+  t.name === "input" && /^(?:button|submit)$/i.test(t.attrs.get("type") ?? "");
+
+/**
+ * `html` with a space for each `<` and `>` that is not the start or end of a tag, in text and in
+ * attributes, so that `stripHtml` takes out the tags and nothing else. The length stays the same.
+ */
+function onlyTagBrackets(html: string, tags: ReadonlyArray<HtmlTag>): string {
+  const clear = (from: number, to: number) => html.slice(from, to).replace(/[<>]/g, " ");
+  let out = "";
+  let index = 0;
+  for (const t of tags) {
+    out += `${clear(index, t.start)}<${clear(t.start + 1, t.end - 1)}>`;
+    index = t.end;
+  }
+  return out + clear(index, html.length);
+}
+
+/**
+ * Whether `html` is the page that asks for `notice`, and if so, whether it still says the same thing.
+ * Takes the whole page, not only its form. Any text, control or field that is not known counts as a
+ * change, because pressing the button agrees to whatever the page shows. PeopleSoft's own hidden
+ * parts are allowed but not required.
+ */
+export function auditNoticePage(html: string, notice: AuditNotice): "same" | "changed" | null {
+  const source = tmuPage(html).replace(/^\s*<!doctype[^<>]*>/i, "");
+  const tags = scanTags(source);
+  if (!tags) return source.includes(notice.button) ? "changed" : null;
+  const page = onlyTagBrackets(source, tags);
+  const indexOf = (id: string) => tags.findIndex((t) => !t.closing && t.attrs.get("id") === id);
+  const at = indexOf(notice.button);
+  const button = tags[at];
+  if (!button) return null;
+  if (button.attrs.has("disabled") || button.attrs.get("aria-disabled") === "true") return null;
+  const area = indexOf(notice.area);
+  if (area === -1 || /<[!?]|<\/(?![a-z])/i.test(source)) return "changed";
+  if (button.name !== "a" && !isInputButton(button)) return "changed";
+
+  const inner = (i: number) => page.slice(tags[i]!.end, tags[closingTag(tags, i)]?.start);
+  const areaEnd = closingTag(tags, area);
+  const buttonEnd = closingTag(tags, at);
+  if (areaEnd === tags.length || buttonEnd === tags.length) return "changed";
+  if (at > area && at < areaEnd) return "changed";
+
+  const known = [notice.text, ...(notice.pageText ?? [])].map(plainWords);
+  const labels = new Set([...known, ...OWN_LABELS.map(plainWords), ""]);
+  /** Parts of the page whose text is accounted for. */
+  const skipped: Array<readonly [from: number, to: number]> = [
+    [tags[area]!.start, tags[areaEnd]!.end],
+    [button.start, tags[buttonEnd]!.end],
+  ];
+  const navigation = readNavigation(page, tags, [
+    [area, areaEnd],
+    [at, buttonEnd],
+  ]);
+  if (!navigation) return "changed";
+  skipped.push(...navigation.text);
+  const ids = new Set<string>();
+  let forms = 0;
+  let linkEnd = -1;
+  for (const [i, t] of tags.entries()) {
+    const isNavigation = navigation.known.has(t);
+    if (!NOTICE_TAGS.has(t.name) && !isNavigation) return "changed";
+    if (t.closing) continue;
+    for (const [name, value] of t.attrs)
+      if (!isNavigation && TEXT_ATTRS.test(name) && !labels.has(attributeWords(value)))
+        return "changed";
+    const id = t.attrs.get("id") || t.attrs.get("name") || "";
+    const inArea = i > area && i < areaEnd;
+    if (t.name === "form" && ++forms > 1) return "changed";
+    if (isNavigation) {
+      // Any label and target will do, but its id is still checked below.
+    } else if (t.name === "img") {
+      if (inArea || (i > at && i < buttonEnd)) return "changed";
+    } else if (t.name === "title") {
+      const end = closingTag(tags, i);
+      if (end !== i + 1 || end === tags.length || !labels.has(plainWords(inner(i))))
+        return "changed";
+      skipped.push([t.start, tags[end]!.end]);
+    } else if (t.name === "a" && t !== button) {
+      if (inArea && i < linkEnd) return "changed";
+      linkEnd = closingTag(tags, i);
+      const isOwn = EMPTY_ANCHORS.test(id) && !inArea;
+      if (!isOwn && !(inArea && isNoticeLink(t.attrs.get("href") ?? "", inner(i), notice.links)))
+        return "changed";
+    } else if (t.name === "input" && t !== button) {
+      const name = t.attrs.get("name");
+      const isState =
+        t.attrs.get("type")?.toLowerCase() === "hidden" && (!name || STATE_FIELDS.has(name));
+      const isConsole =
+        isInputButton(t) &&
+        SCRIPT_CONSOLE.has(id) &&
+        SCRIPT_CONSOLE.get(id) === t.attrs.get("value");
+      if (!isState && !isConsole) return "changed";
+    }
+    if (id === PERSON_NAME || HELP_BOXES.has(id) || id === notice.area || id === notice.button) {
+      if (ids.has(id)) return "changed";
+      ids.add(id);
+    }
+    if (id === PERSON_NAME) {
+      const end = closingTag(tags, i);
+      if (end !== i + 1 || end === tags.length || inner(i).length > 200) return "changed";
+      skipped.push([t.start, tags[end]!.end]);
+    }
+  }
+  // Inner boxes first, so an outer one is left with only its own text.
+  for (const [i, t] of [...tags.entries()].reverse()) {
+    const box = t.closing ? undefined : HELP_BOXES.get(t.attrs.get("id") ?? "");
+    if (box === undefined) continue;
+    const end = tags[closingTag(tags, i)]?.end ?? page.length;
+    const own = plainWords(without(page, skipped, t.end, end));
+    if (own && own !== plainWords(box)) return "changed";
+    skipped.push([t.start, end]);
+  }
+  // Hayzen submits these, so check them as the form parser reads them too.
+  const posted = Object.keys(parsePeopleSoftForm(source)?.hiddenFields ?? {});
+  if (posted.some((name) => !STATE_FIELDS.has(name) && !SCRIPT_CONSOLE.has(name))) return "changed";
+
+  const label =
+    button.name === "input"
+      ? attributeWords(button.attrs.get("value") ?? "")
+      : plainWords(inner(at));
+  if (label !== plainWords(notice.buttonLabel)) return "changed";
+  if (plainWords(inner(area)) !== plainWords(notice.text)) return "changed";
+  const rest = (notice.pageText ?? []).reduce(
+    (text, k) => text.replace(` ${plainWords(k)} `, " | "),
+    ` ${plainWords(without(page, skipped))} `,
+  );
+  return /[^\s|]/.test(rest) ? "changed" : "same";
+}
+
+/** `html` between two points, without the parts in `skipped`. */
+function without(
+  html: string,
+  skipped: ReadonlyArray<readonly [from: number, to: number]>,
+  from = 0,
+  to = html.length,
+): string {
+  let out = "";
+  let index = from;
+  for (const [start, end] of [...skipped].sort((a, b) => a[0] - b[0])) {
+    if (start >= to || end <= index) continue;
+    out += html.slice(index, Math.max(index, start)) + " ";
+    index = end;
+  }
+  return out + html.slice(index, Math.max(index, to));
+}
+
+const TMU_VIEW_ALL = /^SAA_ACRSE_VW\$hviewall\$(\d+)$/;
+
+/** Links that load the rest of a paged course list. An opened list offers "View 10" under the same id. */
+export function findTmuAuditViewAllActions(html: string): string[] {
+  const page = tmuAdvisementPage(html);
+  const tags = scanTags(page) ?? [];
+  const actions = new Set<string>();
+  let last = -1;
+  tags.forEach((t, i) => {
+    const id = t.attrs.get("id") ?? "";
+    if (t.closing || t.name !== "a" || !TMU_VIEW_ALL.test(id) || i < last) return;
+    last = closingTag(tags, i);
+    const end = tags[last]?.start ?? t.end;
+    if (/^View All$/i.test(stripHtml(page.slice(t.end, end)))) actions.add(id);
+  });
+  return [...actions];
+}
+
+/** The report's groups and subgroups, open or collapsed, to notice when an answer lost some. */
+export function tmuAuditOutline(html: string): string[] {
+  return (scanTags(tmuAdvisementPage(html)) ?? []).flatMap((t) => {
+    const level = /^DERIVED_SAA_DPR_GROUPBOX([13])\$\d+$/.exec(t.attrs.get("name") ?? "")?.[1];
+    return !t.closing && t.name === "a" && level
+      ? [
+          `${level} ${stripHtml(t.attrs.get("title") ?? "").replace(/^(?:Expand|Collapse) section /i, "")}`,
+        ]
+      : [];
+  });
+}
+
+/** Status lines on the page. Opening a course list must not change this, though it can change the statuses. */
+export function countTmuAuditStatuses(html: string): number {
+  return stripHtml(tmuAdvisementPage(html)).match(/\bsatisfied\s*:/gi)?.length ?? 0;
+}
+
+interface TmuSection {
+  /** 1 = GROUPBOX1, 2 = a plain heading (GROUPBOX2), 3 = GROUPBOX3. */
+  readonly level: 1 | 2 | 3;
+  /** Headings from the group down to this section. */
+  readonly path: ReadonlyArray<string>;
+  /** The n of GROUPBOX3$n, which its course list shares. */
+  readonly box?: string;
+  satisfied?: boolean;
+  summary?: string;
+  /** Its text, without its course list. */
+  text: string;
+  /** Has a status line that says something else than a status. */
+  described?: boolean;
+  /** Has a status line with a status that is not written in the known way. */
+  oddStatus?: boolean;
+  /** Part of a line gives a status other than "Satisfied". An information group may have these. */
+  oddItem?: boolean;
+  /** Shows a status or course outside the places the report is known to use. */
+  stray?: boolean;
+  list?: TmuCourseList | null;
+}
+
+interface TmuCourseList {
+  readonly cutOff: boolean;
+  /** `state` is null when TMU shows a course status that Hayzen does not know. */
+  readonly rows: ReadonlyArray<{
+    readonly code: string | null;
+    readonly state: "taken" | "in_progress" | "open" | null;
+  }>;
+}
+
+const TMU_COUNTS =
+  /\b(Courses|Units)\s*:\s*(\d+(?:\.\d+)?) required\s*, (\d+(?:\.\d+)?) taken\s*, (\d+(?:\.\d+)?) needed\b/gi;
+/** The start of a line that gives a status, though not in the two ways TMU is known to write it. */
+const TMU_STATUS_LIKE =
+  /^(?:not satisfied\b|(?:(?:status:?|not|yet|never|only|partially|partly|currently) )*(?:(?:un|dis)?satisfied|(?:un)?met|(?:in)?completed?|(?:un)?fulfilled|in progress)\s*(?::|[-–—]\s|$))/i;
+/** What can come before a status: a bullet or other symbols, also as an entity, but no letter or digit. */
+const withoutBullet = (text: string) => text.replace(/^(?:&[a-z]+;|[^\p{L}\p{N}])+/iu, "");
+const TMU_LIST_TAGS = /^(?:br|div|dd|dl|dt|li|ol|p|table|td|tr|ul)$/;
+const TMU_INLINE_BULLETS = /[\u2022\u2023\u2043\u25aa\u25cf\u25e6\u00b7\uf0b7]|&(?:bull|middot);/i;
+/** The cell with the label of a PeopleSoft group box, which is in the HTML but never shown. */
+const TMU_HIDDEN_LABEL = /(?:^|\s)PAGROUPBOXLABELINVISIBLE(?:\s|$)/i;
+/** Levels each kind of status line was seen on; the CGPA line (06) can be on any. */
+const TMU_LINE_LEVELS: Readonly<Record<string, ReadonlyArray<number>>> = {
+  "01": [1],
+  "02": [2],
+  "03": [2, 3],
+  "04": [3],
+  "05": [3],
+};
+
+/** Every section of the report, or null when its structure is not the known one. */
+function readTmuSections(html: string): TmuSection[] | null {
+  const report = tmuAdvisementPage(html);
+  const tags = report ? scanTags(report) : null;
+  if (!tags) return null;
+  const inner = (i: number) => report.slice(tags[i]!.end, tags[closingTag(tags, i)]?.start);
+
+  /** Whether each of these ends before the next starts. Reading nested ones would take very long. */
+  const apart = (found: ReadonlyArray<number>) =>
+    found.every((i, n) => closingTag(tags, i) < (found[n + 1] ?? tags.length));
+  const withId = (pattern: RegExp) =>
+    tags.flatMap((t, i) => (!t.closing && pattern.test(t.attrs.get("id") ?? "") ? [i] : []));
+  if (
+    ![
+      /^SAA_ACRSE_VW\$hpage\$\d+$/,
+      TMU_VIEW_ALL,
+      /^CRSE_NAME\$span\$\d+$/,
+      /^win0divCRSE_STAT\$\d+$/,
+    ].every((pattern) => apart(withId(pattern)))
+  )
+    return null;
+
+  const pagers = new Map<string, number | null>();
+  const unopened = new Set<string>();
+  tags.forEach((t, i) => {
+    if (t.closing) return;
+    const id = t.attrs.get("id") ?? "";
+    const pager = /^SAA_ACRSE_VW\$hpage\$(\d+)$/.exec(id)?.[1];
+    if (pager) {
+      const parts = inner(i).split(/<option\b/i);
+      const texts = (parts.length > 1 ? parts.slice(1).map((p) => `<option${p}`) : parts).map(
+        (p) => /^\d+ ?[-–] ?\d+ of (\d+)$/.exec(stripHtml(p))?.[1],
+      );
+      const total = texts.every((n) => n === texts[0]) && texts[0] ? Number(texts[0]) : null;
+      pagers.set(pager, pagers.has(pager) && pagers.get(pager) !== total ? null : total);
+    }
+    const viewAll = TMU_VIEW_ALL.exec(id)?.[1];
+    if (viewAll && !/^View \d+$/i.test(stripHtml(inner(i)))) unopened.add(viewAll);
+  });
+
+  /** Null when the list does not say how long it is in the known way. */
+  const readList = (n: string, from: number, to: number): TmuCourseList | null => {
+    const names = new Map<string, string>();
+    const stats = new Map<string, number>();
+    let rest = "";
+    let index = tags[from]!.end;
+    for (let i = from + 1; i < to; i++) {
+      const t = tags[i]!;
+      if (t.closing || t.start < index) continue;
+      const id = t.attrs.get("id") ?? "";
+      const name = /^CRSE_NAME\$span\$(\d+)$/.exec(id)?.[1];
+      const stat = /^win0divCRSE_STAT\$(\d+)$/.exec(id)?.[1];
+      if (name) names.set(name, stripHtml(inner(i)));
+      if (stat) stats.set(stat, i);
+      if (t.name === "select") {
+        rest += report.slice(index, t.start);
+        index = tags[closingTag(tags, i)]?.end ?? t.end;
+      }
+    }
+    rest += report.slice(index, tags[to]?.start);
+    const total = pagers.get(n);
+    if (total === null || /\b\d+ ?(?:[-–]|to) ?\d+ of \d+\b/i.test(stripHtml(rest))) return null;
+    const rows = [...new Set([...names.keys(), ...stats.keys()])].map((r) => {
+      const at = stats.get(r);
+      return {
+        code: normalizeCourseCode(names.get(r) ?? ""),
+        state: at === undefined || !names.has(r) ? null : courseState(at),
+      };
+    });
+    return { rows, cutOff: unopened.has(n) || (total !== undefined && total !== rows.length) };
+  };
+  const courseState = (at: number) => {
+    if (stripHtml(inner(at))) return null;
+    const named = tags
+      .slice(at, closingTag(tags, at))
+      .filter((t) => !t.closing)
+      .map((t) => ({
+        image: t.name === "img",
+        alt: stripHtml(t.attrs.get("alt") ?? ""),
+        label: stripHtml(t.attrs.get("title") || t.attrs.get("aria-label") || ""),
+      }))
+      .filter((t) => t.image || t.alt || t.label);
+    if (named.length === 0) return "open" as const;
+    const { image, alt, label } = named[0]!;
+    if (named.length > 1 || !image || (label && label !== alt)) return null;
+    if (/^taken$/i.test(alt)) return "taken" as const;
+    return /^in progress$/i.test(alt) ? ("in_progress" as const) : null;
+  };
+
+  const sections: TmuSection[] = [];
+  const lists = new Map<string, TmuCourseList | null>();
+  let open: TmuSection | undefined;
+  let inHeading = false;
+  let dividerEnd = -1;
+  let index = 0;
+  /** Adds the text up to `to` to the open section and goes on from `from`. */
+  const take = (to: number, from = to) => {
+    if (open) open.text += ` ${report.slice(index, to)}`;
+    index = from;
+  };
+  const start = (level: TmuSection["level"], raw: string, box?: string): boolean => {
+    const title = stripHtml(raw)
+      .replace(/\s*\(#\s*\d+\)\s*$/, "")
+      .trim();
+    if (!title) return false;
+    const parents: string[] = [];
+    let below: number = level;
+    for (let i = sections.length - 1; i >= 0 && below > 1; i--) {
+      const s = sections[i]!;
+      if (s.level >= below) continue;
+      below = s.level;
+      parents.unshift(s.path.at(-1)!);
+    }
+    open = { level, path: [...parents, title], text: "", ...(level === 3 && box ? { box } : {}) };
+    sections.push(open);
+    return true;
+  };
+  const readLine = (code: string, from: number, to: number): boolean => {
+    const base = tags[from]!.end;
+    let line = report.slice(base, tags[to]?.start);
+    const isOdd = (s: string) => TMU_STATUS_LIKE.test(withoutBullet(s));
+    // PeopleSoft's group box has a label that a browser hides. It is not part of the line, but one
+    // that is not a plain label must not take anything out of it.
+    const labels: number[] = [];
+    for (let i = from + 1; i < to; i++) {
+      const { name, closing, attrs } = tags[i]!;
+      if (name === "td" && !closing && TMU_HIDDEN_LABEL.test(attrs.get("class") ?? ""))
+        labels.push(i);
+    }
+    if (open && labels.length > 0) {
+      const cell = labels[0]!;
+      const last = closingTag(tags, cell);
+      const label = last < to ? stripHtml(inner(cell)) : "";
+      if (isOdd(label) || /\bsatisfied\b|\b(?:Courses|Units)\s*:/i.test(label))
+        open.oddStatus = true;
+      if (
+        labels.length > 1 ||
+        last >= to ||
+        stripHtml(report.slice(base, tags[cell]!.start)) ||
+        tags.slice(cell, last).some((t) => t.name === "img" || t.name === "table")
+      )
+        open.stray = true;
+      else {
+        const [start, end] = [tags[cell]!.start, tags[last]!.end];
+        take(start, end);
+        // Blank, so that places in the line stay the same.
+        line = line.slice(0, start - base) + " ".repeat(end - start) + line.slice(end - base);
+      }
+    }
+    const text = withoutBullet(stripHtml(line));
+    const parts = tags.slice(from + 1, to).filter((t) => !t.closing);
+    const images = parts
+      .filter((t) => t.name === "img")
+      .map((t) => stripHtml(`${t.attrs.get("alt") ?? ""} ${t.attrs.get("title") ?? ""}`));
+    const lead =
+      /^(?:&#?\w+;|[^\p{L}\p{N}<&]|<(?:p|div|span|ul|ol|li|table|tbody|tr|td)\b[^<>]*>|<\/t[dr]>)*<(strong|b|em|i|u)\b[^<>]*>([^<]{0,60})/iu.exec(
+        line,
+      );
+    const cuts = tags.slice(from + 1, to).filter((t) => TMU_LIST_TAGS.test(t.name));
+    const items = [tags[from]!, ...cuts].flatMap((t, i) =>
+      stripHtml(line.slice(t.end - base, (cuts[i]?.start ?? tags[to]!.start) - base)).split(
+        TMU_INLINE_BULLETS,
+      ),
+    );
+    if (
+      open &&
+      items.some((item) => {
+        const own = withoutBullet(item);
+        const label = /^([^:]{1,60}):/.exec(own)?.[1]?.trim();
+        if (/^satisfied\s*:/i.test(own)) return /\bNot Satisfied\b/.test(own);
+        return isOdd(own) || (label && isOdd(label));
+      })
+    )
+      open.oddItem = true;
+    const status = /^(Not )?Satisfied\s*:\s*(.*)$/i.exec(text);
+    if (!status) {
+      if (!text && images.length === 0) return true;
+      if (!open) return true;
+      open.described = true;
+      if ([text, ...images, stripHtml(lead?.[2] ?? "")].some(isOdd) || (!text && images.length > 0))
+        open.oddStatus = true;
+      return true;
+    }
+    if (!open || !(TMU_LINE_LEVELS[code] ?? [1, 2, 3]).includes(open.level)) return false;
+    if (images.some(isOdd)) open.oddStatus = true;
+    // One line can hold several statuses; an unmet one counts wherever it is.
+    const unmet = status[1] ? undefined : /\bNot Satisfied\s*:\s*(.*)$/i.exec(status[2]!);
+    const satisfied =
+      !status[1] &&
+      !unmet &&
+      !parts.some(
+        (t) =>
+          (t.name === "strong" || t.name === "b") &&
+          /^Not Satisfied\b/i.test(
+            withoutBullet(stripHtml(line.slice(t.end - base).slice(0, 200))),
+          ),
+      );
+    // The first status is the section's own, but an unmet one below it still counts.
+    if (open.satisfied === false || (open.satisfied && satisfied)) return true;
+    open.satisfied = satisfied;
+    const summary = unmet?.[1] || status[2];
+    if (summary) open.summary = summary;
+    return true;
+  };
+
+  for (let i = 0; i < tags.length; i++) {
+    const t = tags[i]!;
+    if (t.closing) continue;
+    const id = t.attrs.get("id") ?? "";
+    const [, level, box] =
+      (t.name === "a" &&
+        /^DERIVED_SAA_DPR_GROUPBOX([13])\$(\d+)$/.exec(t.attrs.get("name") ?? "")) ||
+      [];
+    const line = /DERIVED_SAA_DPR_SAA_DESCRLONG_(\d\d)\$/.exec(id)?.[1];
+    const list = /^SAA_ACRSE_VW\$scroll\$(\d+)$/.exec(id)?.[1];
+    if (level) {
+      const title = /^(?:Expand|Collapse) section (.+)$/is.exec(
+        stripHtml(t.attrs.get("title") ?? ""),
+      )?.[1];
+      take(t.start);
+      if (!title || !start(Number(level) as 1 | 3, title, box)) return null;
+    } else if (t.name === "td" && /\bPAGROUPDIVIDER\b/i.test(t.attrs.get("class") ?? "")) {
+      if (!inHeading && open) return null;
+      if (i < dividerEnd || closingTag(tags, i) === tags.length) return null;
+      dividerEnd = closingTag(tags, i);
+      if (inHeading) {
+        take(t.start);
+        if (!start(2, inner(i))) return null;
+      }
+    } else if (line) {
+      const to = closingTag(tags, i);
+      if (to === tags.length || !readLine(line, i, to)) return null;
+      i = to;
+    } else if (list) {
+      const to = closingTag(tags, i);
+      if (to === tags.length || lists.has(list)) return null;
+      lists.set(list, readList(list, i, to));
+      if (open && !sections.some((s) => s.box === list)) open.stray = true;
+      take(t.start, tags[to]!.end);
+      i = to;
+    } else if (open) {
+      if (/^CRSE_NAME\$span\$\d+$/.test(id)) open.stray = true;
+      else if (
+        (t.name === "strong" || t.name === "b") &&
+        /^(?:Not )?Satisfied\s*:/i.test(withoutBullet(stripHtml(report.slice(t.end, t.end + 200))))
+      )
+        open.stray = true;
+    }
+    if (id) inHeading = /^win0divDERIVED_SAA_DPR_GROUPBOX2(?:GP)?\$\d+$/.test(id);
+  }
+  take(report.length);
+  // A section inside a status line or a course list was not read.
+  if (sections.filter((s) => s.level !== 2).length !== tmuAuditOutline(html).length) return null;
+  for (const s of sections) if (s.box && lists.has(s.box)) s.list = lists.get(s.box)!;
+  return sections;
+}
+
+interface TmuRequirement {
+  readonly section: TmuSection;
+  readonly counts: ReadonlyArray<{
+    readonly courses: boolean;
+    readonly required: number;
+    /** TMU counts courses in progress here too. */
+    readonly taken: number;
+    readonly needed: number;
+  }>;
+  readonly enrolled?: boolean;
+  readonly cutOff?: boolean;
+  /** Marked Satisfied, but a count says otherwise. */
+  readonly mismatch?: boolean;
+  /** Missing for a heading that only groups others. */
+  readonly status?: DegreeAuditSummary["requirements"][number]["status"];
+}
+
+/**
+ * Reads TMU's expanded Advisement Report: one requirement per lowest section that has a status, plus
+ * any section above it that is further from complete than everything reported inside it.
+ * TMU counts most requirements in courses, so those stay courses and are never given as credits.
+ * A group without any status is information and is left out. "Satisfied" can rest on courses still in
+ * progress, so a requirement is complete only when its status, counts and whole course list agree.
+ * Returns null when the page was cut off or a requirement is not written in the known way: a saved
+ * audit is better than a guess.
+ */
+export function parseTmuAdvisementReport(
+  html: string,
+  sourceId?: SourceId,
+): DegreeAuditSummary | null {
+  const sections = readTmuSections(html);
+  if (!sections) return null;
+  const groups: TmuSection[][] = [];
+  for (const s of sections) {
+    if (s.level === 1 || groups.length === 0) groups.push([]);
+    groups.at(-1)!.push(s);
+  }
+
+  const judged: TmuRequirement[] = [];
+  for (const group of groups) {
+    const isRequirement = group.some((s) => s.satisfied !== undefined);
+    for (const s of group) {
+      const text = stripHtml(s.text);
+      const counts = [...text.matchAll(TMU_COUNTS)].map((m) => ({
+        courses: /^c/i.test(m[1]!),
+        required: Number(m[2]),
+        taken: Number(m[3]),
+        needed: Number(m[4]),
+      }));
+      const countLines = text.match(/\b(?:Courses|Units)\s*:\s*\S+ required\b/gi)?.length ?? 0;
+      if (!isRequirement) {
+        // Information, unless part of it looks like a requirement that Hayzen cannot read.
+        if (countLines > 0 || s.oddStatus) return null;
+        continue;
+      }
+      if (s.oddStatus || s.stray || (s.oddItem && s.satisfied !== false)) return null;
+      if (s.satisfied === undefined) {
+        if (countLines > 0 || s.described || s.list !== undefined) return null;
+        judged.push({ section: s, counts });
+        continue;
+      }
+      if (countLines > counts.length) return null;
+      if (s.list === null || s.list?.rows.some((r) => r.state === null)) return null;
+      const enrolled = s.list?.rows.some((r) => r.state === "in_progress") ?? false;
+      const cutOff = s.list?.cutOff ?? false;
+      const mismatch = s.satisfied && counts.some((c) => c.needed > 0 || c.taken < c.required);
+      const unsure = enrolled || cutOff || mismatch;
+      judged.push({
+        section: s,
+        counts,
+        enrolled,
+        cutOff,
+        mismatch,
+        status: !s.satisfied ? "incomplete" : unsure ? "in_progress" : "complete",
+      });
+    }
+  }
+
+  const DISTANCE = { complete: 0, in_progress: 1, incomplete: 2 };
+  /** Per level, how far from complete the sections read since the last one above it are. */
+  const inside = [-1, -1, -1, -1];
+  const reported: Array<TmuRequirement & { status: NonNullable<TmuRequirement["status"]> }> = [];
+  for (const r of judged.reverse()) {
+    const { level } = r.section;
+    const worst = Math.max(-1, ...inside.slice(level + 1));
+    const distance = r.status ? DISTANCE[r.status] : -1;
+    inside.fill(-1, level + 1);
+    inside[level] = Math.max(inside[level]!, worst, distance);
+    if (r.status && distance > worst) reported.unshift({ ...r, status: r.status });
+  }
+  return {
+    runDate: new Date().toISOString().slice(0, 10),
+    requirements: reported.map(({ section: s, counts, enrolled, cutOff, mismatch, status }) => {
+      const candidates = s.satisfied
+        ? []
+        : [
+            ...new Set(
+              (s.list?.rows ?? []).flatMap((r) => (r.state === "open" && r.code ? [r.code] : [])),
+            ),
+          ];
+      const courses = counts.find((c) => c.courses);
+      const units = counts.find((c) => !c.courses);
+      const notes = [
+        enrolled && "Includes courses still in progress.",
+        // TMU counts enrolled courses as taken, and without a list nothing shows which they are.
+        status === "complete" &&
+          counts.length > 0 &&
+          !s.list &&
+          "May include courses still in progress.",
+        mismatch && "Marked Satisfied, but its counts do not match; check MyServiceHub.",
+        (cutOff || candidates.length > 12) &&
+          "The listed courses may be incomplete; check MyServiceHub for all of them.",
+      ].filter(Boolean);
+      // TMU's text often ends without a full stop.
+      const text = s.summary?.slice(0, 300);
+      const summary = [notes.length > 0 ? text?.replace(/([^.!?:])$/, "$1.") : text, ...notes]
+        .filter(Boolean)
+        .join(" ");
+      return {
+        title: s.path
+          .filter((title, i) => title !== s.path[i - 1])
+          .join(" · ")
+          .slice(0, 240),
+        status,
+        ...(units ? { requiredCredits: units.required, earnedCredits: units.taken } : {}),
+        ...(courses ? { requiredCourses: courses.required, earnedCourses: courses.taken } : {}),
+        ...(summary ? { summary } : {}),
+        remainingCourses: candidates.slice(0, 12),
+      };
+    }),
     ...(sourceId ? { sourceId } : {}),
   };
 }
