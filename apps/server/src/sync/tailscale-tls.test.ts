@@ -116,7 +116,7 @@ it.each(["-flag.synthetic.ts.net", "bad/name.ts.net", "example.com", "x.test.ts.
   "rejects unsafe or unrelated name %s before invoking cert",
   async (name) => {
     mockCli({ ...connected, Self: { ...connected.Self, DNSName: name } });
-    await expect(provisionTailscaleCert(makeTempDir(), hostname)).rejects.toThrow();
+    await expect(provisionTailscaleCert(makeTempDir(), name)).rejects.toThrow();
     expect(cli).toHaveBeenCalledTimes(1);
   },
 );

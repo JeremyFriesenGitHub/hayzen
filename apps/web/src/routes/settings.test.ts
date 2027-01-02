@@ -94,7 +94,7 @@ describe("qrStep", () => {
     active: false,
     externalTls: false,
   };
-  const saved = { ...ready, saved: true };
+  const saved = { ...ready, saved: true, active: true };
   const silent = { ...saved, loggedIn: false, dnsName: null, tailscaleIp: null };
 
   it("asks before a certificate makes a name public", () => {
@@ -108,7 +108,8 @@ describe("qrStep", () => {
 
   it("shows a code right away when HTTPS is on, and sets it up again when it isn't", () => {
     expect(qrStep(saved, false, true)).toBeNull();
-    expect(qrStep(saved, false, false)).toBe("tailscale");
+    // The daily check can stop HTTPS after Settings last looked, so go by the fresh answer.
+    expect(qrStep({ ...saved, active: false }, false, true)).toBe("tailscale");
   });
 
   it("keeps your own certificate and Wi-Fi away from Tailscale", () => {

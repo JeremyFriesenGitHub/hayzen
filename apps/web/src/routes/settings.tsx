@@ -1620,7 +1620,7 @@ export function qrStep(
   const settled = saved && !outdated && loggedIn && dnsName && tailscaleIp;
   if (!settled) return approved ? "tailscale" : "ask";
   // Going through setup again also replaces a saved certificate that no longer loads.
-  return lanEnabled ? null : "tailscale";
+  return current.active ? null : "tailscale";
 }
 
 interface LanStatusView {
@@ -2182,7 +2182,7 @@ function DevicesGroup() {
                 <Button
                   size="xs"
                   variant="ghost"
-                  disabled={lanBusy || busy || !lanStatus}
+                  disabled={lanBusy || busy || !tailscale}
                   onClick={() => void (tailscale?.saved ? forgetHttps() : turnOff())}
                 >
                   Forget saved HTTPS preference
