@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
-import { Agent, request, Server as HttpsServer } from "node:https";
-import { connect, type LookupFunction } from "node:net";
+import { Agent, createServer, request, Server as HttpsServer } from "node:https";
+import { connect, type AddressInfo, type LookupFunction } from "node:net";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,7 +11,12 @@ import { startRpcServer, type StartedRpcServer } from "../rpc/ws-server.js";
 import { createDevFileSecretStore } from "../secrets/file-secret-store.js";
 import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import { cleanupTempDirs, makeTempDir, stubAi } from "../test-support.js";
-import { companionTlsFromEnv, loadCompanionTls, type CompanionTlsConfig } from "./companion-tls.js";
+import {
+  companionTlsFromEnv,
+  loadCompanionTls,
+  redirectPlainHttp,
+  type CompanionTlsConfig,
+} from "./companion-tls.js";
 import { LAN_MARKER_FILE } from "./pairing.js";
 
 const HOSTNAME = "tablet.hayzen.test";
@@ -330,6 +335,31 @@ it.runIf(hasOpenSsl)(
   },
   20_000,
 );
+
+it("closes a redirected connection that keeps sending", async () => {
+  const server = createServer({});
+  redirectPlainHttp(server, () => "https://tablet.hayzen.test:47821");
+  server.listen(0, LOOPBACK);
+  await once(server, "listening");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { port } = server.address() as AddressInfo;
+  const client = connect({ port, host: LOOPBACK, allowHalfOpen: true });
+  client.on("error", () => {});
+  try {
+    client.write("GET /ipad HTTP/1.1\r\n\r\n");
+    const [answer] = (await once(client, "data")) as [Buffer];
+    expect(answer.toString()).toContain("Location: https://tablet.hayzen.test:47821/ipad\r\n");
+    client.write("x");
+    vi.advanceTimersByTime(10_000);
+    const closed = once(server, "close");
+    server.close();
+    await closed;
+  } finally {
+    vi.useRealTimers();
+    client.destroy();
+    server.close();
+  }
+});
 
 it("keeps a corrupt saved Tailscale configuration off across startup and blocks HTTP grants", async () => {
   const dir = makeTempDir();
