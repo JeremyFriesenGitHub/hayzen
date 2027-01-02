@@ -17,6 +17,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
+import type { Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -77,6 +78,7 @@ import { handleCompanionApp } from "../sync/companion-app.js";
 import {
   COMPANION_TLS_SETUP_ERROR,
   loadCompanionTls,
+  redirectPlainHttp,
   type CompanionTlsConfig,
 } from "../sync/companion-tls.js";
 import type { NotificationScheduler } from "../notifications/scheduler.js";
@@ -288,6 +290,8 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
 
   let boundPort = 0;
   let lanServer: Server | HttpsServer | null = null;
+  /** Open connections to the HTTPS listener, including ones that haven't got as far as TLS. */
+  const lanSockets = new Set<Socket>();
   let startupRetry: NodeJS.Timeout | undefined;
   const cancelStartupRetry = () => {
     clearTimeout(startupRetry);
@@ -439,10 +443,19 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
         const tls = loadCompanionTls(tlsConfig);
         const srv = createHttpsServer(tls.options, (req, res) => {
           if (!matchesSecureAuthority(req)) {
-            res.writeHead(421).end();
+            // Most likely opened by IP address. The certificate only covers the name, so go there.
+            const origin = secureLanUrl()?.origin;
+            if (req.method === "GET" && origin && req.url?.startsWith("/"))
+              res.writeHead(307, { location: origin + req.url, "cache-control": "no-store" }).end();
+            else res.writeHead(421).end();
             return;
           }
           handleHttpRequest(req, res, "lan");
+        });
+        redirectPlainHttp(srv, () => secureLanUrl()?.origin);
+        srv.on("connection", (socket: Socket) => {
+          lanSockets.add(socket);
+          socket.once("close", () => lanSockets.delete(socket));
         });
         srv.on("upgrade", (req, socket, head) => {
           if (!matchesSecureAuthority(req)) {
@@ -525,7 +538,13 @@ export async function startRpcServer(deps: RpcServerDeps): Promise<StartedRpcSer
     tlsTarget = null;
     if (!srv) return;
     srv.closeAllConnections?.();
+    // That only knows finished HTTPS connections, and `close` waits for the others too, such as a
+    // browser's spare ones. They get as long to leave as a paired device does.
+    const rest = setTimeout(() => {
+      for (const socket of lanSockets) socket.destroy();
+    }, 1_000);
     await new Promise<void>((resolve) => srv.close(() => resolve()));
+    clearTimeout(rest);
   };
 
   const saveLanMarker = (value: string): void => {

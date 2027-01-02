@@ -177,6 +177,8 @@ For security, Hayzen stays loopback-only (`127.0.0.1`) until you turn on pairing
 
 Paired devices only receive scoped study access (Today, courses, materials, notebooks, annotations, flashcards, and Ask Hayzen — never AI keys, university cookies, MCP, or grade edits). Your other chats stay on your computer unless you turn on **Show your chats on your phone** in **Settings → iPad & Mobile**. Then every paired device can read and continue all of them while it is connected, though only the phone screen lists them for now. Questions asked from a phone or iPad use the AI provider set up on your computer. A shared chat goes on with the provider it last used, or with another one you set up if that one is turned off. You can toggle local Wi-Fi access off or revoke any paired device anytime in **Settings → iPad & Mobile**.
 
+**An iPhone or iPad says “This Connection Is Not Secure”, or the page stays black?** With Tailscale, that is usually iCloud Private Relay, which can keep Safari from reaching your computer. Don't tap **Continue**. On the iPhone or iPad, open **Settings → Wi-Fi**, tap **ⓘ** next to your network and turn off **Limit IP Address Tracking**, then scan again. For mobile data, the same switch is under **Settings → Cellular**, in your number's settings. Websites can then see your IP address on that network.
+
 ### Use Hayzen with your computer off
 
 Open the companion once while connected. Today, grades, deadlines, the iPad calendar and flashcards save automatically. The offline banner shows when the copy was saved. Use **Cards** on a phone or **Library → Flashcards** on iPad. Reviews sync in order when the computer comes back. Ask and university updates need a live connection.

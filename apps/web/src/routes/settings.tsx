@@ -1767,9 +1767,12 @@ function DevicesGroup() {
         });
         if (aliveRef.current) setLanStatus(nextLan);
       }
-      knownDeviceIdsRef.current = new Set(devices.map((d) => d.deviceId));
+      // Ask again: a device that paired since the last look would close the new code right away.
+      const known = (await transport.httpJson<{ devices: PairedDeviceView[] }>("/devices")).devices;
+      knownDeviceIdsRef.current = new Set(known.map((d) => d.deviceId));
       const res = await transport.httpJson<PairingGrantView>("/pair/grant", { method: "POST" });
       if (!aliveRef.current) return;
+      setDevices(known);
       setGrant(res);
       setTick(Date.now());
       setSelectedAddress(res.lanTargets?.[0]?.address ?? null);
@@ -1828,6 +1831,7 @@ function DevicesGroup() {
   const targets = grant?.lanTargets ?? [];
   const activeTarget = targets.find((t) => t.address === selectedAddress) ?? targets[0] ?? null;
   const ipadUrl = activeTarget?.ipadUrl ?? grant?.ipadUrls?.[0] ?? null;
+  const overTailscale = lanStatus?.lanTransport === "https" && !tailscale?.externalTls;
 
   const copyUrl = async () => {
     if (!ipadUrl) return;
@@ -1922,8 +1926,29 @@ function DevicesGroup() {
 
                   <ol className="list-decimal space-y-1 pl-4 text-muted-foreground folder:list-none folder:space-y-2.5 folder:pl-0 folder:text-[0.8125rem] folder:text-foreground/85">
                     {[
-                      <>Make sure your phone or tablet is on the same Wi-Fi network.</>,
-                      <>Point the Camera app at the QR code and open the link.</>,
+                      overTailscale ? (
+                        <>
+                          Install Tailscale on your phone or tablet, sign in to the same account as
+                          this computer and switch it on.
+                        </>
+                      ) : (
+                        <>Make sure your phone or tablet is on the same Wi-Fi network.</>
+                      ),
+                      <>
+                        Point the Camera app at the QR code and open the link.
+                        {overTailscale && (
+                          <>
+                            {" "}
+                            If an iPhone or iPad says “This Connection Is Not Secure”, don&apos;t
+                            continue. It&apos;s usually iCloud Private Relay: in the device&apos;s
+                            Settings &rarr; Wi-Fi &rarr; &#9432;, turn off{" "}
+                            <strong className="font-medium text-foreground folder:font-bold">
+                              Limit IP Address Tracking
+                            </strong>
+                            , then scan again.
+                          </>
+                        )}
+                      </>,
                       <>
                         On iPhone or iPad, tap{" "}
                         <strong className="font-medium text-foreground folder:font-bold">

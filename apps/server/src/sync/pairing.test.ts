@@ -681,7 +681,7 @@ describe("/ipad companion app hosting", () => {
       const redirect = await fetch(`${base}/ipad?code=abc`, { redirect: "manual" });
       expect(redirect.status).toBe(308);
       expect(redirect.headers.get("location")).toBe("/ipad/?code=abc");
-      for (const alias of ["/mobile", "/mobile/", "/phone", "/phone/"]) {
+      for (const alias of ["/", "/mobile", "/mobile/", "/phone", "/phone/"]) {
         const res = await fetch(`${base}${alias}?code=123456`, { redirect: "manual" });
         expect(res.status).toBe(308);
         expect(res.headers.get("location")).toBe("/ipad/?code=123456");

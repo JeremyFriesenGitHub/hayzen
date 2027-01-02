@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
-import { Agent, request, Server as HttpsServer } from "node:https";
-import type { LookupFunction } from "node:net";
+import { Agent, createServer, request, Server as HttpsServer } from "node:https";
+import { connect, type AddressInfo, type LookupFunction } from "node:net";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { afterEach, expect, it, vi } from "vitest";
@@ -10,7 +11,12 @@ import { startRpcServer, type StartedRpcServer } from "../rpc/ws-server.js";
 import { createDevFileSecretStore } from "../secrets/file-secret-store.js";
 import { createSqliteSemesterStore } from "../store/sqlite-store.js";
 import { cleanupTempDirs, makeTempDir, stubAi } from "../test-support.js";
-import { companionTlsFromEnv, loadCompanionTls, type CompanionTlsConfig } from "./companion-tls.js";
+import {
+  companionTlsFromEnv,
+  loadCompanionTls,
+  redirectPlainHttp,
+  type CompanionTlsConfig,
+} from "./companion-tls.js";
 import { LAN_MARKER_FILE } from "./pairing.js";
 
 const HOSTNAME = "tablet.hayzen.test";
@@ -92,6 +98,21 @@ function https(
     req.setTimeout(2_000, () => req.destroy(new Error("TLS fixture request timed out")));
     req.end(body === undefined ? undefined : JSON.stringify(body));
   });
+}
+
+/** Opens `target` the way a browser does after its certificate warning was dismissed. */
+function openAnyway(target: string) {
+  return new Promise<{ status?: number | undefined; location?: string | undefined }>(
+    (resolve, reject) => {
+      const req = request(target, { rejectUnauthorized: false, agent: false }, (res) => {
+        res.resume();
+        resolve({ status: res.statusCode, location: res.headers.location });
+      });
+      req.on("error", reject);
+      req.setTimeout(2_000, () => req.destroy(new Error("TLS fixture request timed out")));
+      req.end();
+    },
+  );
 }
 
 function secureHello(target: string, token: string, agent: Agent): Promise<unknown> {
@@ -289,9 +310,21 @@ it.runIf(hasOpenSsl)(
       await expect(https(origin + "/health", untrusted)).rejects.toMatchObject({
         code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
       });
+      // Opened without `https://` or by IP address: sent to the certified name, never served there.
+      const typed = `${LOOPBACK}:${port}/ipad?code=123456`;
+      const secure = { status: 307, location: `${origin}/ipad?code=123456` };
+      const plain = await fetch(`http://${typed}`, { redirect: "manual" });
+      expect({ status: plain.status, location: plain.headers.get("location") }).toEqual(secure);
+      expect(await plain.text()).toBe("");
+      expect(await openAnyway(`https://${typed}`)).toEqual(secure);
       await expect(
-        fetch(`http://${LOOPBACK}:${port}/health`, { signal: AbortSignal.timeout(2_000) }),
+        fetch(`http://${LOOPBACK}:${port}/pair/redeem`, { method: "POST", body: "{}" }),
       ).rejects.toThrow();
+      // A browser's spare connection and an unfinished TLS start don't hold up switching off.
+      const leftovers = [connect(port!, LOOPBACK), connect(port!, LOOPBACK)];
+      for (const socket of leftovers) socket.on("error", () => {});
+      await Promise.all(leftovers.map((socket) => once(socket, "connect")));
+      leftovers[1]!.write(Buffer.from([0x16, 3, 1, 2, 0, 1]));
       expect((await desktop(rpc, "/pair/lan", { enabled: false })).status).toBe(200);
       expect(rpc.getLanPort()).toBeNull();
     } finally {
@@ -300,8 +333,33 @@ it.runIf(hasOpenSsl)(
       await server.close();
     }
   },
-  10_000,
+  20_000,
 );
+
+it("closes a redirected connection that keeps sending", async () => {
+  const server = createServer({});
+  redirectPlainHttp(server, () => "https://tablet.hayzen.test:47821");
+  server.listen(0, LOOPBACK);
+  await once(server, "listening");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { port } = server.address() as AddressInfo;
+  const client = connect({ port, host: LOOPBACK, allowHalfOpen: true });
+  client.on("error", () => {});
+  try {
+    client.write("GET /ipad HTTP/1.1\r\n\r\n");
+    const [answer] = (await once(client, "data")) as [Buffer];
+    expect(answer.toString()).toContain("Location: https://tablet.hayzen.test:47821/ipad\r\n");
+    client.write("x");
+    vi.advanceTimersByTime(10_000);
+    const closed = once(server, "close");
+    server.close();
+    await closed;
+  } finally {
+    vi.useRealTimers();
+    client.destroy();
+    server.close();
+  }
+});
 
 it("keeps a corrupt saved Tailscale configuration off across startup and blocks HTTP grants", async () => {
   const dir = makeTempDir();
