@@ -1812,6 +1812,9 @@ function DevicesGroup() {
           body: { enabled: true, requireHttps: current !== "wifi" },
         });
         setLanStatus(next);
+      } else {
+        // Pairing may have come up by itself since Settings last looked.
+        setLanStatus(await transport.httpJson<LanStatusView>("/pair/status"));
       }
       // Ask again: a device that paired since the last look would close the new code right away.
       const known = (await transport.httpJson<{ devices: PairedDeviceView[] }>("/devices")).devices;
