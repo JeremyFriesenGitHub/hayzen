@@ -1838,6 +1838,8 @@ function DevicesGroup() {
 
   const requestQrCode = () => void showQrCode();
   const canUseWifi = lanStatus?.lanTransport === "http";
+  // New QR code also retries an empty address list. Keep the transport the user chose.
+  const refreshQrCode = () => void showQrCode(canUseWifi ? "wifi" : undefined);
   const ready = setup && setup !== "wifi" && setup.loggedIn && setup.dnsName && setup.tailscaleIp;
 
   const turnOff = async () => {
@@ -1911,7 +1913,7 @@ function DevicesGroup() {
               size="sm"
               variant="outline"
               disabled={busy || lanBusy || !lanStatus}
-              onClick={requestQrCode}
+              onClick={grant ? refreshQrCode : requestQrCode}
             >
               {busy ? <Spinner /> : <QrCodeIcon />}
               {grant ? "New QR code" : "Show QR code"}
@@ -1973,7 +1975,7 @@ function DevicesGroup() {
                         size="xs"
                         variant="default"
                         disabled={busy || lanBusy}
-                        onClick={() => void showQrCode(canUseWifi ? "wifi" : undefined)}
+                        onClick={refreshQrCode}
                       >
                         <RefreshCw /> Refresh QR
                       </Button>
